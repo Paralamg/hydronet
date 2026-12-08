@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/items/">
+    <File Path="LICENSE" />
+    <File Path="README.md" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/HydroNet/HydroNet.csproj" />
+  </Folder>
+  <Folder Name="/tests/" />
+</Solution>
