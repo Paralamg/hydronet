@@ -10,5 +10,7 @@
     <Project Path="src/HydroNet.Solvers/HydroNet.Solvers.csproj" />
     <Project Path="src\HydroNet.Simulation\HydroNet.Simulation.csproj" />
   </Folder>
-  <Folder Name="/tests/" />
+  <Folder Name="/tests/">
+    <Project Path="tests/HydroNet.Network.Tests/HydroNet.Network.Tests.csproj" />
+  </Folder>
 </Solution>
