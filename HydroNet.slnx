@@ -4,7 +4,11 @@
     <File Path="README.md" />
   </Folder>
   <Folder Name="/src/">
-    <Project Path="src/HydroNet/HydroNet.csproj" />
+    <Project Path="src/HydroNet.Models/HydroNet.Models.csproj" />
+    <Project Path="src/HydroNet.Network/HydroNet.Network.csproj" />
+    <Project Path="src/HydroNet.Numerics/HydroNet.Numerics.csproj" />
+    <Project Path="src/HydroNet.Solvers/HydroNet.Solvers.csproj" />
+    <Project Path="src\HydroNet.Simulation\HydroNet.Simulation.csproj" />
   </Folder>
   <Folder Name="/tests/" />
 </Solution>
