@@ -1,3 +1,5 @@
+using CommunityToolkit.Diagnostics;
+
 namespace HydroNet.Network;
 
 /// <summary>Методы расширения для <see cref="Graph"/>.</summary>
@@ -14,7 +16,7 @@ public static class GraphExtensions
     /// <exception cref="ArgumentNullException">Параметр <paramref name="graph"/> равен <see langword="null"/>.</exception>
     public static int[,] BuildIncidenceMatrix(this Graph graph)
     {
-        ArgumentNullException.ThrowIfNull(graph);
+        Guard.IsNotNull(graph);
 
         var rows = new Dictionary<Node, int>(graph.Nodes.Count);
         for (int row = 0; row < graph.Nodes.Count; row++)
