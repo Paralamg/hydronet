@@ -100,6 +100,39 @@ public class PipeModelTests
         Assert.That(inlet.CalcFlow.StandardVolumetricFlowRate, Is.EqualTo(flowRate).Within(1e-12));
     }
 
+    // Условия из IncreasesPressureLoss_WithIncreasingFlowRate (pde_solvers/testing/test_iso_nonbaro_hydro.h).
+    // Эталон в Па рассчитан на функции сопротивления Южанина с девятью шагами Эйлера.
+    [TestCase(0.1, 3715.9844428617507)]
+    [TestCase(0.3, 30804.362319812179)]
+    [TestCase(0.5, 83794.752854534425)]
+    [TestCase(0.7, 162661.85581929144)]
+    public void StaticSolverPressureDropMatchesYuzhaninReference(double flowRate, double expectedDrop)
+    {
+        const double inletPressure = 5_000_000;
+        const double pressureTolerance = 1e-8;
+        var producer = ProducerModel.FromPressure(1, inletPressure);
+        var consumer = ConsumerModel.FromFlowRate(2, flowRate);
+        var pipe = new PipeModel(id: 3, length: 1000, diameter: 0.5, equivalentRoughness: 0.125e-3,
+            elevationDifference: 0, density: 850, kinematicViscosity: 1e-6)
+        {
+            InletFlow = new HydraulicFlow(inletPressure, flowRate),
+            OutletFlow = new HydraulicFlow(inletPressure, flowRate)
+        };
+        var graph = new Graph();
+        graph.AddNode(producer);
+        graph.AddNode(consumer);
+        graph.AddArc(pipe, producer.Id, consumer.Id);
+
+        new StaticSolver().Solve(graph, new StaticOptions
+        {
+            PressureAccuracy = pressureTolerance,
+            FlowRateAccuracy = 1e-12
+        });
+
+        var pressureDrop = producer.CalcFlow.Pressure - consumer.CalcFlow.Pressure;
+        Assert.That(pressureDrop, Is.EqualTo(expectedDrop).Within(pressureTolerance));
+    }
+
     private static double FlowAt(double reynolds) =>
         reynolds * KinematicViscosity * (Math.PI * Diameter * Diameter / 4) / Diameter;
 
