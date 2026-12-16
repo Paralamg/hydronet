@@ -6,4 +6,11 @@
         <Nullable>enable</Nullable>
     </PropertyGroup>
 
+    <ItemGroup>
+        <PackageReference Include="CommunityToolkit.Diagnostics" Version="8.4.0" />
+        <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+        <ProjectReference Include="../HydroNet.Network/HydroNet.Network.csproj" />
+        <InternalsVisibleTo Include="HydroNet.Solvers.Tests" />
+    </ItemGroup>
+
 </Project>

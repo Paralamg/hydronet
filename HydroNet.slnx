@@ -14,5 +14,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/HydroNet.Network.Tests/HydroNet.Network.Tests.csproj" />
     <Project Path="tests/HydroNet.Numerics.Tests/HydroNet.Numerics.Tests.csproj" />
+    <Project Path="tests/HydroNet.Solvers.Tests/HydroNet.Solvers.Tests.csproj" />
   </Folder>
 </Solution>
