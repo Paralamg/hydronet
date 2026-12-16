@@ -4,6 +4,7 @@
     <File Path="README.md" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/HydroNet.Abstractions/HydroNet.Abstractions.csproj" />
     <Project Path="src/HydroNet.Models/HydroNet.Models.csproj" />
     <Project Path="src/HydroNet.Network/HydroNet.Network.csproj" />
     <Project Path="src/HydroNet.Numerics/HydroNet.Numerics.csproj" />
