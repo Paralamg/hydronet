@@ -120,7 +120,25 @@ public class StaticSolverHydraulicTests
         Assert.That(arc.OutletFlow.StandardVolumetricFlowRate, Is.EqualTo(2).Within(1e-10));
     }
 
-    private sealed class NonlinearArcModel : IArcModel, IStaticSolver
+    [Test]
+    public void SolvedQuadraticArcBetweenFixedPressuresNeedsNoCorrection()
+    {
+        var graph = new Graph();
+        graph.AddNode(new NodeModel(1, NodeBorderType.Pressure, new(100, 0)));
+        graph.AddNode(new NodeModel(2, NodeBorderType.Pressure, new(100, 0)));
+        graph.AddNode(new NodeModel(4, NodeBorderType.Pressure, new(90, 0)));
+        var stationary = new NonlinearArcModel(linearResistance: 0);
+        var active = new ArcModel(5, 0, 1, -1, 2);
+        graph.AddArc(stationary, 1, 2);
+        graph.AddArc(active, 2, 4);
+
+        new StaticSolver().Solve(graph);
+
+        Assert.That(stationary.InletFlow.StandardVolumetricFlowRate, Is.Zero);
+        Assert.That(active.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(5));
+    }
+
+    private sealed class NonlinearArcModel(double linearResistance = 1) : IArcModel, IStaticSolver
     {
         public long Id => 3;
         public HydraulicFlow InletFlow { get; set; }
@@ -129,8 +147,8 @@ public class StaticSolverHydraulicTests
         public ArcParameters SolveStatic()
         {
             var flowRate = InletFlow.StandardVolumetricFlowRate;
-            var factor = InletFlow.Pressure - OutletFlow.Pressure - flowRate - flowRate * Math.Abs(flowRate);
-            return new(factor, 1, -1, -1 - 2 * Math.Abs(flowRate));
+            var factor = InletFlow.Pressure - OutletFlow.Pressure - linearResistance * flowRate - flowRate * Math.Abs(flowRate);
+            return new(factor, 1, -1, -linearResistance - 2 * Math.Abs(flowRate));
         }
     }
 

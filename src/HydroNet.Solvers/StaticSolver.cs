@@ -65,6 +65,8 @@ public sealed class StaticSolver
     /// Начальные давления и граничные условия берутся из <see cref="INodeModel.Flow"/>.
     /// При нулевом начальном давлении в узле с заданным расходом используется первое заданное давление.
     /// Начальный расход дуги равен среднему расходу на её концах.
+    /// Для поправки требуется обратимая производная по расходу, кроме дуг
+    /// с двумя заданными давлениями и точно нулевой невязкой.
     /// Каждая поправка по свободным давлениям требует LU-разложения узловой матрицы.
     /// При отказе или отмене исходные расчётные состояния восстанавливаются.
     /// Один экземпляр решателя предназначен для последовательных вызовов.
@@ -227,6 +229,11 @@ public sealed class StaticSolver
         var inverseJacobian = new SparseMatrix(ArcsCount, ArcsCount);
         for (var index = 0; index < ArcsCount; index++)
         {
+            var arc = Arcs[index];
+            // Оба давления неизменны, поэтому при точном балансе дуги оставляем Δq = 0.
+            if (_functions[index] == 0 && !_knownFlowRows.ContainsKey(arc.Start) && !_knownFlowRows.ContainsKey(arc.End))
+                continue;
+
             var inverseDerivative = 1.0 / _flowRateDerivative[index];
             if (!double.IsFinite(inverseDerivative))
                 throw new InvalidOperationException($"У дуги {Arcs[index].Id} нельзя обратить производную по расходу.");

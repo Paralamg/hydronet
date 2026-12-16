@@ -6,6 +6,15 @@ namespace HydroNet.Numerics.Tests;
 public class MatrixSolverTests
 {
     [Test]
+    public void SolveLU_RejectsOverflowDuringFactorization()
+    {
+        var matrix = DenseMatrix.OfArray(new double[,] { { 1e308, 1e308 }, { -1e308, 1e308 } });
+        var rhs = DenseVector.OfArray([1e308, 0]);
+
+        Assert.Throws<InvalidOperationException>(() => MatrixSolver.SolveLU(matrix, rhs));
+    }
+
+    [Test]
     public void SolveLU_SolvesSparseSystemWithRowPivoting()
     {
         var leftSide = SparseMatrix.OfArray(new double[,] { { 0, 2 }, { 1, 3 } });
