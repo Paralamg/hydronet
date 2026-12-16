@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
+using CommunityToolkit.Diagnostics;
+using HydroNet.Abstractions.Models;
 
 namespace HydroNet.Network;
 
@@ -27,9 +29,21 @@ public sealed class Graph
     /// <param name="id">Идентификатор нового узла.</param>
     /// <returns>Добавленный узел.</returns>
     /// <exception cref="ArgumentException">Узел с указанным идентификатором уже есть в графе.</exception>
-    public Node AddNode(long id)
+    public Node AddNode(long id) => AddNode(new Node(id));
+
+    /// <summary>Добавляет узел с указанной расчётной моделью.</summary>
+    /// <param name="model">Модель узла. Её <see cref="IComputationalModel.Id"/> становится ID узла.</param>
+    /// <returns>Добавленный узел со ссылкой на переданную модель.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="model"/> равна <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Узел с указанным идентификатором уже есть в графе.</exception>
+    public Node AddNode(INodeModel model)
     {
-        var node = new Node(id);
+        Guard.IsNotNull(model);
+        return AddNode(new Node(model));
+    }
+
+    private Node AddNode(Node node)
+    {
         _nodes.Add(node);
         return node;
     }
@@ -41,9 +55,28 @@ public sealed class Graph
     /// <returns>Добавленная дуга.</returns>
     /// <exception cref="KeyNotFoundException">В графе отсутствует начальный или конечный узел.</exception>
     /// <exception cref="ArgumentException">Дуга с указанным идентификатором уже есть в графе.</exception>
-    public Arc AddArc(long id, long startNodeId, long endNodeId)
+    public Arc AddArc(long id, long startNodeId, long endNodeId) =>
+        AddArc(new Arc(id, GetNode(startNodeId), GetNode(endNodeId)));
+
+    /// <summary>Добавляет направленную дугу с расчётной моделью между существующими узлами.</summary>
+    /// <param name="model">
+    /// Модель дуги. Её <see cref="IComputationalModel.Id"/> становится ID дуги.
+    /// <see cref="IArcModel.InletFlow"/> относится к началу, а <see cref="IArcModel.OutletFlow"/> к концу.
+    /// </param>
+    /// <param name="startNodeId">Идентификатор начального узла.</param>
+    /// <param name="endNodeId">Идентификатор конечного узла.</param>
+    /// <returns>Добавленная дуга со ссылкой на переданную модель.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="model"/> равна <see langword="null"/>.</exception>
+    /// <exception cref="KeyNotFoundException">В графе отсутствует начальный или конечный узел.</exception>
+    /// <exception cref="ArgumentException">Дуга с указанным идентификатором уже есть в графе.</exception>
+    public Arc AddArc(IArcModel model, long startNodeId, long endNodeId)
     {
-        var arc = new Arc(id, GetNode(startNodeId), GetNode(endNodeId));
+        Guard.IsNotNull(model);
+        return AddArc(new Arc(model, GetNode(startNodeId), GetNode(endNodeId)));
+    }
+
+    private Arc AddArc(Arc arc)
+    {
         _arcs.Add(arc);
         return arc;
     }
