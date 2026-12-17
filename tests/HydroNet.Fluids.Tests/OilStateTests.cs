@@ -80,6 +80,16 @@ public class OilStateTests
         Assert.That(state.KinematicViscosityPressureDerivative, Is.Zero);
     }
 
+    [Test]
+    public void StandardDensityUsesStandardTemperatureAtStandardPressure()
+    {
+        var model = new OilPropertiesModel([Light], new TemperatureDensity(),
+            new ViscosityCurve(), new OilHeatCapacity());
+        var state = model.CreateState(new OilMixture([(Light, 1)]), 101325, 310.15);
+        Assert.That(state.Density, Is.EqualTo(783).Within(1e-10));
+        Assert.That(state.StandardDensity, Is.EqualTo(800).Within(1e-10));
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public void CachesDependenciesOnlyWithinOneState(bool densityFirst)
@@ -142,6 +152,12 @@ public class OilStateTests
         var model = new OilPropertiesModel([Light, Heavy]);
         Assert.Throws<ArgumentException>(() => model.CreateState(Mix, value, 300));
         Assert.Throws<ArgumentException>(() => model.CreateState(Mix, 101325, value));
+    }
+
+    private sealed class TemperatureDensity : IOilDensityModel
+    {
+        public (double Value, double Dp) Evaluate(OilPassport oil, double p, double t)
+            => (oil.Density - (t - 293.15), 0);
     }
 
     private sealed class PressureViscosity : IOilViscosityModel
