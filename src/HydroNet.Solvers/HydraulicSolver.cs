@@ -35,13 +35,13 @@ public sealed class HydraulicSolver
     /// <summary>Вектор абсолютных давлений в Па в порядке <see cref="Nodes"/>.</summary>
     private Vector<double> NodesPressure { get; set; } = new DenseVector(0);
 
-    /// <summary>Вектор внешних приведённых расходов в м³/с в порядке <see cref="Nodes"/>. Подача в сеть положительна.</summary>
+    /// <summary>Вектор внешних массовых расходов в кг/с в порядке <see cref="Nodes"/>. Подача в сеть положительна.</summary>
     private Vector<double> NodesFlowRate { get; set; } = new DenseVector(0);
 
     /// <summary>Вектор абсолютных давлений в Па в порядке <see cref="NodesWithKnownFlow"/>.</summary>
     private Vector<double> NodePressureFromFlowRate { get; set; } = new DenseVector(0);
 
-    /// <summary>Вектор заданных приведённых расходов в м³/с в порядке <see cref="NodesWithKnownFlow"/>. Подача в сеть положительна.</summary>
+    /// <summary>Вектор заданных массовых расходов в кг/с в порядке <see cref="NodesWithKnownFlow"/>. Подача в сеть положительна.</summary>
     private Vector<double> NodeFlowRateFromFlowRate { get; set; } = new DenseVector(0);
 
     private Matrix<double> _incidenceMatrix = new SparseMatrix(0, 0);
@@ -62,8 +62,10 @@ public sealed class HydraulicSolver
     /// <param name="options">Допуски и предел итераций. Если не заданы, используются <see cref="HydraulicOptions"/> по умолчанию.</param>
     /// <param name="token">Токен отмены расчёта.</param>
     /// <remarks>
-    /// Начальные абсолютные давления в Па и граничные условия берутся из <see cref="INodeModel.Flow"/>.
-    /// Приведённый объёмный расход задаётся в м³/с и положителен от начала к концу дуги.
+    /// Граничные условия берутся из <see cref="INodeModel.Flow"/>, текущие давления в Па — из
+    /// <see cref="INodeModel.CalcFlow"/>. Состав и температура на концах дуги должны совпадать.
+    /// Для моделей со свойствами среды заранее заполните состояния и вызовите <see cref="Flow.Bind"/>.
+    /// Массовый расход задаётся в кг/с и положителен от начала к концу дуги.
     /// Внешний расход положителен при подаче в сеть.
     /// При нулевом начальном давлении в узле с заданным расходом используется первое заданное давление.
     /// Начальный расход дуги равен среднему расходу на её концах.
@@ -88,8 +90,9 @@ public sealed class HydraulicSolver
         CheckPressureBoundaries();
         CloneConditionsFromGraph();
 
-        var nodeConditions = Nodes.Select(node => node.Model!.CalcFlow).ToArray();
-        var arcConditions = Arcs.Select(arc => (arc.Model!.InletFlow, arc.Model.OutletFlow)).ToArray();
+        var nodeConditions = Nodes.Select(node => node.Model!.CalcFlow.Copy()).ToArray();
+        var arcConditions = Arcs.Select(arc => (InletFlow: arc.Model!.InletFlow.Copy(),
+            OutletFlow: arc.Model.OutletFlow.Copy())).ToArray();
 
         try
         {
@@ -147,14 +150,16 @@ public sealed class HydraulicSolver
             var pressure = condition.Pressure;
             if (_knownFlowRows.TryGetValue(node, out var row))
             {
-                if (pressure == 0)
+                if (node.Model.CalcFlow.Pressure != 0)
+                    pressure = node.Model.CalcFlow.Pressure;
+                else if (pressure == 0)
                     pressure = referencePressure;
 
-                if (!double.IsFinite(condition.StandardVolumetricFlowRate))
+                if (!double.IsFinite(condition.MassFlowRate))
                     throw new ArgumentException($"У узла {node.Id} задан неконечный расход.");
 
                 NodePressureFromFlowRate[row] = pressure;
-                NodeFlowRateFromFlowRate[row] = condition.StandardVolumetricFlowRate;
+                NodeFlowRateFromFlowRate[row] = condition.MassFlowRate;
             }
 
             if (!double.IsFinite(pressure) || pressure <= 0)
@@ -169,13 +174,28 @@ public sealed class HydraulicSolver
             if (arc.Model is not IHydraulicSolver)
                 throw new ArgumentException($"Модель дуги {arc.Id} не поддерживает стационарный расчёт.");
 
-            var flowRate = 0.5 * arc.Model.InletFlow.StandardVolumetricFlowRate
-                           + 0.5 * arc.Model.OutletFlow.StandardVolumetricFlowRate;
+            var inlet = arc.Model.InletFlow;
+            var outlet = arc.Model.OutletFlow;
+            if (inlet.Temperature != outlet.Temperature || !SameComposition(inlet, outlet))
+                throw new ArgumentException($"У дуги {arc.Id} разные температуры или составы на концах.");
+
+            var flowRate = 0.5 * inlet.MassFlowRate + 0.5 * outlet.MassFlowRate;
             if (!double.IsFinite(flowRate))
                 throw new ArgumentException($"У дуги {arc.Id} задан неконечный начальный расход.");
 
             _arcFlowRates[index] = flowRate;
         }
+    }
+
+    private static bool SameComposition(Flow inlet, Flow outlet)
+    {
+        if (ReferenceEquals(inlet.Mixture, outlet.Mixture))
+            return true;
+
+        var first = inlet.Mixture?.Fractions;
+        var second = outlet.Mixture?.Fractions;
+        return first is not null && second is not null && first.Count == second.Count &&
+               first.All(pair => second.TryGetValue(pair.Key, out var fraction) && fraction == pair.Value);
     }
 
     private void SolveHydraulic(HydraulicOptions options, CancellationToken token)
@@ -348,7 +368,12 @@ public sealed class HydraulicSolver
             throw new InvalidOperationException("Расчёт дал неконечный внешний расход.");
 
         for (var index = 0; index < NodesCount; index++)
-            Nodes[index].Model!.CalcFlow = new HydraulicFlow(NodesPressure[index], NodesFlowRate[index]);
+        {
+            var model = Nodes[index].Model!;
+            // Для заданного расхода невязка проверена отдельно, само задание не округляем до −BG.
+            var flow = model.BorderType == NodeBorderType.Pressure ? NodesFlowRate[index] : model.Flow.MassFlowRate;
+            model.CalcFlow = model.CalcFlow with { Pressure = NodesPressure[index], MassFlowRate = flow };
+        }
     }
 
     private void UpdateArcConditions()
@@ -358,8 +383,14 @@ public sealed class HydraulicSolver
             var arc = Arcs[index];
             var flowRate = _arcFlowRates[index];
             var model = arc.Model!;
-            model.InletFlow = new HydraulicFlow(NodesPressure[_nodeRows[arc.Start]], flowRate);
-            model.OutletFlow = new HydraulicFlow(NodesPressure[_nodeRows[arc.End]], flowRate);
+            model.InletFlow = model.InletFlow with
+            {
+                Pressure = NodesPressure[_nodeRows[arc.Start]], MassFlowRate = flowRate
+            };
+            model.OutletFlow = model.OutletFlow with
+            {
+                Pressure = NodesPressure[_nodeRows[arc.End]], MassFlowRate = flowRate
+            };
         }
     }
 
@@ -380,7 +411,7 @@ public sealed class HydraulicSolver
             var model = node.Model ?? throw new ArgumentException($"У узла {node.Id} отсутствует расчётная модель.", nameof(graph));
             switch (model.BorderType)
             {
-                case NodeBorderType.StandardVolumetricFlowRate:
+                case NodeBorderType.MassFlowRate:
                     nodesWithKnownFlow.Add(node);
                     break;
                 case NodeBorderType.Pressure:

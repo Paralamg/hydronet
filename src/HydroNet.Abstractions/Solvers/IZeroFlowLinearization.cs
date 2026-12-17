@@ -4,7 +4,7 @@ namespace HydroNet.Abstractions.Solvers;
 /// <remarks>Невязка и точные производные по-прежнему вычисляются методом <see cref="IHydraulicSolver.SolveHydraulic"/>.</remarks>
 public interface IZeroFlowLinearization
 {
-    /// <summary>Возвращает наклон секущей невязки по приведённому объёмному расходу, Па·с/м³.</summary>
+    /// <summary>Возвращает наклон секущей невязки по массовому расходу, Па·с/кг.</summary>
     /// <param name="pressureScale">Положительный характерный перепад давления для выбора секущей, Па.</param>
     /// <returns>Конечный ненулевой наклон для расхода, положительного от начала к концу дуги.</returns>
     double GetZeroFlowSlope(double pressureScale);

@@ -1,3 +1,4 @@
+using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using NUnit.Framework;
 
@@ -17,12 +18,12 @@ public class GraphModelTests
         var outlet = graph.AddNode(outletModel);
         var pipe = graph.AddArc(pipeModel, inlet.Id, outlet.Id);
 
-        inletModel.CalcFlow = new HydraulicFlow(500_000, 0.1);
+        inletModel.CalcFlow = new Flow(500_000, 0.1);
 
         Assert.That(graph.GetNode(20).Model, Is.SameAs(inletModel));
         Assert.That(graph.GetNode(10).Model, Is.SameAs(outletModel));
         Assert.That(graph.GetArc(5).Model, Is.SameAs(pipeModel));
-        Assert.That(pipe.Start.Model!.CalcFlow, Is.EqualTo(new HydraulicFlow(500_000, 0.1)));
+        Assert.That(pipe.Start.Model!.CalcFlow, Is.EqualTo(new Flow(500_000, 0.1)));
         Assert.That(pipe.End, Is.SameAs(outlet));
 
         var incidence = graph.BuildIncidenceMatrix();
@@ -50,19 +51,22 @@ public class GraphModelTests
     {
         public long Id { get; } = id;
 
+        public bool IsProducer => false;
         public NodeBorderType BorderType => NodeBorderType.Pressure;
 
-        public HydraulicFlow Flow { get; } = new(500_000, 0);
+        public Flow Flow { get; } = new(500_000, 0);
 
-        public HydraulicFlow CalcFlow { get; set; }
+        public Flow CalcFlow { get; set; }
     }
 
     private sealed class ArcModel(long id) : IArcModel
     {
         public long Id { get; } = id;
 
-        public HydraulicFlow InletFlow { get; set; }
+        public double GetOutletTemperature(double inletTemperature) => inletTemperature;
+        public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
+        public Flow InletFlow { get; set; }
 
-        public HydraulicFlow OutletFlow { get; set; }
+        public Flow OutletFlow { get; set; }
     }
 }

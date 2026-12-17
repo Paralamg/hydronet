@@ -1,3 +1,4 @@
+using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
@@ -40,24 +41,27 @@ public class HydraulicContractTests
         new HydraulicSolver().Solve(graph);
 
         Assert.That(equation.SolveHydraulic().Factor, Is.Zero);
-        Assert.That(arc.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(5));
+        Assert.That(arc.InletFlow.MassFlowRate, Is.EqualTo(5));
     }
 
     private sealed class PressureNode(long id, double pressure) : INodeModel
     {
         public long Id { get; } = id;
+        public bool IsProducer => false;
         public NodeBorderType BorderType => NodeBorderType.Pressure;
-        public HydraulicFlow Flow { get; } = new(pressure, 0);
-        public HydraulicFlow CalcFlow { get; set; }
+        public Flow Flow { get; } = new(pressure, 0);
+        public Flow CalcFlow { get; set; }
     }
 
-    private sealed class LinearArcModel(HydraulicFlow inletFlow, HydraulicFlow outletFlow) : IArcModel, IHydraulicSolver
+    private sealed class LinearArcModel(Flow inletFlow, Flow outletFlow) : IArcModel, IHydraulicSolver
     {
         public long Id => 3;
-        public HydraulicFlow InletFlow { get; set; } = inletFlow;
-        public HydraulicFlow OutletFlow { get; set; } = outletFlow;
+        public double GetOutletTemperature(double inletTemperature) => inletTemperature;
+        public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
+        public Flow InletFlow { get; set; } = inletFlow;
+        public Flow OutletFlow { get; set; } = outletFlow;
 
         public ArcParameters SolveHydraulic() =>
-            new(InletFlow.Pressure - OutletFlow.Pressure - 2 * InletFlow.StandardVolumetricFlowRate, 1, -1, -2);
+            new(InletFlow.Pressure - OutletFlow.Pressure - 2 * InletFlow.MassFlowRate, 1, -1, -2);
     }
 }

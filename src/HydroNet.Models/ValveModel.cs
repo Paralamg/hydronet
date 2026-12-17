@@ -1,60 +1,59 @@
 using CommunityToolkit.Diagnostics;
+using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 
 namespace HydroNet.Models;
 
 /// <summary>Стационарная модель открытой задвижки с постоянным местным сопротивлением.</summary>
-/// <remarks>
-/// Как в модели Южанина, скорость определяется приведённым объёмным расходом и площадью
-/// проходного сечения. Для этой модели рабочая плотность равна приведённой.
-/// </remarks>
 public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization
 {
     private readonly double _area;
-    private readonly double _pressureLossFactor;
+    private readonly double _diameter;
+    private readonly double _resistanceCoefficient;
 
     /// <summary>Создаёт открытую задвижку с заданной геометрией и коэффициентом сопротивления.</summary>
     /// <param name="id">Идентификатор дуги.</param>
     /// <param name="diameter">Диаметр проходного сечения, м.</param>
     /// <param name="resistanceCoefficient">Положительный безразмерный коэффициент местного сопротивления ξ.</param>
-    /// <param name="density">Плотность жидкости, кг/м³.</param>
-    public ValveModel(long id, double diameter, double resistanceCoefficient, double density)
+    public ValveModel(long id, double diameter, double resistanceCoefficient)
     {
         Guard.IsTrue(double.IsFinite(diameter) && diameter > 0, nameof(diameter));
         Guard.IsTrue(double.IsFinite(resistanceCoefficient) && resistanceCoefficient > 0, nameof(resistanceCoefficient));
-        Guard.IsTrue(double.IsFinite(density) && density > 0, nameof(density));
 
         Id = id;
         _area = Math.PI * diameter * diameter / 4.0;
-        _pressureLossFactor = resistanceCoefficient * density / 2.0;
+        _diameter = diameter;
+        _resistanceCoefficient = resistanceCoefficient;
     }
 
     /// <inheritdoc/>
     public long Id { get; }
 
     /// <inheritdoc/>
-    public HydraulicFlow InletFlow { get; set; }
+    public Flow InletFlow { get; set => field = value.Copy(); }
 
     /// <inheritdoc/>
-    public HydraulicFlow OutletFlow { get; set; }
+    public Flow OutletFlow { get; set => field = value.Copy(); }
+
+    /// <inheritdoc/>
+    public double GetOutletTemperature(double inletTemperature) => inletTemperature;
+
+    /// <inheritdoc/>
+    public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
+
+    private IFluidState MeanState => InletFlow.StateAt(InletFlow.Pressure * 0.5 + OutletFlow.Pressure * 0.5);
 
     // Для потерь K·v|v| секущая проходит через начало и точку |v| = √(Δp/K).
     double IZeroFlowLinearization.GetZeroFlowSlope(double pressureScale) =>
-        -Math.Sqrt(_pressureLossFactor) * Math.Sqrt(pressureScale) / _area;
+        -Math.Sqrt(_resistanceCoefficient / (2 * MeanState.Density)) * Math.Sqrt(pressureScale) / _area;
 
     /// <summary>Вычисляет невязку перепада давления и её частные производные.</summary>
     /// <remarks>
     /// Потери давления равны ξρv|v|/2. Расход берётся из <see cref="InletFlow"/>.
     /// При нулевом расходе производная невязки по расходу равна нулю.
     /// </remarks>
-    public ArcParameters SolveHydraulic()
-    {
-        var velocity = InletFlow.StandardVolumetricFlowRate / _area;
-        var pressureLoss = _pressureLossFactor * velocity * Math.Abs(velocity);
-        var pressureLossDerivative = 2.0 * _pressureLossFactor * Math.Abs(velocity) / _area;
-        var residual = InletFlow.Pressure - OutletFlow.Pressure - pressureLoss;
-
-        return new ArcParameters(residual, 1.0, -1.0, -pressureLossDerivative);
-    }
+    public ArcParameters SolveHydraulic() =>
+        MassFlowLaws.Valve(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate, MeanState,
+            _diameter, _resistanceCoefficient);
 }

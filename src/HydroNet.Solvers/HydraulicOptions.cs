@@ -9,7 +9,7 @@ public sealed class HydraulicOptions
     /// <summary>Допуск невязки уравнения дуги и абсолютная часть допуска поправки давления, Па.</summary>
     public double PressureAccuracy { get; init; } = 1e-3;
 
-    /// <summary>Допуск узлового дисбаланса и абсолютная часть допуска поправки приведённого расхода, м³/с.</summary>
+    /// <summary>Допуск узлового дисбаланса и абсолютная часть допуска поправки массового расхода, кг/с.</summary>
     public double FlowRateAccuracy { get; init; } = 1e-8;
 
     /// <summary>

@@ -1,12 +1,13 @@
 using CommunityToolkit.Diagnostics;
+using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 
 namespace HydroNet.Models;
 
-/// <summary>Поставщик с заданным давлением или приведённым объёмным расходом подачи.</summary>
+/// <summary>Поставщик с заданным давлением или массовым расходом подачи.</summary>
 public sealed class ProducerModel : INodeModel
 {
-    private ProducerModel(long id, NodeBorderType borderType, HydraulicFlow flow)
+    private ProducerModel(long id, NodeBorderType borderType, Flow flow)
     {
         Id = id;
         BorderType = borderType;
@@ -18,32 +19,44 @@ public sealed class ProducerModel : INodeModel
     public long Id { get; }
 
     /// <inheritdoc/>
+    public bool IsProducer => true;
+
+    /// <inheritdoc/>
     public NodeBorderType BorderType { get; }
 
     /// <inheritdoc/>
-    public HydraulicFlow Flow { get; }
+    public Flow Flow { get; }
 
     /// <inheritdoc/>
-    public HydraulicFlow CalcFlow { get; set; }
+    public Flow CalcFlow { get; set => field = value.Copy(); }
 
     /// <summary>Создаёт поставщика с заданным давлением. Внешний расход определяется балансом сети.</summary>
     /// <param name="id">Идентификатор узла.</param>
     /// <param name="pressure">Положительное абсолютное давление, Па.</param>
-    public static ProducerModel FromPressure(long id, double pressure)
+    /// <param name="mixture">Массовый состав подачи.</param>
+    /// <param name="temperature">Температура подачи, К.</param>
+    public static ProducerModel FromPressure(long id, double pressure, IFluidMixture mixture, double temperature)
     {
         Guard.IsTrue(double.IsFinite(pressure) && pressure > 0, nameof(pressure));
-        return new ProducerModel(id, NodeBorderType.Pressure, new HydraulicFlow(pressure, 0));
+        Guard.IsNotNull(mixture);
+        Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
+        return new ProducerModel(id, NodeBorderType.Pressure, new Flow(pressure, 0, temperature, mixture));
     }
 
     /// <summary>Создаёт поставщика с заданным расходом подачи.</summary>
     /// <param name="id">Идентификатор узла.</param>
-    /// <param name="flowRate">Неотрицательный приведённый объёмный расход подачи в сеть, м³/с.</param>
+    /// <param name="massFlowRate">Неотрицательный массовый расход подачи в сеть, кг/с.</param>
+    /// <param name="mixture">Массовый состав подачи.</param>
+    /// <param name="temperature">Температура подачи, К.</param>
     /// <param name="initialPressure">Начальное абсолютное давление, Па. Ноль оставляет выбор решателю.</param>
-    public static ProducerModel FromFlowRate(long id, double flowRate, double initialPressure = 0)
+    public static ProducerModel FromMassFlowRate(long id, double massFlowRate, IFluidMixture mixture,
+        double temperature, double initialPressure = 0)
     {
-        Guard.IsTrue(double.IsFinite(flowRate) && flowRate >= 0, nameof(flowRate));
+        Guard.IsTrue(double.IsFinite(massFlowRate) && massFlowRate >= 0, nameof(massFlowRate));
         Guard.IsTrue(double.IsFinite(initialPressure) && initialPressure >= 0, nameof(initialPressure));
-        return new ProducerModel(id, NodeBorderType.StandardVolumetricFlowRate,
-            new HydraulicFlow(initialPressure, flowRate));
+        Guard.IsNotNull(mixture);
+        Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
+        return new ProducerModel(id, NodeBorderType.MassFlowRate,
+            new Flow(initialPressure, massFlowRate, temperature, mixture));
     }
 }
