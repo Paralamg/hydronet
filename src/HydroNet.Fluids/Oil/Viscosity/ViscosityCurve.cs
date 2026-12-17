@@ -90,13 +90,14 @@ public sealed class ViscosityCurve : IOilViscosityModel
         if (Math.Abs(a - 1) < Tolerance)
             return table.Nu20 * Math.Exp(-k * (t - T20));
 
-        // Фогель — Фульчер — Тамман. Для убывающей таблицы b > 0, полюс вне интервала узлов.
-        var theta = T0 - (T50 - T0) / (a - 1);
-        Guard.IsTrue(theta < T0 && t > theta || theta > T50 && t < theta, nameof(t),
+        // Фогель — Фульчер — Тамман. Вычисляем (a − 1)(T − θ) без округления θ до края таблицы.
+        // Знаменатель положителен между узлами и меняет знак при переходе через полюс.
+        var denominator = (T50 - t) + a * (t - T0);
+        Guard.IsTrue(IsPositive(denominator), nameof(t),
             "Температура должна находиться по ту же сторону полюса, что и узлы вискограммы.");
 
         // Разность показателей при T и T20 не требует вычислять ν∞, теряющую точность при a ≈ 1.
-        var exponent = k * (T20 - t) * (T0 - theta) / (t - theta);
+        var exponent = k * (T20 - t) * (T50 - T0) / denominator;
         return table.Nu20 * Math.Exp(exponent);
     }
 

@@ -78,6 +78,16 @@ public class ViscosityCurveTests
             Is.EqualTo(expected).Within(1e-14));
     }
 
+    [TestCase(20e-6 * (1 + 1e-12), 10e-6, 324)]
+    [TestCase(40e-6, 20e-6 * (1 - 2e-16), 273)]
+    public void RecoversEndpointsWithPoleNearTable(double nu0, double nu50, double beyondPole)
+    {
+        var oil = Oil with { Viscosity = new ViscosityData.Table(nu0, 20e-6, nu50) };
+        Assert.That(_curve.Evaluate(oil, 101325, 273.15).Value, Is.EqualTo(nu0).Within(1e-18));
+        Assert.That(_curve.Evaluate(oil, 101325, 323.15).Value, Is.EqualTo(nu50).Within(1e-18));
+        Assert.Throws<ArgumentException>(() => _curve.Evaluate(oil, 101325, beyondPole));
+    }
+
     [Test]
     public void AdaptScalesAllNodesWithoutChangingOriginal()
     {
