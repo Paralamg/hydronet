@@ -50,25 +50,39 @@ public class FlowOrientationTests
     [Test]
     public void IncludesExternalFlowInDiscardedMass()
     {
-        var graph = CreateLine(0.75e-8, -0.75e-8, 0.75e-8);
+        var graph = CreateLine(1.5e-8, -1.5e-8, 1.5e-8);
 
-        Assert.Throws<InvalidOperationException>(() => FlowOrientation.Build(graph, new(1e-8, 1e-8)));
-        var stopped = FlowOrientation.Build(graph, new(1e-8, 2e-8));
+        Assert.That(() => FlowOrientation.Build(graph, new(2e-8, 1e-8)),
+            Throws.InvalidOperationException.With.Message.Contains("исключённый расход узла 1"));
+        var stopped = FlowOrientation.Build(graph, new(2e-8, 2e-8));
         Assert.That(stopped.Signs, Is.EqualTo(new[] { 0 }));
         Assert.That(stopped.ExternalFlows, Is.All.Zero);
         Assert.That(stopped.Incoming[1], Is.Empty);
     }
 
     [Test]
-    public void RejectsDiscardedCounterflowsEvenWhenNodeBalancesAreZero()
+    public void AcceptsDiscardedNoiseLoopWhoseThroughputIsBelowTolerance()
     {
+        // Each counterflow both enters and leaves the node, so it is counted once as throughput.
         const double mass = 0.75e-8;
         var graph = CreateLine(0, 0, mass);
         graph.AddArc(CreatePipe(44, -mass), 1, 2);
 
+        Assert.That(FlowOrientation.Build(graph, new(1e-8, 1e-8)).Signs, Is.All.Zero);
+    }
+
+    [Test]
+    public void RejectsManyDiscardedCounterflowsEvenWhenNodeBalancesAreZero()
+    {
+        const double mass = 0.6e-8;
+        var graph = CreateLine(0, 0, mass);
+        graph.AddArc(CreatePipe(44, mass), 1, 2);
+        graph.AddArc(CreatePipe(45, -mass), 1, 2);
+        graph.AddArc(CreatePipe(46, -mass), 1, 2);
+
         Assert.That(() => FlowOrientation.Build(graph, new(1e-8, 1e-8)),
             Throws.InvalidOperationException.With.Message.Contains("исключённый расход узла 1"));
-        Assert.That(FlowOrientation.Build(graph, new(1e-8, 1.5e-8)).Signs, Is.All.Zero);
+        Assert.That(FlowOrientation.Build(graph, new(1e-8, 1.2e-8)).Signs, Is.All.Zero);
     }
 
     [Test]

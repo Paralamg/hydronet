@@ -18,7 +18,7 @@ public sealed class StaticOptions
     /// <see cref="HydraulicOptions.FlowRateAccuracy"/> включительно, кг/с. Нулевой порог считает активной
     /// любую дугу с ненулевым расходом, включая численный шум МГГ.
     /// Значение <see cref="TransportOptions.BalanceTolerance"/> при совместном расчёте не используется и не
-    /// проверяется: допуск узлового баланса и исключённого расхода всегда равен
+    /// проверяется: допуск узлового баланса и исключённого проходящего расхода всегда равен
     /// <see cref="HydraulicOptions.FlowRateAccuracy"/>, кг/с.
     /// </remarks>
     public TransportOptions? Transport { get; init; }

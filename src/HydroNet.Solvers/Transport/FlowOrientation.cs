@@ -109,12 +109,19 @@ internal sealed class FlowOrientation
     {
         private CompensatedSum _full;
         private CompensatedSum _active;
-        private CompensatedSum _discarded;
+        private CompensatedSum _discardedIn;
+        private CompensatedSum _discardedOut;
 
+        /// <summary>Добавляет вклад в узел: приток положителен, отток отрицателен.</summary>
         public void Add(double mass, bool active, bool isLoop = false)
         {
             if (!active)
-                _discarded.Add(Math.Abs(mass));
+            {
+                if (mass >= 0)
+                    _discardedIn.Add(mass);
+                else
+                    _discardedOut.Add(-mass);
+            }
 
             // Петля участвует в переносе, а оба её вклада в узловой баланс сокращаются.
             if (isLoop)
@@ -127,10 +134,12 @@ internal sealed class FlowOrientation
 
         public readonly void Check(long nodeId, double tolerance)
         {
-            double discarded = _discarded.Value;
+            // A stream through the node enters and leaves it, so the discarded throughput is the larger side
+            // rather than the sum of both: a noise loop below the zero-flow threshold never exceeds it.
+            double discarded = Math.Max(_discardedIn.Value, _discardedOut.Value);
             if (!double.IsFinite(discarded) || discarded > tolerance)
                 throw new InvalidOperationException(
-                    $"Суммарный исключённый расход узла {nodeId} равен {discarded:G17} кг/с при допуске {tolerance:G17} кг/с.");
+                    $"Проходящий исключённый расход узла {nodeId} равен {discarded:G17} кг/с при допуске {tolerance:G17} кг/с.");
 
             double fullBalance = _full.Value;
             double activeBalance = _active.Value;

@@ -7,7 +7,8 @@ namespace HydroNet.Solvers;
 /// <see cref="StaticOptions.Transport"/> порог равен <see cref="HydraulicOptions.FlowRateAccuracy"/>.
 /// </param>
 /// <param name="BalanceTolerance">
-/// Абсолютный допуск узловой невязки и суммарного модуля исключённых расходов, кг/с.
+/// Абсолютный допуск узловой невязки и исключённого проходящего расхода узла, кг/с. Проходящий расход
+/// равен большей из сумм исключённых притоков и оттоков, включая внешний поток.
 /// При совместном расчёте задаётся из <see cref="HydraulicOptions.FlowRateAccuracy"/>.
 /// </param>
 public sealed record TransportOptions(double ZeroFlow = 0, double BalanceTolerance = 1e-8);

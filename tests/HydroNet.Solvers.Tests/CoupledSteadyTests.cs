@@ -204,10 +204,14 @@ public class CoupledSteadyTests
     [Test]
     public void UsesHydraulicToleranceForDiscardedMass()
     {
+        // Two pairs of discarded counterflows of 7.5e-8 kg/s pass 1.5e-7 kg/s through each node.
         var graph = new Graph();
-        graph.AddNode(ProducerModel.FromMassFlowRate(1, 7.5e-8, First, 300));
+        graph.AddNode(ProducerModel.FromMassFlowRate(1, 0, First, 300));
         graph.AddNode(ConsumerModel.FromPressure(2, Pressure));
         graph.AddArc(new BalancedArc(1, 7.5e-8), 1, 2);
+        graph.AddArc(new BalancedArc(2, 7.5e-8), 1, 2);
+        graph.AddArc(new BalancedArc(3, -7.5e-8), 1, 2);
+        graph.AddArc(new BalancedArc(4, -7.5e-8), 1, 2);
         var solver = new StaticSolver(new GraphInitializer(Properties), new HydraulicSolver(), new TransportSolver(Properties));
         var before = Flows(graph);
         var options = new StaticOptions
@@ -222,7 +226,7 @@ public class CoupledSteadyTests
         {
             Hydraulic = new() { FlowRateAccuracy = 2e-7 }, Transport = new(ZeroFlow: 1e-7)
         });
-        Assert.That(graph.Nodes[1].Model!.CalcFlow.MassFlowRate, Is.EqualTo(-7.5e-8));
+        Assert.That(graph.Nodes[1].Model!.CalcFlow.MassFlowRate, Is.Zero);
     }
 
     [TestCase(3_000, 3)]
@@ -303,6 +307,82 @@ public class CoupledSteadyTests
         TestContext.WriteLine($"G = {main:G17}, {fed:G17}, рецикл {recycle:G17}, насос {pump.MassFlowRate:G17} кг/с, " +
             $"T = {outlet.Temperature:G17} К, w₁ = {fractions[A.Id]:G17}");
     }
+
+    // Without demand the hydraulic solver leaves circulation noise of about 1e-9..1e-8 kg/s in a closed loop.
+    // Each noise flow is below the zero-flow threshold, but two of them at one node add up above it.
+    [TestCase(114)]
+    [TestCase(152)]
+    [TestCase(192)]
+    public void AcceptsNoiseCirculationInStagnantLoop(int variant)
+    {
+        double drop = variant * 0.173;
+        double diameter = 0.1 + 0.002 * variant;
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, 2e6, CompressibleFirst, 300));
+        graph.AddNode(new NodeModel(2));
+        graph.AddNode(ConsumerModel.FromPressure(3, 1e6));
+        graph.AddNode(new NodeModel(4));
+        graph.AddNode(new NodeModel(5));
+        graph.AddNode(new NodeModel(6));
+        graph.AddArc(new PipeModel(1, 1000, 0.3, 1e-4, 0), 1, 2);
+        graph.AddArc(new PipeModel(2, 1000, 0.3, 1e-4, 0), 2, 3);
+        graph.AddArc(new PipeModel(3, 500, diameter, 1e-4, 0), 2, 4);
+        graph.AddArc(new PipeModel(4, 500, diameter, 1e-4, 0), 4, 5);
+        graph.AddArc(new PipeModel(5, 700, diameter, 1e-4, drop), 5, 6);
+        graph.AddArc(new PipeModel(6, 300, diameter, 1e-4, -drop), 6, 4);
+        var hydraulic = new HydraulicSolver();
+        var solver = new StaticSolver(new GraphInitializer(CompressibleProperties), hydraulic,
+            new TransportSolver(CompressibleProperties));
+
+        solver.Solve(graph);
+
+        Assert.That(hydraulic.CheckResiduals(graph, new()), Is.True);
+        foreach (var arc in graph.Arcs.Skip(2))
+            Assert.That(arc.Model!.InletFlow.MassFlowRate, Is.Zero.Within(new HydraulicOptions().FlowRateAccuracy));
+        Assert.That(graph.Nodes[2].Model!.CalcFlow.MassFlowRate,
+            Is.EqualTo(-graph.Arcs[0].Model!.InletFlow.MassFlowRate).Within(1e-6));
+    }
+
+    // A low feed through a pump with a wide-open bypass gives a recirculation ratio of about 4e4,
+    // so the cycle system returns fraction sums off by roughly 1e-12 from pure rounding.
+    [Test]
+    public void ConvergesWithHighRecirculationRatioAtLowFeed()
+    {
+        const double feed = 0.001;
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromMassFlowRate(1, feed, CompressibleFirst, 300));
+        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new NodeModel(3));
+        graph.AddNode(ConsumerModel.FromPressure(4, 1e6));
+        graph.AddNode(ProducerModel.FromMassFlowRate(5, feed, CompressibleSecond, 320));
+        graph.AddArc(new PipeModel(1, 10, 0.2, 1e-4, 0), 1, 2);
+        graph.AddArc(new PipeModel(5, 10, 0.2, 1e-4, 0), 5, 2);
+        graph.AddArc(new PumpModel(2, [100.0, -0.01, -1e-3]), 2, 3);
+        var bypass = new ValveModel(3, 0.2, 0.1);
+        graph.AddArc(bypass, 3, 2);
+        graph.AddArc(new PipeModel(4, 10, 0.2, 1e-4, 0), 3, 4);
+        var solver = new StaticSolver(new GraphInitializer(CompressibleProperties), new HydraulicSolver(),
+            new TransportSolver(CompressibleProperties));
+
+        var result = solver.Solve(graph);
+
+        Assert.That(result.UnfedNodes, Is.Empty);
+        Assert.That(bypass.InletFlow.MassFlowRate, Is.GreaterThan(1e4 * feed));
+        var outlet = graph.Arcs[4].Model!.InletFlow;
+        Assert.That(outlet.MassFlowRate, Is.EqualTo(2 * feed).Within(1e-9));
+        Assert.That(outlet.Mixture!.Fractions.Values.Sum(), Is.EqualTo(1).Within(1e-15));
+        Assert.That(outlet.Mixture.Fractions[CompressibleA.Id], Is.EqualTo(0.5).Within(1e-6));
+    }
+
+    private static readonly OilPassport CompressibleA = new(11, 11, 850, 1e6, 1.5e9,
+        new ViscosityData.Constant(1e-5), null, 260, 100);
+    private static readonly OilPassport CompressibleB = CompressibleA with
+    {
+        Id = 12, SourceId = 12, Density = 900, Viscosity = new ViscosityData.Constant(5e-5)
+    };
+    private static readonly OilPropertiesModel CompressibleProperties = new([CompressibleA, CompressibleB]);
+    private static readonly OilMixture CompressibleFirst = new([(CompressibleA, 1)]);
+    private static readonly OilMixture CompressibleSecond = new([(CompressibleB, 1)]);
 
     [Test]
     public void RejectsInvalidAndInconsistentTolerances()
