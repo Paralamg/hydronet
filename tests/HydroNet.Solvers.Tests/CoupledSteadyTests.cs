@@ -259,6 +259,52 @@ public class CoupledSteadyTests
     }
 
     [Test]
+    public void ConvergesWithPumpBypassRecirculation()
+    {
+        const double fed = 30;
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pressure, First, 293.15));
+        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new NodeModel(3));
+        graph.AddNode(ConsumerModel.FromPressure(4, Pressure));
+        graph.AddNode(ProducerModel.FromMassFlowRate(5, fed, Second, 313.15));
+        graph.AddArc(new PipeModel(1, 500, 0.3, 0.000125, 0), 1, 2);
+        graph.AddArc(new PumpModel(2, [60, -0.02, -1e-4]), 2, 3);
+        var bypass = new ValveModel(3, 0.15, 20);
+        graph.AddArc(bypass, 3, 2);
+        graph.AddArc(new PipeModel(4, 2000, 0.3, 0.000125, 0), 3, 4);
+        graph.AddArc(new PipeModel(5, 100, 0.2, 0.000125, 0), 5, 2);
+        var hydraulic = new HydraulicSolver();
+        var solver = new StaticSolver(new GraphInitializer(Properties), hydraulic, new TransportSolver(Properties));
+
+        var result = solver.Solve(graph);
+
+        Assert.That(result.UnfedNodes, Is.Empty);
+        Assert.That(hydraulic.CheckResiduals(graph, new()), Is.True);
+        var main = graph.Arcs[0].Model!.InletFlow.MassFlowRate;
+        var recycle = bypass.InletFlow.MassFlowRate;
+        var pump = graph.Arcs[1].Model!.InletFlow;
+        var outlet = graph.Arcs[3].Model!.InletFlow;
+        Assert.That(main, Is.GreaterThan(0));
+        Assert.That(recycle, Is.GreaterThan(0.1 * outlet.MassFlowRate));
+        Assert.That(pump.MassFlowRate, Is.EqualTo(main + fed + recycle).Within(1e-6));
+        Assert.That(outlet.MassFlowRate, Is.EqualTo(main + fed).Within(1e-6));
+
+        // Every batch leaves the recirculation loop at the rate it was fed, and so does the enthalpy.
+        var fractions = outlet.Mixture!.Fractions;
+        Assert.That(fractions[A.Id] * outlet.MassFlowRate, Is.EqualTo(main).Within(1e-6));
+        Assert.That(fractions[B.Id] * outlet.MassFlowRate, Is.EqualTo(fed).Within(1e-6));
+        double hA = Properties.CreateState(First, Pressure, 293.15).SpecificEnthalpy;
+        double hB = Properties.CreateState(Second, Pressure, 313.15).SpecificEnthalpy;
+        Assert.That(outlet.State.SpecificEnthalpy * outlet.MassFlowRate,
+            Is.EqualTo(hA * main + hB * fed).Within(1e-6 * (Math.Abs(hA * main) + Math.Abs(hB * fed))));
+        Assert.That(pump.Mixture!.Fractions[A.Id], Is.EqualTo(fractions[A.Id]).Within(1e-12));
+        Assert.That(pump.Temperature, Is.EqualTo(outlet.Temperature).Within(1e-9));
+        TestContext.WriteLine($"G = {main:G17}, {fed:G17}, рецикл {recycle:G17}, насос {pump.MassFlowRate:G17} кг/с, " +
+            $"T = {outlet.Temperature:G17} К, w₁ = {fractions[A.Id]:G17}");
+    }
+
+    [Test]
     public void RejectsInvalidAndInconsistentTolerances()
     {
         var solver = new StaticSolver(new GraphInitializer(Properties), new HydraulicSolver(), new TransportSolver(Properties));
