@@ -2,6 +2,7 @@ using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Network;
+using HydroNet.Solvers.Transport;
 
 namespace HydroNet.Solvers;
 
@@ -9,7 +10,6 @@ namespace HydroNet.Solvers;
 public sealed class GraphInitializer : IGraphInitializer
 {
     private const double StandardPressure = 101_325;
-    private const double FractionSumTolerance = 1e-12;
 
     private readonly IFluidPropertiesModel _model;
     private InitialFill? _fill;
@@ -81,10 +81,7 @@ public sealed class GraphInitializer : IGraphInitializer
 
         try
         {
-            _model.Validate(mixture);
-            var sourceFractions = mixture.Fractions;
-            var fractions = NormalizeFractions(sourceFractions);
-            var normalized = ReferenceEquals(fractions, sourceFractions) ? mixture : _model.CreateMixture(fractions);
+            var normalized = NodeMixing.Normalize(_model, mixture);
             // Энтальпия задана без поправки на давление и доступна также для поставщика без заданного давления.
             var enthalpy = _model.CreateState(normalized, StandardPressure, flow.Temperature).SpecificEnthalpy;
             Guard.IsTrue(double.IsFinite(enthalpy), nameof(enthalpy), "Удельная энтальпия должна быть конечной.");
@@ -112,26 +109,10 @@ public sealed class GraphInitializer : IGraphInitializer
         }
 
         var fractions = totals.ToDictionary(pair => pair.Key, pair => pair.Value.Value / supplies.Length);
-        var fill = _model.CreateMixture(NormalizeFractions(fractions));
+        var fill = _model.CreateMixture(NodeMixing.NormalizeFractions(fractions));
         var temperature = _model.Temperature(fill, enthalpy.Value);
         Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
         return new InitialFill(fill, temperature);
-    }
-
-    private static IReadOnlyDictionary<long, double> NormalizeFractions(IReadOnlyDictionary<long, double> fractions)
-    {
-        var sum = new CompensatedSum();
-        foreach (var fraction in fractions.Values)
-        {
-            Guard.IsTrue(double.IsFinite(fraction) && fraction >= 0, nameof(fractions),
-                "Массовые доли должны быть конечными и неотрицательными.");
-            sum.Add(fraction);
-        }
-
-        var total = sum.Value;
-        Guard.IsTrue(total >= 1 - FractionSumTolerance && total <= 1 + FractionSumTolerance,
-            nameof(fractions), "Сумма массовых долей должна находиться в пределах 1 ± 10⁻¹².");
-        return total == 1 ? fractions : fractions.ToDictionary(pair => pair.Key, pair => pair.Value / total);
     }
 
     private Flow CreateNodeFlow(INodeModel model, double referencePressure, InitialFill fill)
