@@ -1,0 +1,12 @@
+namespace HydroNet.Solvers;
+
+/// <summary>Порог активности расходов и допуск узлового баланса при стационарном переносе.</summary>
+/// <param name="ZeroFlow">
+/// Дуга или внешний поток не участвует в переносе при модуле расхода не больше порога, кг/с.
+/// Нулевой порог исключает только нулевые расходы.
+/// </param>
+/// <param name="BalanceTolerance">
+/// Абсолютный допуск узловой невязки и суммарного модуля исключённых расходов, кг/с.
+/// При совместном расчёте задаётся из <see cref="HydraulicOptions.FlowRateAccuracy"/>.
+/// </param>
+public sealed record TransportOptions(double ZeroFlow = 0, double BalanceTolerance = 1e-8);
