@@ -59,6 +59,62 @@ public class FlowOrientationTests
         Assert.That(stopped.Incoming[1], Is.Empty);
     }
 
+    [Test]
+    public void RejectsDiscardedCounterflowsEvenWhenNodeBalancesAreZero()
+    {
+        const double mass = 0.75e-8;
+        var graph = CreateLine(0, 0, mass);
+        graph.AddArc(CreatePipe(44, -mass), 1, 2);
+
+        Assert.That(() => FlowOrientation.Build(graph, new(1e-8, 1e-8)),
+            Throws.InvalidOperationException.With.Message.Contains("исключённый расход узла 1"));
+        Assert.That(FlowOrientation.Build(graph, new(1e-8, 1.5e-8)).Signs, Is.All.Zero);
+    }
+
+    [Test]
+    public void RejectsSmallImbalanceNextToLargeBalancedFlows()
+    {
+        const double mainMass = 1e9;
+        const double extraMass = 2e-8;
+        var graph = CreateLine(mainMass, 0, mainMass);
+        graph.AddNode(new Boundary(3, extraMass));
+        graph.AddNode(new Boundary(4, -mainMass));
+        graph.AddArc(CreatePipe(44, extraMass), 3, 2);
+        graph.AddArc(CreatePipe(45, mainMass), 2, 4);
+
+        Assert.That(() => FlowOrientation.Build(graph, new()),
+            Throws.InvalidOperationException.With.Message.Contains("Невязка массового баланса узла 2"));
+    }
+
+    [Test]
+    public void AcceptsBalancedParallelFlowsWithoutRoundingErrorFromSummation()
+    {
+        const int arcCount = 1000;
+        const double massPerArc = 1000.1;
+        const double external = 1000100;
+        var graph = new Graph();
+        graph.AddNode(new Boundary(1, external));
+        graph.AddNode(new Boundary(2, -external));
+        for (int i = 0; i < arcCount; i++)
+            graph.AddArc(CreatePipe(i, massPerArc), 1, 2);
+
+        Assert.That(FlowOrientation.Build(graph, new()).Outgoing[0], Has.Count.EqualTo(arcCount));
+        // Представление 1000,1 в double даёт невязку около 2,27·10⁻¹¹ кг/с.
+        Assert.That(() => FlowOrientation.Build(graph, new(BalanceTolerance: 1e-11)),
+            Throws.InvalidOperationException.With.Message.Contains("Невязка массового баланса"));
+    }
+
+    [TestCase(0, "Невязка массового баланса")]
+    [TestCase(double.MaxValue, "исключённый расход")]
+    public void RejectsNonFiniteMassTotals(double zeroFlow, string diagnostic)
+    {
+        var graph = CreateLine(0, 0, double.MaxValue);
+        graph.AddArc(CreatePipe(44, double.MaxValue), 1, 2);
+
+        Assert.That(() => FlowOrientation.Build(graph, new(zeroFlow, double.MaxValue)),
+            Throws.InvalidOperationException.With.Message.Contains(diagnostic));
+    }
+
     [TestCase(1e100)]
     [TestCase(-1e100)]
     public void CountsLoopOnceInEachDirectionWithoutMaskingImbalance(double loopRate)

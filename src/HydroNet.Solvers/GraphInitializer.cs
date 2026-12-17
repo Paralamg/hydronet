@@ -152,19 +152,4 @@ public sealed class GraphInitializer : IGraphInitializer
 
     private Flow CreateFlow(double pressure, double flowRate, InitialFill fill) =>
         new Flow(pressure, flowRate, fill.Temperature, fill.Mixture).Bind(_model);
-
-    private struct CompensatedSum
-    {
-        private double _correction;
-
-        public double Value { get; private set; }
-
-        public void Add(double value)
-        {
-            var corrected = value - _correction;
-            var next = Value + corrected;
-            _correction = (next - Value) - corrected;
-            Value = next;
-        }
-    }
 }

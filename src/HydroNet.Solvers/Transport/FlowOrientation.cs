@@ -73,22 +73,16 @@ internal sealed class FlowOrientation
             if (rate < 0)
                 (from, to) = (to, from);
 
-            if (mass <= options.ZeroFlow)
-            {
-                balances[from].DiscardedOut += mass;
-                balances[to].DiscardedIn += mass;
+            bool active = mass > options.ZeroFlow;
+            bool isLoop = from == to;
+            balances[from].Add(-mass, active, isLoop);
+            balances[to].Add(mass, active, isLoop);
+            if (!active)
                 continue;
-            }
 
             signs[i] = Math.Sign(rate);
             outgoing[from].Add(i);
             incoming[to].Add(i);
-            // Петля участвует в переносе, а оба её вклада в узловой баланс сокращаются.
-            if (from != to)
-            {
-                balances[from].Outgoing += mass;
-                balances[to].Incoming += mass;
-            }
         }
 
         var externalFlows = new double[nodeCount];
@@ -100,8 +94,10 @@ internal sealed class FlowOrientation
             if (!double.IsFinite(external))
                 throw new InvalidOperationException($"Узел {node.Id} имеет неконечный внешний массовый расход.");
 
-            externalFlows[i] = Math.Abs(external) <= options.ZeroFlow ? 0 : external;
-            balances[i].Check(node.Id, external, externalFlows[i], options.BalanceTolerance);
+            bool active = Math.Abs(external) > options.ZeroFlow;
+            externalFlows[i] = active ? external : 0;
+            balances[i].Add(external, active);
+            balances[i].Check(node.Id, options.BalanceTolerance);
             if (incoming[i].Count == 0 && externalFlows[i] <= 0 && (outgoing[i].Count != 0 || externalFlows[i] < 0))
                 throw new InvalidOperationException($"Узел {node.Id} имеет массовый отток без притока.");
         }
@@ -111,21 +107,33 @@ internal sealed class FlowOrientation
 
     private struct NodeMass
     {
-        public double Incoming;
-        public double Outgoing;
-        public double DiscardedIn;
-        public double DiscardedOut;
+        private CompensatedSum _full;
+        private CompensatedSum _active;
+        private CompensatedSum _discarded;
 
-        public readonly void Check(long nodeId, double external, double activeExternal, double tolerance)
+        public void Add(double mass, bool active, bool isLoop = false)
         {
-            double discarded = DiscardedIn + DiscardedOut + Math.Abs(external - activeExternal);
-            if (discarded > tolerance)
+            if (!active)
+                _discarded.Add(Math.Abs(mass));
+
+            // Петля участвует в переносе, а оба её вклада в узловой баланс сокращаются.
+            if (isLoop)
+                return;
+
+            _full.Add(mass);
+            if (active)
+                _active.Add(mass);
+        }
+
+        public readonly void Check(long nodeId, double tolerance)
+        {
+            double discarded = _discarded.Value;
+            if (!double.IsFinite(discarded) || discarded > tolerance)
                 throw new InvalidOperationException(
                     $"Суммарный исключённый расход узла {nodeId} равен {discarded:G17} кг/с при допуске {tolerance:G17} кг/с.");
 
-            double activeArcBalance = Incoming - Outgoing;
-            double fullBalance = activeArcBalance + (DiscardedIn - DiscardedOut) + external;
-            double activeBalance = activeArcBalance + activeExternal;
+            double fullBalance = _full.Value;
+            double activeBalance = _active.Value;
             if (!(Math.Abs(fullBalance) <= tolerance && Math.Abs(activeBalance) <= tolerance))
                 throw new InvalidOperationException(
                     $"Невязка массового баланса узла {nodeId} до отсечения {fullBalance:G17} кг/с, " +
