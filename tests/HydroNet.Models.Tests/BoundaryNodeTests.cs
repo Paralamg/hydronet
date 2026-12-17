@@ -1,0 +1,67 @@
+using HydroNet.Abstractions.Models;
+using HydroNet.Network;
+using HydroNet.Solvers;
+using NUnit.Framework;
+
+namespace HydroNet.Models.Tests;
+
+public class BoundaryNodeTests
+{
+    [Test]
+    public void FlowBoundariesApplySignsAndKeepInputSeparateFromCalculation()
+    {
+        var producer = ProducerModel.FromFlowRate(1, 0.02, 250_000);
+        var consumer = ConsumerModel.FromFlowRate(2, 0.02, 200_000);
+
+        Assert.That(producer.BorderType, Is.EqualTo(NodeBorderType.StandardVolumetricFlowRate));
+        Assert.That(consumer.BorderType, Is.EqualTo(NodeBorderType.StandardVolumetricFlowRate));
+        Assert.That(producer.Flow, Is.EqualTo(new HydraulicFlow(250_000, 0.02)));
+        Assert.That(consumer.Flow, Is.EqualTo(new HydraulicFlow(200_000, -0.02)));
+        Assert.That(consumer.CalcFlow, Is.EqualTo(consumer.Flow));
+
+        consumer.CalcFlow = new HydraulicFlow(190_000, -0.02);
+
+        Assert.That(consumer.Flow.Pressure, Is.EqualTo(200_000));
+    }
+
+    [TestCase(-1.0)]
+    [TestCase(double.NaN)]
+    [TestCase(double.PositiveInfinity)]
+    public void FactoriesRejectInvalidBoundaryValues(double value)
+    {
+        Assert.Catch<ArgumentException>(() => ProducerModel.FromPressure(1, value));
+        Assert.Catch<ArgumentException>(() => ConsumerModel.FromPressure(2, value));
+        Assert.Catch<ArgumentException>(() => ProducerModel.FromFlowRate(1, value));
+        Assert.Catch<ArgumentException>(() => ConsumerModel.FromFlowRate(2, value));
+        Assert.Catch<ArgumentException>(() => ProducerModel.FromFlowRate(1, 0.02, value));
+        Assert.Catch<ArgumentException>(() => ConsumerModel.FromFlowRate(2, 0.02, value));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void StaticSolverBalancesSupplyAndDemand(bool pressureAtProducer)
+    {
+        const double fixedPressure = 500_000;
+        // Re = 1000, поэтому λ = 64/Re, и горизонтальная секция теряет 170 Па.
+        var flowRate = 1000 * 20e-6 * (Math.PI * 0.4 * 0.4 / 4) / 0.4;
+        var producer = pressureAtProducer ? ProducerModel.FromPressure(1, fixedPressure) : ProducerModel.FromFlowRate(1, flowRate);
+        var consumer = pressureAtProducer ? ConsumerModel.FromFlowRate(2, flowRate) : ConsumerModel.FromPressure(2, fixedPressure);
+        var graph = new Graph();
+        graph.AddNode(producer);
+        graph.AddNode(consumer);
+        var pipe = new PipeModel(3, length: 1000, diameter: 0.4, equivalentRoughness: 0.000125,
+            elevationDifference: 0, density: 850, kinematicViscosity: 20e-6)
+        {
+            InletFlow = new HydraulicFlow(fixedPressure, flowRate),
+            OutletFlow = new HydraulicFlow(fixedPressure, flowRate)
+        };
+        graph.AddArc(pipe, producer.Id, consumer.Id);
+
+        new StaticSolver().Solve(graph, new StaticOptions { MaxIterations = 1 });
+
+        Assert.That(producer.CalcFlow.Pressure, Is.EqualTo(pressureAtProducer ? fixedPressure : fixedPressure + 170).Within(1e-8));
+        Assert.That(consumer.CalcFlow.Pressure, Is.EqualTo(pressureAtProducer ? fixedPressure - 170 : fixedPressure).Within(1e-8));
+        Assert.That(producer.CalcFlow.StandardVolumetricFlowRate, Is.EqualTo(flowRate).Within(1e-12));
+        Assert.That(consumer.CalcFlow.StandardVolumetricFlowRate, Is.EqualTo(-flowRate).Within(1e-12));
+    }
+}

@@ -1,0 +1,155 @@
+using HydroNet.Abstractions.Models;
+using HydroNet.Network;
+using HydroNet.Solvers;
+using NUnit.Framework;
+
+namespace HydroNet.Models.Tests;
+
+public class PipeModelTests
+{
+    private const double Diameter = 0.4;
+    private const double KinematicViscosity = 20e-6;
+    private const double InletPressure = 1_000_000;
+    private const double OutletPressure = 750_000;
+
+    // Эталонные перепады получены из dunlop_combiner<isaev> и формулы импульса victorsouth/pde_solvers.
+    [TestCase(0.0, 100062.0)]
+    [TestCase(0.5, 100062.048875)]
+    [TestCase(1.0, 100062.1955)]
+    [TestCase(1000.0, 100257.5)]
+    [TestCase(2000.0, 100453.0)]
+    [TestCase(3000.0, 100969.84151952853)]
+    [TestCase(-3000.0, 99154.158480471466)]
+    [TestCase(4000.0, 102040.56521795999)]
+    [TestCase(80000.0, 491156.90418178495)]
+    [TestCase(-80000.0, -291032.90418178495)]
+    public void PressureDropMatchesYuzhaninReference(double reynolds, double expectedDrop)
+    {
+        var pipe = CreatePipe(FlowAt(reynolds));
+
+        var equation = pipe.SolveStatic();
+        var pressureDrop = InletPressure - OutletPressure - equation.Factor;
+
+        Assert.That(pressureDrop, Is.EqualTo(expectedDrop).Within(1e-8));
+    }
+
+    [TestCase(0.5)]
+    [TestCase(1000)]
+    [TestCase(3000)]
+    [TestCase(-3000)]
+    [TestCase(80000)]
+    [TestCase(-80000)]
+    public void AnalyticalDerivativesMatchCentralDifferences(double reynolds)
+    {
+        var flowRate = FlowAt(reynolds);
+        var pipe = CreatePipe(flowRate);
+        var equation = pipe.SolveStatic();
+
+        var flowStep = Math.Abs(flowRate) * 1e-4;
+        // Гидростатический перепад компенсирован, чтобы не терять точность при малом трении.
+        var plus = CreatePipe(flowRate + flowStep, InletPressure - 100062).SolveStatic().Factor;
+        var minus = CreatePipe(flowRate - flowStep, InletPressure - 100062).SolveStatic().Factor;
+        var flowDerivative = (plus - minus) / (2 * flowStep);
+
+        pipe.InletFlow = pipe.InletFlow with { Pressure = InletPressure + 1 };
+        var inletPlus = pipe.SolveStatic().Factor;
+        pipe.InletFlow = pipe.InletFlow with { Pressure = InletPressure - 1 };
+        var inletMinus = pipe.SolveStatic().Factor;
+        pipe.InletFlow = pipe.InletFlow with { Pressure = InletPressure };
+
+        pipe.OutletFlow = pipe.OutletFlow with { Pressure = OutletPressure + 1 };
+        var outletPlus = pipe.SolveStatic().Factor;
+        pipe.OutletFlow = pipe.OutletFlow with { Pressure = OutletPressure - 1 };
+        var outletMinus = pipe.SolveStatic().Factor;
+
+        Assert.That(flowDerivative, Is.EqualTo(equation.FlowRateDerivative).Within(1e-4).Percent);
+        Assert.That((inletPlus - inletMinus) / 2, Is.EqualTo(equation.InletPressureDerivative).Within(1e-9));
+        Assert.That((outletPlus - outletMinus) / 2, Is.EqualTo(equation.OutletPressureDerivative).Within(1e-9));
+    }
+
+    [Test]
+    public void ZeroFlowHasHydrostaticDropAndZeroFlowDerivative()
+    {
+        var pipe = CreatePipe(0);
+
+        Assert.That(pipe.SolveStatic().FlowRateDerivative, Is.Zero);
+        Assert.That(pipe.InletFlow, Is.EqualTo(new HydraulicFlow(InletPressure, 0)));
+        Assert.That(pipe.OutletFlow, Is.EqualTo(new HydraulicFlow(OutletPressure, 0)));
+    }
+
+    [Test]
+    public void ConstructorRejectsZeroDiameter()
+    {
+        Assert.Catch<ArgumentException>(() => new PipeModel(1, 1000, 0, 0.000125, 12, 850, KinematicViscosity));
+    }
+
+    [Test]
+    public void StaticSolverFindsOutletPressureForPrescribedFlow()
+    {
+        var flowRate = FlowAt(3000);
+        var inlet = new NodeModel(2, NodeBorderType.Pressure, new(InletPressure, 0));
+        var outlet = new NodeModel(3, NodeBorderType.StandardVolumetricFlowRate, new(OutletPressure, -flowRate));
+        var graph = new Graph();
+        graph.AddNode(inlet);
+        graph.AddNode(outlet);
+        graph.AddArc(CreatePipe(flowRate), inlet.Id, outlet.Id);
+
+        new StaticSolver().Solve(graph, new StaticOptions { MaxIterations = 1 });
+
+        Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(InletPressure - 100969.84151952853).Within(1e-8));
+        Assert.That(inlet.CalcFlow.StandardVolumetricFlowRate, Is.EqualTo(flowRate).Within(1e-12));
+    }
+
+    // Условия из IncreasesPressureLoss_WithIncreasingFlowRate (pde_solvers/testing/test_iso_nonbaro_hydro.h).
+    // Эталон в Па рассчитан на функции сопротивления Южанина с девятью шагами Эйлера.
+    [TestCase(0.1, 3715.9844428617507)]
+    [TestCase(0.3, 30804.362319812179)]
+    [TestCase(0.5, 83794.752854534425)]
+    [TestCase(0.7, 162661.85581929144)]
+    public void StaticSolverPressureDropMatchesYuzhaninReference(double flowRate, double expectedDrop)
+    {
+        const double inletPressure = 5_000_000;
+        const double pressureTolerance = 1e-8;
+        var producer = ProducerModel.FromPressure(1, inletPressure);
+        var consumer = ConsumerModel.FromFlowRate(2, flowRate);
+        var pipe = new PipeModel(id: 3, length: 1000, diameter: 0.5, equivalentRoughness: 0.125e-3,
+            elevationDifference: 0, density: 850, kinematicViscosity: 1e-6)
+        {
+            InletFlow = new HydraulicFlow(inletPressure, flowRate),
+            OutletFlow = new HydraulicFlow(inletPressure, flowRate)
+        };
+        var graph = new Graph();
+        graph.AddNode(producer);
+        graph.AddNode(consumer);
+        graph.AddArc(pipe, producer.Id, consumer.Id);
+
+        new StaticSolver().Solve(graph, new StaticOptions
+        {
+            PressureAccuracy = pressureTolerance,
+            FlowRateAccuracy = 1e-12
+        });
+
+        var pressureDrop = producer.CalcFlow.Pressure - consumer.CalcFlow.Pressure;
+        Assert.That(pressureDrop, Is.EqualTo(expectedDrop).Within(pressureTolerance));
+    }
+
+    private static double FlowAt(double reynolds) =>
+        reynolds * KinematicViscosity * (Math.PI * Diameter * Diameter / 4) / Diameter;
+
+    private static PipeModel CreatePipe(double flowRate, double outletPressure = OutletPressure) =>
+        new(id: 1, length: 1000, diameter: Diameter, equivalentRoughness: 0.000125,
+            elevationDifference: 12, density: 850, kinematicViscosity: KinematicViscosity,
+            resistanceMultiplier: 1.15)
+        {
+            InletFlow = new HydraulicFlow(InletPressure, flowRate),
+            OutletFlow = new HydraulicFlow(outletPressure, flowRate)
+        };
+
+    private sealed class NodeModel(long id, NodeBorderType borderType, HydraulicFlow flow) : INodeModel
+    {
+        public long Id { get; } = id;
+        public NodeBorderType BorderType { get; } = borderType;
+        public HydraulicFlow Flow { get; } = flow;
+        public HydraulicFlow CalcFlow { get; set; }
+    }
+}

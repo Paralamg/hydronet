@@ -4,7 +4,17 @@
     <File Path="README.md" />
   </Folder>
   <Folder Name="/src/">
-    <Project Path="src/HydroNet/HydroNet.csproj" />
+    <Project Path="src/HydroNet.Abstractions/HydroNet.Abstractions.csproj" />
+    <Project Path="src/HydroNet.Models/HydroNet.Models.csproj" />
+    <Project Path="src/HydroNet.Network/HydroNet.Network.csproj" />
+    <Project Path="src/HydroNet.Numerics/HydroNet.Numerics.csproj" />
+    <Project Path="src/HydroNet.Solvers/HydroNet.Solvers.csproj" />
+    <Project Path="src\HydroNet.Simulation\HydroNet.Simulation.csproj" />
   </Folder>
-  <Folder Name="/tests/" />
+  <Folder Name="/tests/">
+    <Project Path="tests/HydroNet.Models.Tests/HydroNet.Models.Tests.csproj" />
+    <Project Path="tests/HydroNet.Network.Tests/HydroNet.Network.Tests.csproj" />
+    <Project Path="tests/HydroNet.Numerics.Tests/HydroNet.Numerics.Tests.csproj" />
+    <Project Path="tests/HydroNet.Solvers.Tests/HydroNet.Solvers.Tests.csproj" />
+  </Folder>
 </Solution>
