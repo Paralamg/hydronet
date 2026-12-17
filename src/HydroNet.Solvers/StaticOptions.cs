@@ -9,10 +9,19 @@ public sealed class StaticOptions
     public HydraulicOptions Hydraulic { get; init; } = new();
 
     /// <summary>
-    /// Порог <see cref="TransportOptions.ZeroFlow"/> от нуля до <see cref="HydraulicOptions.FlowRateAccuracy"/> включительно.
-    /// При совместном расчёте <see cref="TransportOptions.BalanceTolerance"/> заменяется гидравлическим допуском в кг/с.
+    /// Порог активности расходов при переносе. По умолчанию <see langword="null"/>: порог
+    /// <see cref="TransportOptions.ZeroFlow"/> равен <see cref="HydraulicOptions.FlowRateAccuracy"/>, кг/с,
+    /// чтобы остаточный численный расход МГГ в тупиковых ветвях не считался движением среды.
     /// </summary>
-    public TransportOptions Transport { get; init; } = new();
+    /// <remarks>
+    /// Явно заданный <see cref="TransportOptions.ZeroFlow"/> должен лежать в диапазоне от нуля до
+    /// <see cref="HydraulicOptions.FlowRateAccuracy"/> включительно, кг/с. Нулевой порог считает активной
+    /// любую дугу с ненулевым расходом, включая численный шум МГГ.
+    /// Значение <see cref="TransportOptions.BalanceTolerance"/> при совместном расчёте не используется и не
+    /// проверяется: допуск узлового баланса и исключённого расхода всегда равен
+    /// <see cref="HydraulicOptions.FlowRateAccuracy"/>, кг/с.
+    /// </remarks>
+    public TransportOptions? Transport { get; init; }
 
     /// <summary>Максимальное число пар расчётов гидравлики и переноса.</summary>
     public int MaxIterations { get; init; } = 50;
@@ -32,7 +41,6 @@ public sealed class StaticOptions
     internal void Validate()
     {
         Guard.IsNotNull(Hydraulic);
-        Guard.IsNotNull(Transport);
         HydraulicSolver.ValidateOptions(Hydraulic);
         Guard.IsGreaterThan(MaxIterations, 0);
         Guard.IsTrue(double.IsFinite(PressureAccuracy) && PressureAccuracy > 0, nameof(PressureAccuracy));
@@ -40,8 +48,15 @@ public sealed class StaticOptions
             nameof(MassFlowAccuracy));
         Guard.IsTrue(double.IsFinite(TemperatureAccuracy) && TemperatureAccuracy > 0, nameof(TemperatureAccuracy));
         Guard.IsTrue(double.IsFinite(FractionAccuracy) && FractionAccuracy > 0, nameof(FractionAccuracy));
-        Guard.IsTrue(Transport.ZeroFlow >= 0 && Transport.ZeroFlow <= Hydraulic.FlowRateAccuracy, nameof(Transport.ZeroFlow));
-        Guard.IsTrue(double.IsFinite(Transport.BalanceTolerance) && Transport.BalanceTolerance > 0,
-            nameof(Transport.BalanceTolerance));
+        if (Transport is not null)
+            Guard.IsTrue(Transport.ZeroFlow >= 0 && Transport.ZeroFlow <= Hydraulic.FlowRateAccuracy,
+                nameof(TransportOptions.ZeroFlow));
+    }
+
+    /// <summary>Параметры переноса внутри совместной итерации с порогом и допуском в кг/с.</summary>
+    internal TransportOptions GetCoupledTransport()
+    {
+        double accuracy = Hydraulic.FlowRateAccuracy;
+        return new TransportOptions(Transport?.ZeroFlow ?? accuracy, accuracy);
     }
 }

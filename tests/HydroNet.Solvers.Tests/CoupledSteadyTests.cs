@@ -204,6 +204,39 @@ public class CoupledSteadyTests
         Assert.That(graph.Nodes[1].Model!.CalcFlow.MassFlowRate, Is.EqualTo(-7.5e-8));
     }
 
+    [TestCase(3_000, 3)]
+    [TestCase(10_000, 150)]
+    [TestCase(-10_000, 3)]
+    [TestCase(25_000, 150)]
+    [TestCase(77_777, 3)]
+    [TestCase(123_456, 150)]
+    public void IgnoresNoiseFlowInIdleDeadEndBranchWithDefaultOptions(double drop, double resistance)
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pressure, First, 293.15));
+        graph.AddNode(new NodeModel(2));
+        graph.AddNode(ConsumerModel.FromPressure(3, Pressure - drop));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(4, 0));
+        graph.AddNode(ProducerModel.FromMassFlowRate(5, 2, Second, 313.15));
+        graph.AddArc(new PipeModel(1, 1000, 0.4, 0.000125, 0), 1, 2);
+        graph.AddArc(new PipeModel(2, 1000, 0.4, 0.000125, 0), 2, 3);
+        var valve = new ValveModel(3, 0.5, resistance);
+        graph.AddArc(valve, 2, 4);
+        graph.AddArc(new PipeModel(4, 100, 0.2, 0.000125, 0), 5, 2);
+        var hydraulic = new HydraulicSolver();
+        var solver = new StaticSolver(new GraphInitializer(Properties), hydraulic, new TransportSolver(Properties));
+
+        var result = solver.Solve(graph);
+
+        Assert.That(valve.InletFlow.MassFlowRate, Is.Zero.Within(new HydraulicOptions().FlowRateAccuracy));
+        Assert.That(result.UnfedNodes, Is.Empty);
+        Assert.That(hydraulic.CheckResiduals(graph, new()), Is.True);
+        // The junction mixes the second oil with the main stream regardless of the main flow direction.
+        var junction = graph.Nodes[1].Model!.CalcFlow.Mixture!.Fractions;
+        Assert.That(junction, Has.Count.EqualTo(2).And.ContainKey(B.Id));
+        Assert.That(junction.Values.Sum(), Is.EqualTo(1).Within(1e-12));
+    }
+
     [Test]
     public void RejectsInvalidAndInconsistentTolerances()
     {
@@ -216,10 +249,13 @@ public class CoupledSteadyTests
             new() { TemperatureAccuracy = double.NaN }, new() { FractionAccuracy = 0 },
             new() { MassFlowAccuracy = 1e-9 }, new() { Transport = new(ZeroFlow: 1e-7) },
             new() { Hydraulic = new() { FlowRateAccuracy = double.NaN } },
-            new() { Transport = new(ZeroFlow: double.NaN) }, new() { Transport = new(BalanceTolerance: double.NaN) }
+            new() { Transport = new(ZeroFlow: double.NaN) }, new() { Transport = new(ZeroFlow: -1e-9) }
         })
             Assert.That(() => solver.Solve(graph, options), Throws.InstanceOf<ArgumentException>());
         Assert.That(Flows(graph), Is.EqualTo(before));
+
+        // The coupled solver always replaces the transport balance tolerance with the hydraulic one.
+        Assert.That(() => solver.Solve(graph, new() { Transport = new(BalanceTolerance: double.NaN) }), Throws.Nothing);
     }
 
     private static Graph NetworkWithMixer(bool byPressure)

@@ -44,7 +44,7 @@ public sealed class StaticSolver
         token.ThrowIfCancellationRequested();
         options ??= new StaticOptions();
         options.Validate();
-        var transport = options.Transport with { BalanceTolerance = options.Hydraulic.FlowRateAccuracy };
+        var transport = options.GetCoupledTransport();
         var original = GraphSnapshot.Capture(graph);
         try
         {
