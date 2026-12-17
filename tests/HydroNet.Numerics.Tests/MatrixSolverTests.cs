@@ -5,6 +5,36 @@ namespace HydroNet.Numerics.Tests;
 
 public class MatrixSolverTests
 {
+    [TestCase(22, 22, 15, 15, 0, 1)]
+    [TestCase(1, 2, 49, 98, 1, 49)]
+    public void SolveLU_RejectsDependentColumnsDespiteRounding(double a, double b, double c, double d,
+        double first, double second)
+    {
+        var matrix = SparseMatrix.OfArray(new double[,] { { a, b }, { c, d } });
+        var rhs = DenseVector.OfArray([first, second]);
+
+        Assert.Throws<InvalidOperationException>(() => MatrixSolver.SolveLU(matrix, rhs));
+    }
+
+    [Test]
+    public void SolveLU_RejectsUnderflowWithLargeBackwardError()
+    {
+        var matrix = DenseMatrix.OfArray(new double[,] { { 1e200 } });
+        var rhs = DenseVector.OfArray([1e-200]);
+
+        Assert.Throws<InvalidOperationException>(() => MatrixSolver.SolveLU(matrix, rhs));
+    }
+
+    [TestCase(1e-200, 1e-200)]
+    [TestCase(1e308, 1e-200)]
+    public void SolveLU_AllowsIndependentColumnsAtDifferentScales(double a, double b)
+    {
+        var matrix = DenseMatrix.OfArray(new double[,] { { a, 0 }, { 0, b } });
+        var rhs = DenseVector.OfArray([a, -b]);
+
+        Assert.That(MatrixSolver.SolveLU(matrix, rhs).ToArray(), Is.EqualTo(new[] { 1.0, -1.0 }).Within(1e-14));
+    }
+
     [Test]
     public void SolveLU_RejectsOverflowDuringFactorization()
     {

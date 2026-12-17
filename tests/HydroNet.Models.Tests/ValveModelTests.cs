@@ -74,15 +74,15 @@ public class ValveModelTests
         }
     }
 
-    [Test]
-    public void StaticSolverMatchesHydroPipeTestWithUniformDensity()
+    [TestCase(0.1)]
+    [TestCase(0.0)]
+    public void StaticSolverMatchesHydroPipeTestWithUniformDensity(double initialFlow)
     {
         // Геометрия и границы давления из hydro_pipe_test, плотность по всей схеме 850 кг/м³.
         const double supplyPressure = 110_000;
         const double demandPressure = 100_000;
         const double expectedFlow = 0.091232686067593854;
         const double expectedJunctionPressure = 109892.47452681191;
-        const double initialFlow = 0.1;
 
         var graph = new Graph();
         var producer = ProducerModel.FromPressure(1, supplyPressure);

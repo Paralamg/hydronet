@@ -9,7 +9,7 @@ namespace HydroNet.Models;
 /// Как в модели Южанина, скорость определяется приведённым объёмным расходом и площадью
 /// проходного сечения. Для этой модели рабочая плотность равна приведённой.
 /// </remarks>
-public sealed class ValveModel : IArcModel, IStaticSolver
+public sealed class ValveModel : IArcModel, IStaticSolver, IZeroFlowLinearization
 {
     private readonly double _area;
     private readonly double _pressureLossFactor;
@@ -38,6 +38,10 @@ public sealed class ValveModel : IArcModel, IStaticSolver
 
     /// <inheritdoc/>
     public HydraulicFlow OutletFlow { get; set; }
+
+    // Для потерь K·v|v| секущая проходит через начало и точку |v| = √(Δp/K).
+    double IZeroFlowLinearization.GetZeroFlowSlope(double pressureScale) =>
+        -Math.Sqrt(_pressureLossFactor) * Math.Sqrt(pressureScale) / _area;
 
     /// <summary>Вычисляет невязку перепада давления и её частные производные.</summary>
     /// <remarks>

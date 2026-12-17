@@ -45,17 +45,18 @@ public sealed class PumpModel : IArcModel, IStaticSolver
             throw new ArgumentException("Порог расхода и альтернативную характеристику нужно задать вместе.");
 
         Id = id;
+        _speedFactor = relativeFrequency * (1 - impellerReduction);
         _headCharacteristic = CopyCharacteristic(headCharacteristic, nameof(headCharacteristic));
         _switchingFlowRate = double.PositiveInfinity;
         if (alternativeHeadCharacteristic is not null && switchingFlowRate is double threshold)
         {
             Guard.IsTrue(double.IsFinite(threshold) && threshold >= 0, nameof(switchingFlowRate));
-            _switchingFlowRate = threshold;
+            // Сравниваем в рабочих координатах, чтобы деление на частоту не сместило точку переключения.
+            _switchingFlowRate = threshold * _speedFactor;
             _alternativeHeadCharacteristic = CopyCharacteristic(alternativeHeadCharacteristic,
                 nameof(alternativeHeadCharacteristic));
         }
 
-        _speedFactor = relativeFrequency * (1 - impellerReduction);
         _headToPressure = density * Gravity * _speedFactor * _speedFactor;
     }
 
@@ -75,11 +76,11 @@ public sealed class PumpModel : IArcModel, IStaticSolver
     /// </remarks>
     public ArcParameters SolveStatic()
     {
-        var reducedFlowRate = InletFlow.StandardVolumetricFlowRate / _speedFactor;
-        var characteristic = _alternativeHeadCharacteristic is not null && reducedFlowRate >= _switchingFlowRate
+        var flowRate = InletFlow.StandardVolumetricFlowRate;
+        var characteristic = _alternativeHeadCharacteristic is not null && flowRate >= _switchingFlowRate
             ? _alternativeHeadCharacteristic
             : _headCharacteristic;
-        var (head, headDerivative) = EvaluatePolynomial(characteristic, reducedFlowRate * SecondsPerHour);
+        var (head, headDerivative) = EvaluatePolynomial(characteristic, flowRate / _speedFactor * SecondsPerHour);
 
         var pressureRise = _headToPressure * head;
         var flowDerivative = _headToPressure * headDerivative * SecondsPerHour / _speedFactor;

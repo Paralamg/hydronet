@@ -65,8 +65,9 @@ public sealed class StaticSolver
     /// Начальные давления и граничные условия берутся из <see cref="INodeModel.Flow"/>.
     /// При нулевом начальном давлении в узле с заданным расходом используется первое заданное давление.
     /// Начальный расход дуги равен среднему расходу на её концах.
-    /// Для поправки требуется обратимая производная по расходу, кроме дуг
-    /// с двумя заданными давлениями и точно нулевой невязкой.
+    /// Вблизи нулевого расхода модель может предоставить секущую через <see cref="IZeroFlowLinearization"/>.
+    /// При двух заданных давлениях и нулевой невязке поправка не нужна.
+    /// Для сходимости проверяются невязки и поправки давлений и расходов.
     /// Каждая поправка по свободным давлениям требует LU-разложения узловой матрицы.
     /// При отказе или отмене исходные расчётные состояния восстанавливаются.
     /// Один экземпляр решателя предназначен для последовательных вызовов.
@@ -79,6 +80,7 @@ public sealed class StaticSolver
         Guard.IsGreaterThan(options.MaxIterations, 0);
         Guard.IsTrue(double.IsFinite(options.PressureAccuracy) && options.PressureAccuracy > 0, nameof(options));
         Guard.IsTrue(double.IsFinite(options.FlowRateAccuracy) && options.FlowRateAccuracy > 0, nameof(options));
+        Guard.IsTrue(double.IsFinite(options.RelativeAccuracy) && options.RelativeAccuracy >= 0, nameof(options));
 
         Initialize(graph);
         CheckPressureBoundaries();
@@ -176,19 +178,21 @@ public sealed class StaticSolver
 
     private void SolveHydraulic(StaticOptions options, CancellationToken token)
     {
+        var smallStep = false;
         for (var iteration = 0; ; iteration++)
         {
             token.ThrowIfCancellationRequested();
 
             CalculateArcsParameters();
             var flowRateBalance = GetFlowRateBalance();
-            if (IsAccuracyAchieved(options, flowRateBalance))
+            var balanced = ResidualsWithinTolerance(options, flowRateBalance);
+            if (balanced && (smallStep || (_functions.All(f => f == 0) && flowRateBalance.All(r => r == 0))))
                 return;
 
-            if (iteration == options.MaxIterations)
-                throw new InvalidOperationException($"МГГ не достиг заданной точности. Лимит итераций: {options.MaxIterations}.");
+            if (iteration == options.MaxIterations && !balanced)
+                break;
 
-            var inverseJacobian = GetInverseJacobian();
+            var inverseJacobian = GetInverseJacobian(options);
             var pressureDerivatives = GetPressureDerivatives();
             var pressureCorrection = NodesWithKnownFlowCount == 0
                 ? new DenseVector(0)
@@ -196,10 +200,25 @@ public sealed class StaticSolver
                     GetRightSide(flowRateBalance, inverseJacobian));
 
             var flowCorrection = GetFlowCorrection(pressureCorrection, pressureDerivatives, inverseJacobian);
+            smallStep = CorrectionsWithinTolerance(pressureCorrection, NodePressureFromFlowRate,
+                            options.PressureAccuracy, options.RelativeAccuracy) &&
+                        CorrectionsWithinTolerance(flowCorrection, _arcFlowRates,
+                            options.FlowRateAccuracy, options.RelativeAccuracy);
+
+            // На пределе разрешаем проверить следующую поправку без изменения состояния.
+            if (iteration == options.MaxIterations)
+            {
+                if (smallStep)
+                    return;
+                break;
+            }
+
             CorrectPressures(pressureCorrection);
             CorrectFlowRate(flowCorrection);
             UpdateArcConditions();
         }
+
+        throw new InvalidOperationException($"МГГ не достиг заданной точности. Лимит итераций: {options.MaxIterations}.");
     }
 
     private void CalculateArcsParameters()
@@ -224,18 +243,38 @@ public sealed class StaticSolver
         }
     }
 
-    private SparseMatrix GetInverseJacobian()
+    private SparseMatrix GetInverseJacobian(StaticOptions options)
     {
         var inverseJacobian = new SparseMatrix(ArcsCount, ArcsCount);
         for (var index = 0; index < ArcsCount; index++)
         {
             var arc = Arcs[index];
-            // Оба давления неизменны, поэтому при точном балансе дуги оставляем Δq = 0.
-            if (_functions[index] == 0 && !_knownFlowRows.ContainsKey(arc.Start) && !_knownFlowRows.ContainsKey(arc.End))
+            var fixedPressures = !_knownFlowRows.ContainsKey(arc.Start) && !_knownFlowRows.ContainsKey(arc.End);
+            var residual = Math.Abs(_functions[index]);
+            var slope = _flowRateDerivative[index];
+            if (fixedPressures && residual == 0)
                 continue;
 
-            var inverseDerivative = 1.0 / _flowRateDerivative[index];
-            if (!double.IsFinite(inverseDerivative))
+            // В тупиковой ветви после поправки может остаться численный шум вместо точного нуля.
+            // Обратная касательная тогда подавляет вклады соседних дуг в узловую матрицу.
+            var nearZero = fixedPressures
+                ? slope == 0 && _arcFlowRates[index] == 0
+                : Math.Abs(_arcFlowRates[index]) <= options.FlowRateAccuracy;
+            if (nearZero)
+            {
+                // Масштаб округления давлений ограничивает точность гидростатического баланса.
+                // Полный допуск по давлению здесь скрыл бы реальные малые расходы.
+                var pressure = Math.Max(arc.Model!.InletFlow.Pressure, arc.Model.OutletFlow.Pressure);
+                var roundoff = Math.Max(double.Epsilon, Math.ScaleB(pressure, -53));
+                if (fixedPressures && residual <= Math.Min(options.PressureAccuracy, roundoff))
+                    continue;
+
+                if (arc.Model is IZeroFlowLinearization model)
+                    slope = model.GetZeroFlowSlope(Math.Max(residual, roundoff));
+            }
+
+            var inverseDerivative = 1.0 / slope;
+            if (!double.IsFinite(inverseDerivative) || inverseDerivative == 0)
                 throw new InvalidOperationException($"У дуги {Arcs[index].Id} нельзя обратить производную по расходу.");
 
             inverseJacobian[index, index] = inverseDerivative;
@@ -286,9 +325,19 @@ public sealed class StaticSolver
             throw new InvalidOperationException("Поправка дала неконечный расход.");
     }
 
-    private bool IsAccuracyAchieved(StaticOptions options, Vector<double> flowRateBalance) =>
+    private bool ResidualsWithinTolerance(StaticOptions options, Vector<double> flowRateBalance) =>
         _functions.All(factor => Math.Abs(factor) <= options.PressureAccuracy) &&
         flowRateBalance.All(balance => Math.Abs(balance) <= options.FlowRateAccuracy);
+
+    private static bool CorrectionsWithinTolerance(Vector<double> corrections, Vector<double> values,
+        double absolute, double relative)
+    {
+        for (var i = 0; i < corrections.Count; i++)
+            if (!double.IsFinite(corrections[i]) || Math.Abs(corrections[i]) > absolute + relative * Math.Abs(values[i]))
+                return false;
+
+        return true;
+    }
 
     private void UpdateNodeConditions()
     {

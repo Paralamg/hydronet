@@ -11,6 +11,24 @@ public class PumpModelTests
     private static readonly double[] NominalHead = [250.739, -0.013956, -2.1523e-6, -2.6927e-10];
     private static readonly double[] AlternativeHead = [303.703928, -0.03989472, 0, 0];
 
+    [Test]
+    public void ScaledThresholdUsesAlternativeSlopeStartingAtTheThreshold()
+    {
+        const double threshold = 0.09 * 0.8;
+        var pump = new PumpModel(1, 850, [100, -0.01], relativeFrequency: 0.8,
+            switchingFlowRate: 0.09, alternativeHeadCharacteristic: [103.24, -0.02]);
+
+        double Slope(double flow)
+        {
+            pump.InletFlow = pump.OutletFlow = new HydraulicFlow(500_000, flow);
+            return pump.SolveStatic().FlowRateDerivative;
+        }
+
+        Assert.That(Slope(Math.BitDecrement(threshold)), Is.EqualTo(-240148.8).Within(1e-8));
+        Assert.That(Slope(threshold), Is.EqualTo(-480297.6).Within(1e-8));
+        Assert.That(Slope(Math.BitIncrement(threshold)), Is.EqualTo(-480297.6).Within(1e-8));
+    }
+
     // Эталонные прибавки давления рассчитаны методом get_head_increment Южанина.
     [TestCase(0.1, 1.0, 0.0, 10.0, 2046462.5110747709)]
     [TestCase(0.1, 0.9, 0.05, 1.0, 1490149.8951118002)]
@@ -43,14 +61,14 @@ public class PumpModelTests
         Assert.That(equation.FlowRateDerivative, Is.EqualTo(numericalDerivative).Within(0.01));
     }
 
-    [Test]
-    public void StaticSolverMatchesPumpAndPipeReference()
+    [TestCase(0.3)]
+    [TestCase(0.0)]
+    public void StaticSolverMatchesPumpAndPipeReference(double initialFlow)
     {
         // Упрощённая цепочка из main_pump_station_with_line_pipe:
         // давления на границах PP, насос PNS1_P2, секция LU1.1.1.
         const double supplyPressure = 300_000;
         const double demandPressure = 2_000_000;
-        const double initialFlow = 0.3;
         const double expectedFlow = 0.47035267261467884;
         const double expectedPressureAfterPump = 2131380.2795528672;
 

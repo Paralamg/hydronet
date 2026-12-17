@@ -9,6 +9,24 @@ namespace HydroNet.Solvers.Tests;
 public class StaticSolverHydraulicTests
 {
     [Test]
+    public void RoundingAtFixedPressuresDoesNotRequireAnInverseFlowDerivative()
+    {
+        var graph = new Graph();
+        graph.AddNode(new NodeModel(1, NodeBorderType.Pressure, new(100_000, 0)));
+        graph.AddNode(new NodeModel(2, NodeBorderType.Pressure, new(7_000, 0)));
+        // 0,07 · 100000 − 7000 даёт остаток порядка 10⁻¹² Па.
+        var stationary = new ArcModel(3, 0, 0.07, -1, 0);
+        var active = new ArcModel(4, 0, 1, -1, 2);
+        graph.AddArc(stationary, 1, 2);
+        graph.AddArc(active, 1, 2);
+
+        new StaticSolver().Solve(graph);
+
+        Assert.That(stationary.InletFlow.StandardVolumetricFlowRate, Is.Zero);
+        Assert.That(active.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(46_500));
+    }
+
+    [Test]
     public void OneMggIterationMatchesFullNewtonSystem()
     {
         var graph = new Graph();
