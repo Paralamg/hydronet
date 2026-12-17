@@ -7,6 +7,8 @@ namespace HydroNet.Models.Tests;
 
 public class ValveModelTests
 {
+    private static readonly TestOil Oil = new(8e-7);
+
     // Коэффициент, диаметр и плотность взяты из LocalResistance.DerivativeAtZeroflowIsDefined.
     // Перепады получены из calc_pressure_loss_for_local_resistance.
     [TestCase(0.1, 16535.617170429527)]
@@ -15,13 +17,14 @@ public class ValveModelTests
     public void PressureLossMatchesYuzhaninAndDerivativeMatchesCentralDifference(double flowRate, double expectedDrop)
     {
         const double pressure = 100_000;
-        var valve = new ValveModel(id: 1, diameter: 0.5, resistanceCoefficient: 150, density: 850)
+        flowRate *= 850;
+        var valve = new ValveModel(id: 1, diameter: 0.5, resistanceCoefficient: 150)
         {
-            InletFlow = new HydraulicFlow(pressure, flowRate),
-            OutletFlow = new HydraulicFlow(pressure, flowRate)
+            InletFlow = Oil.At(pressure, flowRate),
+            OutletFlow = Oil.At(pressure, flowRate)
         };
 
-        var equation = valve.SolveStatic();
+        var equation = valve.SolveHydraulic();
 
         Assert.That(-equation.Factor, Is.EqualTo(expectedDrop).Within(1e-10));
         Assert.That(equation.InletPressureDerivative, Is.EqualTo(1));
@@ -32,13 +35,13 @@ public class ValveModelTests
             return;
         }
 
-        const double step = 1e-6;
-        valve.InletFlow = new HydraulicFlow(pressure, flowRate + step);
-        var plus = valve.SolveStatic().Factor;
-        valve.InletFlow = new HydraulicFlow(pressure, flowRate - step);
-        var minus = valve.SolveStatic().Factor;
+        const double step = 850 * 1e-6;
+        valve.InletFlow = Oil.At(pressure, flowRate + step);
+        var plus = valve.SolveHydraulic().Factor;
+        valve.InletFlow = Oil.At(pressure, flowRate - step);
+        var minus = valve.SolveHydraulic().Factor;
 
-        Assert.That(equation.FlowRateDerivative, Is.EqualTo((plus - minus) / (2 * step)).Within(1e-5));
+        Assert.That(equation.FlowRateDerivative, Is.EqualTo((plus - minus) / (2 * step)).Within(1e-5 / 850));
     }
 
     [Test]
@@ -46,8 +49,8 @@ public class ValveModelTests
     {
         const double pressure = 100_000;
         const double step = pressure * 1e-6;
-        const double expectedDerivative = 0.0024591770405372991;
-        var solver = new StaticSolver();
+        const double expectedDerivative = 850 * 0.0024591770405372991;
+        var solver = new HydraulicSolver();
 
         // LocalResistance.DerivativeAtZeroflowIsDefined берёт двустороннюю разность по входному давлению.
         var plus = SolveFlow(pressure + step, 0.001);
@@ -60,17 +63,18 @@ public class ValveModelTests
         double SolveFlow(double inletPressure, double initialFlow)
         {
             var graph = new Graph();
-            graph.AddNode(ProducerModel.FromPressure(1, inletPressure));
+            graph.AddNode(ProducerModel.FromPressure(1, inletPressure, Oil.Mixture, 300));
             graph.AddNode(ConsumerModel.FromPressure(2, pressure));
-            var valve = new ValveModel(id: 3, diameter: 0.5, resistanceCoefficient: 150, density: 850)
+            var valve = new ValveModel(id: 3, diameter: 0.5, resistanceCoefficient: 150)
             {
-                InletFlow = new HydraulicFlow(inletPressure, initialFlow),
-                OutletFlow = new HydraulicFlow(pressure, initialFlow)
+                InletFlow = new Flow(inletPressure, 850 * initialFlow),
+                OutletFlow = new Flow(pressure, 850 * initialFlow)
             };
             graph.AddArc(valve, 1, 2);
 
-            solver.Solve(graph, new StaticOptions { PressureAccuracy = 1e-11 });
-            return valve.InletFlow.StandardVolumetricFlowRate;
+            Oil.Fill(graph);
+            solver.Solve(graph, new HydraulicOptions { PressureAccuracy = 1e-11 });
+            return valve.InletFlow.MassFlowRate;
         }
     }
 
@@ -81,37 +85,38 @@ public class ValveModelTests
         // Геометрия и границы давления из hydro_pipe_test, плотность по всей схеме 850 кг/м³.
         const double supplyPressure = 110_000;
         const double demandPressure = 100_000;
-        const double expectedFlow = 0.091232686067593854;
+        const double expectedFlow = 850 * 0.091232686067593854;
         const double expectedJunctionPressure = 109892.47452681191;
 
         var graph = new Graph();
-        var producer = ProducerModel.FromPressure(1, supplyPressure);
+        var producer = ProducerModel.FromPressure(1, supplyPressure, Oil.Mixture, 300);
         var junction = new NodeModel(2);
         var consumer = ConsumerModel.FromPressure(3, demandPressure);
         graph.AddNode(producer);
         graph.AddNode(junction);
         graph.AddNode(consumer);
 
-        var valve = new ValveModel(id: 4, diameter: 0.2, resistanceCoefficient: 0.03, density: 850)
+        var valve = new ValveModel(id: 4, diameter: 0.2, resistanceCoefficient: 0.03)
         {
-            InletFlow = new HydraulicFlow(supplyPressure, initialFlow),
-            OutletFlow = new HydraulicFlow(supplyPressure, initialFlow)
+            InletFlow = new Flow(supplyPressure, 850 * initialFlow),
+            OutletFlow = new Flow(supplyPressure, 850 * initialFlow)
         };
         var pipe = new PipeModel(id: 5, length: 100_000, diameter: 1, equivalentRoughness: 0.125e-3,
-            elevationDifference: 0, density: 850, kinematicViscosity: 8e-7)
+            elevationDifference: 0)
         {
-            InletFlow = new HydraulicFlow(supplyPressure, initialFlow),
-            OutletFlow = new HydraulicFlow(demandPressure, initialFlow)
+            InletFlow = new Flow(supplyPressure, 850 * initialFlow),
+            OutletFlow = new Flow(demandPressure, 850 * initialFlow)
         };
         graph.AddArc(valve, producer.Id, junction.Id);
         graph.AddArc(pipe, junction.Id, consumer.Id);
 
-        new StaticSolver().Solve(graph, new StaticOptions { PressureAccuracy = 1e-8, FlowRateAccuracy = 1e-12 });
+        Oil.Fill(graph);
+        new HydraulicSolver().Solve(graph, new HydraulicOptions { PressureAccuracy = 1e-8, FlowRateAccuracy = 1e-12 });
 
         Assert.That(junction.CalcFlow.Pressure, Is.EqualTo(expectedJunctionPressure).Within(1e-8));
-        Assert.That(valve.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
-        Assert.That(pipe.OutletFlow.StandardVolumetricFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
-        Assert.That(producer.CalcFlow.StandardVolumetricFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
-        Assert.That(consumer.CalcFlow.StandardVolumetricFlowRate, Is.EqualTo(-expectedFlow).Within(1e-12));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
+        Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
+        Assert.That(producer.CalcFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
+        Assert.That(consumer.CalcFlow.MassFlowRate, Is.EqualTo(-expectedFlow).Within(1e-12));
     }
 }

@@ -1,462 +1,86 @@
 using CommunityToolkit.Diagnostics;
-using HydroNet.Abstractions.Models;
-using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
-using HydroNet.Numerics;
-using MathNet.Numerics.LinearAlgebra;
-using MathNet.Numerics.LinearAlgebra.Double;
 
 namespace HydroNet.Solvers;
 
-/// <summary>Решает стационарную гидравлическую задачу методом глобального градиента.</summary>
+/// <summary>Согласует давления, массовые расходы, температуры и составы в стационарном режиме.</summary>
 public sealed class StaticSolver
 {
-    private Dictionary<Node, int> _nodeRows = new();
-    private Dictionary<Node, int> _knownFlowRows = new();
+    private readonly IGraphInitializer _initializer;
+    private readonly HydraulicSolver _hydraulic;
+    private readonly TransportSolver _transport;
 
-    /// <summary>Узлы в порядке добавления в <see cref="Graph"/>.</summary>
-    private IReadOnlyList<Node> Nodes { get; set; } = [];
-
-    /// <summary>Дуги в порядке добавления в <see cref="Graph"/>.</summary>
-    private IReadOnlyList<Arc> Arcs { get; set; } = [];
-
-    /// <summary>Узлы с заданным расходом в порядке следования в <see cref="Nodes"/>.</summary>
-    private IReadOnlyList<Node> NodesWithKnownFlow { get; set; } = [];
-
-    /// <summary>Число узлов.</summary>
-    private int NodesCount => Nodes.Count;
-
-    /// <summary>Число дуг.</summary>
-    private int ArcsCount => Arcs.Count;
-
-    /// <summary>Число узлов с заданным расходом.</summary>
-    private int NodesWithKnownFlowCount => NodesWithKnownFlow.Count;
-
-    /// <summary>Вектор абсолютных давлений в Па в порядке <see cref="Nodes"/>.</summary>
-    private Vector<double> NodesPressure { get; set; } = new DenseVector(0);
-
-    /// <summary>Вектор внешних приведённых расходов в м³/с в порядке <see cref="Nodes"/>. Подача в сеть положительна.</summary>
-    private Vector<double> NodesFlowRate { get; set; } = new DenseVector(0);
-
-    /// <summary>Вектор абсолютных давлений в Па в порядке <see cref="NodesWithKnownFlow"/>.</summary>
-    private Vector<double> NodePressureFromFlowRate { get; set; } = new DenseVector(0);
-
-    /// <summary>Вектор заданных приведённых расходов в м³/с в порядке <see cref="NodesWithKnownFlow"/>. Подача в сеть положительна.</summary>
-    private Vector<double> NodeFlowRateFromFlowRate { get; set; } = new DenseVector(0);
-
-    private Matrix<double> _incidenceMatrix = new SparseMatrix(0, 0);
-    private Matrix<double> _incidenceMatrixFromFlowRate = new SparseMatrix(0, 0);
-    private Matrix<double> _incidenceMatrixFromFlowRateStartTranspose = new SparseMatrix(0, 0);
-    private Matrix<double> _incidenceMatrixFromFlowRateEndTranspose = new SparseMatrix(0, 0);
-
-    private Vector<double> _arcFlowRates = new DenseVector(0);
-    private Vector<double> _functions = new DenseVector(0);
-    private Vector<double> _flowRateDerivative = new DenseVector(0);
-    private SparseMatrix _functionPressureStartDerivative = new(0, 0);
-    private SparseMatrix _functionPressureEndDerivative = new(0, 0);
-
-    /// <summary>
-    /// Решает стационарную задачу методом глобального градиента и записывает результат в модели графа.
-    /// </summary>
-    /// <param name="graph">Граф с расчётными моделями узлов и дуг.</param>
-    /// <param name="options">Допуски и предел итераций. Если не заданы, используются <see cref="StaticOptions"/> по умолчанию.</param>
-    /// <param name="token">Токен отмены расчёта.</param>
-    /// <remarks>
-    /// Начальные давления и граничные условия берутся из <see cref="INodeModel.Flow"/>.
-    /// При нулевом начальном давлении в узле с заданным расходом используется первое заданное давление.
-    /// Начальный расход дуги равен среднему расходу на её концах.
-    /// Вблизи нулевого расхода модель может предоставить секущую через <see cref="IZeroFlowLinearization"/>.
-    /// При двух заданных давлениях и нулевой невязке поправка не нужна.
-    /// Для сходимости проверяются невязки и поправки давлений и расходов.
-    /// Каждая поправка по свободным давлениям требует LU-разложения узловой матрицы.
-    /// При отказе или отмене исходные расчётные состояния восстанавливаются.
-    /// Один экземпляр решателя предназначен для последовательных вызовов.
-    /// </remarks>
-    /// <exception cref="InvalidOperationException">Не удалось вычислить допустимую поправку или достичь заданной точности.</exception>
-    public void Solve(Graph graph, StaticOptions? options = null, CancellationToken token = default)
+    /// <summary>Создаёт решатель для последовательных расчётов.</summary>
+    /// <param name="initializer">Инициализация сети перед первой итерацией.</param>
+    /// <param name="hydraulic">Гидравлика при текущих температурах и составах.</param>
+    /// <param name="transport">Перенос при текущих расходах с той же моделью среды, что у инициализатора.</param>
+    public StaticSolver(IGraphInitializer initializer, HydraulicSolver hydraulic, TransportSolver transport)
     {
+        Guard.IsNotNull(initializer);
+        Guard.IsNotNull(hydraulic);
+        Guard.IsNotNull(transport);
+        _initializer = initializer;
+        _hydraulic = hydraulic;
+        _transport = transport;
+    }
+
+    /// <summary>Выполняет совместный расчёт и при ошибке или отмене восстанавливает состояние до инициализации.</summary>
+    /// <param name="graph">
+    /// Сеть с абсолютными давлениями в Па, температурами в К и массовыми расходами в кг/с.
+    /// Положительный расход означает подачу в сеть или движение от начала дуги к концу.
+    /// </param>
+    /// <param name="options">Параметры расчёта и допуски максимальных изменений за итерацию.</param>
+    /// <param name="token">Токен отмены расчёта.</param>
+    /// <returns>Результат переноса на последней итерации.</returns>
+    /// <remarks>
+    /// На каждой итерации после <see cref="HydraulicSolver.Solve"/> и <see cref="TransportSolver.Solve"/>
+    /// повторно вычисляются уравнения дуг. Снимки требуют O(N + M) памяти для N узлов и M дуг.
+    /// Сравнение состояний дополнительно обходит массовые доли узлов и концов дуг.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// Недопустимые допуски или данные сети, которые отклоняют <see cref="HydraulicSolver.Solve"/>,
+    /// <see cref="TransportSolver.Solve"/> или инициализатор.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">Не достигнута сходимость или нарушен баланс.</exception>
+    /// <exception cref="OperationCanceledException">Расчёт отменён через <paramref name="token"/>.</exception>
+    public TransportResult Solve(Graph graph, StaticOptions? options = null, CancellationToken token = default)
+    {
+        Guard.IsNotNull(graph);
         token.ThrowIfCancellationRequested();
         options ??= new StaticOptions();
-        Guard.IsGreaterThan(options.MaxIterations, 0);
-        Guard.IsTrue(double.IsFinite(options.PressureAccuracy) && options.PressureAccuracy > 0, nameof(options));
-        Guard.IsTrue(double.IsFinite(options.FlowRateAccuracy) && options.FlowRateAccuracy > 0, nameof(options));
-        Guard.IsTrue(double.IsFinite(options.RelativeAccuracy) && options.RelativeAccuracy >= 0, nameof(options));
-
-        Initialize(graph);
-        CheckPressureBoundaries();
-        CloneConditionsFromGraph();
-
-        var nodeConditions = Nodes.Select(node => node.Model!.CalcFlow).ToArray();
-        var arcConditions = Arcs.Select(arc => (arc.Model!.InletFlow, arc.Model.OutletFlow)).ToArray();
-
+        options.Validate();
+        var transport = options.GetCoupledTransport();
+        var original = GraphSnapshot.Capture(graph);
         try
         {
-            UpdateArcConditions();
-            SolveHydraulic(options, token);
-            token.ThrowIfCancellationRequested();
-            UpdateNodeConditions();
+            _initializer.Initialize(graph);
+            var fill = _initializer.Fill;
+            for (int iteration = 1; ; iteration++)
+            {
+                token.ThrowIfCancellationRequested();
+                var previous = GraphSnapshot.Capture(graph);
+                _hydraulic.Solve(graph, options.Hydraulic, token);
+                var result = _transport.Solve(graph, fill, transport, token);
+                var delta = previous.MaxChanges(graph);
+                var residuals = HydraulicSolver.MeasureResiduals(graph);
+                token.ThrowIfCancellationRequested();
+                if (delta.Pressure <= options.PressureAccuracy && delta.Mass <= options.MassFlowAccuracy &&
+                    delta.Temperature <= options.TemperatureAccuracy && delta.Fraction <= options.FractionAccuracy &&
+                    residuals.Within(options.Hydraulic))
+                    return result;
+
+                if (iteration == options.MaxIterations)
+                    throw new InvalidOperationException(
+                        $"Стационарный расчёт не сошёлся. Достигнут предел итераций ({iteration}). " +
+                        $"Максимальные изменения давления {delta.Pressure:G17} Па, расхода {delta.Mass:G17} кг/с, " +
+                        $"температуры {delta.Temperature:G17} К, доли {delta.Fraction:G17}. " +
+                        $"Максимальные невязки {residuals.Pressure:G17} Па и {residuals.Mass:G17} кг/с.");
+            }
         }
         catch
         {
-            for (var index = 0; index < NodesCount; index++)
-                Nodes[index].Model!.CalcFlow = nodeConditions[index];
-            for (var index = 0; index < ArcsCount; index++)
-            {
-                var model = Arcs[index].Model!;
-                model.InletFlow = arcConditions[index].InletFlow;
-                model.OutletFlow = arcConditions[index].OutletFlow;
-            }
-
+            original.Restore(graph);
             throw;
         }
-    }
-
-    private void CheckPressureBoundaries()
-    {
-        Guard.IsGreaterThan(NodesCount, 0);
-        var neighbors = Nodes.ToDictionary(node => node, _ => new List<Node>());
-        foreach (var arc in Arcs)
-        {
-            neighbors[arc.Start].Add(arc.End);
-            neighbors[arc.End].Add(arc.Start);
-        }
-
-        var visited = Nodes.Where(node => !_knownFlowRows.ContainsKey(node)).ToHashSet();
-        var pending = new Queue<Node>(visited);
-        while (pending.TryDequeue(out var node))
-        {
-            foreach (var neighbor in neighbors[node])
-                if (visited.Add(neighbor))
-                    pending.Enqueue(neighbor);
-        }
-
-        var unanchored = Nodes.FirstOrDefault(node => !visited.Contains(node));
-        if (unanchored is not null)
-            throw new ArgumentException($"В компоненте узла {unanchored.Id} нет заданного давления.");
-    }
-
-    private void CloneConditionsFromGraph()
-    {
-        var referencePressure = Nodes.First(node => !_knownFlowRows.ContainsKey(node)).Model!.Flow.Pressure;
-        for (var index = 0; index < NodesCount; index++)
-        {
-            var node = Nodes[index];
-            var condition = node.Model!.Flow;
-            var pressure = condition.Pressure;
-            if (_knownFlowRows.TryGetValue(node, out var row))
-            {
-                if (pressure == 0)
-                    pressure = referencePressure;
-
-                if (!double.IsFinite(condition.StandardVolumetricFlowRate))
-                    throw new ArgumentException($"У узла {node.Id} задан неконечный расход.");
-
-                NodePressureFromFlowRate[row] = pressure;
-                NodeFlowRateFromFlowRate[row] = condition.StandardVolumetricFlowRate;
-            }
-
-            if (!double.IsFinite(pressure) || pressure <= 0)
-                throw new ArgumentException($"У узла {node.Id} требуется положительное конечное давление.");
-
-            NodesPressure[index] = pressure;
-        }
-
-        for (var index = 0; index < ArcsCount; index++)
-        {
-            var arc = Arcs[index];
-            if (arc.Model is not IStaticSolver)
-                throw new ArgumentException($"Модель дуги {arc.Id} не поддерживает стационарный расчёт.");
-
-            var flowRate = 0.5 * arc.Model.InletFlow.StandardVolumetricFlowRate
-                           + 0.5 * arc.Model.OutletFlow.StandardVolumetricFlowRate;
-            if (!double.IsFinite(flowRate))
-                throw new ArgumentException($"У дуги {arc.Id} задан неконечный начальный расход.");
-
-            _arcFlowRates[index] = flowRate;
-        }
-    }
-
-    private void SolveHydraulic(StaticOptions options, CancellationToken token)
-    {
-        var smallStep = false;
-        for (var iteration = 0; ; iteration++)
-        {
-            token.ThrowIfCancellationRequested();
-
-            CalculateArcsParameters();
-            var flowRateBalance = GetFlowRateBalance();
-            var balanced = ResidualsWithinTolerance(options, flowRateBalance);
-            if (balanced && (smallStep || (_functions.All(f => f == 0) && flowRateBalance.All(r => r == 0))))
-                return;
-
-            if (iteration == options.MaxIterations && !balanced)
-                break;
-
-            var inverseJacobian = GetInverseJacobian(options);
-            var pressureDerivatives = GetPressureDerivatives();
-            var pressureCorrection = NodesWithKnownFlowCount == 0
-                ? new DenseVector(0)
-                : MatrixSolver.SolveLU(GetLeftSide(inverseJacobian, pressureDerivatives),
-                    GetRightSide(flowRateBalance, inverseJacobian));
-
-            var flowCorrection = GetFlowCorrection(pressureCorrection, pressureDerivatives, inverseJacobian);
-            smallStep = CorrectionsWithinTolerance(pressureCorrection, NodePressureFromFlowRate,
-                            options.PressureAccuracy, options.RelativeAccuracy) &&
-                        CorrectionsWithinTolerance(flowCorrection, _arcFlowRates,
-                            options.FlowRateAccuracy, options.RelativeAccuracy);
-
-            // На пределе разрешаем проверить следующую поправку без изменения состояния.
-            if (iteration == options.MaxIterations)
-            {
-                if (smallStep)
-                    return;
-                break;
-            }
-
-            CorrectPressures(pressureCorrection);
-            CorrectFlowRate(flowCorrection);
-            UpdateArcConditions();
-        }
-
-        throw new InvalidOperationException($"МГГ не достиг заданной точности. Лимит итераций: {options.MaxIterations}.");
-    }
-
-    private void CalculateArcsParameters()
-    {
-        for (var index = 0; index < ArcsCount; index++)
-        {
-            var arc = Arcs[index];
-            var model = (IStaticSolver)arc.Model!;
-            var parameters = model.SolveStatic();
-            if (!double.IsFinite(parameters.Factor) ||
-                !double.IsFinite(parameters.InletPressureDerivative) ||
-                !double.IsFinite(parameters.OutletPressureDerivative) ||
-                !double.IsFinite(parameters.FlowRateDerivative))
-            {
-                throw new InvalidOperationException($"У дуги {arc.Id} неконечная невязка или производная.");
-            }
-
-            _functions[index] = parameters.Factor;
-            _functionPressureStartDerivative[index, index] = parameters.InletPressureDerivative;
-            _functionPressureEndDerivative[index, index] = parameters.OutletPressureDerivative;
-            _flowRateDerivative[index] = parameters.FlowRateDerivative;
-        }
-    }
-
-    private SparseMatrix GetInverseJacobian(StaticOptions options)
-    {
-        var inverseJacobian = new SparseMatrix(ArcsCount, ArcsCount);
-        for (var index = 0; index < ArcsCount; index++)
-        {
-            var arc = Arcs[index];
-            var fixedPressures = !_knownFlowRows.ContainsKey(arc.Start) && !_knownFlowRows.ContainsKey(arc.End);
-            var residual = Math.Abs(_functions[index]);
-            var slope = _flowRateDerivative[index];
-            if (fixedPressures && residual == 0)
-                continue;
-
-            // В тупиковой ветви после поправки может остаться численный шум вместо точного нуля.
-            // Обратная касательная тогда подавляет вклады соседних дуг в узловую матрицу.
-            var nearZero = fixedPressures
-                ? slope == 0 && _arcFlowRates[index] == 0
-                : Math.Abs(_arcFlowRates[index]) <= options.FlowRateAccuracy;
-            if (nearZero)
-            {
-                // Масштаб округления давлений ограничивает точность гидростатического баланса.
-                // Полный допуск по давлению здесь скрыл бы реальные малые расходы.
-                var pressure = Math.Max(arc.Model!.InletFlow.Pressure, arc.Model.OutletFlow.Pressure);
-                var roundoff = Math.Max(double.Epsilon, Math.ScaleB(pressure, -53));
-                if (fixedPressures && residual <= Math.Min(options.PressureAccuracy, roundoff))
-                    continue;
-
-                if (arc.Model is IZeroFlowLinearization model)
-                    slope = model.GetZeroFlowSlope(Math.Max(residual, roundoff));
-            }
-
-            var inverseDerivative = 1.0 / slope;
-            if (!double.IsFinite(inverseDerivative) || inverseDerivative == 0)
-                throw new InvalidOperationException($"У дуги {Arcs[index].Id} нельзя обратить производную по расходу.");
-
-            inverseJacobian[index, index] = inverseDerivative;
-        }
-
-        return inverseJacobian;
-    }
-
-    private Matrix<double> GetPressureDerivatives()
-    {
-        var start = _functionPressureStartDerivative * _incidenceMatrixFromFlowRateStartTranspose;
-        var end = _functionPressureEndDerivative * _incidenceMatrixFromFlowRateEndTranspose;
-        return start + end;
-    }
-
-    // В HydroNet A содержит −1 в начале и +1 в конце. Внешняя подача положительна.
-    private Vector<double> GetFlowRateBalance() =>
-        _incidenceMatrixFromFlowRate * _arcFlowRates + NodeFlowRateFromFlowRate;
-
-    private Vector<double> GetRightSide(Vector<double> flowRateBalance, Matrix<double> inverseJacobian) =>
-        flowRateBalance - _incidenceMatrixFromFlowRate * (inverseJacobian * _functions);
-
-    private Matrix<double> GetLeftSide(Matrix<double> inverseJacobian, Matrix<double> pressureDerivatives) =>
-        _incidenceMatrixFromFlowRate * inverseJacobian * pressureDerivatives;
-
-    private Vector<double> GetFlowCorrection(Vector<double> pressureCorrection, Matrix<double> pressureDerivatives,
-        Matrix<double> inverseJacobian) =>
-        -(inverseJacobian * (_functions + pressureDerivatives * pressureCorrection));
-
-    private void CorrectPressures(Vector<double> pressureCorrection)
-    {
-        NodePressureFromFlowRate += pressureCorrection;
-        for (var row = 0; row < NodesWithKnownFlowCount; row++)
-        {
-            var node = NodesWithKnownFlow[row];
-            var pressure = NodePressureFromFlowRate[row];
-            if (!double.IsFinite(pressure) || pressure <= 0)
-                throw new InvalidOperationException($"Поправка дала недопустимое давление в узле {node.Id}.");
-
-            NodesPressure[_nodeRows[node]] = pressure;
-        }
-    }
-
-    private void CorrectFlowRate(Vector<double> flowCorrection)
-    {
-        _arcFlowRates += flowCorrection;
-        if (_arcFlowRates.Any(flowRate => !double.IsFinite(flowRate)))
-            throw new InvalidOperationException("Поправка дала неконечный расход.");
-    }
-
-    private bool ResidualsWithinTolerance(StaticOptions options, Vector<double> flowRateBalance) =>
-        _functions.All(factor => Math.Abs(factor) <= options.PressureAccuracy) &&
-        flowRateBalance.All(balance => Math.Abs(balance) <= options.FlowRateAccuracy);
-
-    private static bool CorrectionsWithinTolerance(Vector<double> corrections, Vector<double> values,
-        double absolute, double relative)
-    {
-        for (var i = 0; i < corrections.Count; i++)
-            if (!double.IsFinite(corrections[i]) || Math.Abs(corrections[i]) > absolute + relative * Math.Abs(values[i]))
-                return false;
-
-        return true;
-    }
-
-    private void UpdateNodeConditions()
-    {
-        NodesFlowRate = -(_incidenceMatrix * _arcFlowRates);
-        if (NodesFlowRate.Any(flowRate => !double.IsFinite(flowRate)))
-            throw new InvalidOperationException("Расчёт дал неконечный внешний расход.");
-
-        for (var index = 0; index < NodesCount; index++)
-            Nodes[index].Model!.CalcFlow = new HydraulicFlow(NodesPressure[index], NodesFlowRate[index]);
-    }
-
-    private void UpdateArcConditions()
-    {
-        for (var index = 0; index < ArcsCount; index++)
-        {
-            var arc = Arcs[index];
-            var flowRate = _arcFlowRates[index];
-            var model = arc.Model!;
-            model.InletFlow = new HydraulicFlow(NodesPressure[_nodeRows[arc.Start]], flowRate);
-            model.OutletFlow = new HydraulicFlow(NodesPressure[_nodeRows[arc.End]], flowRate);
-        }
-    }
-
-    /// <summary>Сохраняет порядок элементов графа, выделяет узлы с заданным расходом и создаёт рабочие векторы.</summary>
-    /// <param name="graph">Граф с расчётной моделью у каждого узла и каждой дуги.</param>
-    /// <remarks>Время и дополнительная память пропорциональны числу узлов и дуг.</remarks>
-    /// <exception cref="ArgumentException">Отсутствует модель или указан неизвестный тип граничного условия.</exception>
-    internal void Initialize(Graph graph)
-    {
-        Guard.IsNotNull(graph);
-
-        var nodes = graph.Nodes.ToArray();
-        var arcs = graph.Arcs.ToArray();
-        var nodesWithKnownFlow = new List<Node>();
-        for (var index = 0; index < nodes.Length; index++)
-        {
-            var node = nodes[index];
-            var model = node.Model ?? throw new ArgumentException($"У узла {node.Id} отсутствует расчётная модель.", nameof(graph));
-            switch (model.BorderType)
-            {
-                case NodeBorderType.StandardVolumetricFlowRate:
-                    nodesWithKnownFlow.Add(node);
-                    break;
-                case NodeBorderType.Pressure:
-                    break;
-                default:
-                    throw new ArgumentException($"У узла {node.Id} неизвестный тип граничного условия.", nameof(graph));
-            }
-        }
-
-        foreach (var arc in arcs)
-        {
-            if (arc.Model is null)
-                throw new ArgumentException($"У дуги {arc.Id} отсутствует расчётная модель.", nameof(graph));
-        }
-
-        Nodes = nodes;
-        Arcs = arcs;
-        NodesWithKnownFlow = nodesWithKnownFlow;
-
-        _nodeRows = IndexNodes(Nodes);
-        _knownFlowRows = IndexNodes(NodesWithKnownFlow);
-
-        NodesPressure = new DenseVector(NodesCount);
-        NodesFlowRate = new DenseVector(NodesCount);
-        NodePressureFromFlowRate = new DenseVector(NodesWithKnownFlowCount);
-        NodeFlowRateFromFlowRate = new DenseVector(NodesWithKnownFlowCount);
-
-        _incidenceMatrix = GetIncidenceMatrix();
-        var start = GetIncidenceMatrixStart(fromFlowRate: true);
-        var end = GetIncidenceMatrixEnd(fromFlowRate: true);
-        _incidenceMatrixFromFlowRate = end - start;
-        _incidenceMatrixFromFlowRateStartTranspose = start.Transpose();
-        _incidenceMatrixFromFlowRateEndTranspose = end.Transpose();
-
-        _arcFlowRates = new DenseVector(ArcsCount);
-        _functions = new DenseVector(ArcsCount);
-        _flowRateDerivative = new DenseVector(ArcsCount);
-        _functionPressureStartDerivative = new SparseMatrix(ArcsCount, ArcsCount);
-        _functionPressureEndDerivative = new SparseMatrix(ArcsCount, ArcsCount);
-    }
-
-    /// <summary>Строит разреженную матрицу инцидентности с −1 в начале дуги и +1 в конце.</summary>
-    /// <param name="fromFlowRate">Если задано <see langword="true"/>, включает только строки <see cref="NodesWithKnownFlow"/>.</param>
-    /// <remarks>Петля даёт нулевой столбец. Матрица строится разностью двух разреженных матриц выбора концов.</remarks>
-    internal Matrix<double> GetIncidenceMatrix(bool fromFlowRate = false) =>
-        GetIncidenceMatrixEnd(fromFlowRate) - GetIncidenceMatrixStart(fromFlowRate);
-
-    /// <summary>Строит разреженную матрицу выбора начальных узлов с +1 в начале каждой дуги.</summary>
-    /// <param name="fromFlowRate">Если задано <see langword="true"/>, включает только строки <see cref="NodesWithKnownFlow"/>.</param>
-    internal SparseMatrix GetIncidenceMatrixStart(bool fromFlowRate = false) =>
-        GetEndpointMatrix(fromFlowRate, useStart: true);
-
-    /// <summary>Строит разреженную матрицу выбора конечных узлов с +1 в конце каждой дуги.</summary>
-    /// <param name="fromFlowRate">Если задано <see langword="true"/>, включает только строки <see cref="NodesWithKnownFlow"/>.</param>
-    internal SparseMatrix GetIncidenceMatrixEnd(bool fromFlowRate = false) =>
-        GetEndpointMatrix(fromFlowRate, useStart: false);
-
-    private SparseMatrix GetEndpointMatrix(bool fromFlowRate, bool useStart)
-    {
-        var rows = fromFlowRate ? _knownFlowRows : _nodeRows;
-        var entries = new List<(int Row, int Column, double Value)>(ArcsCount);
-        for (var column = 0; column < ArcsCount; column++)
-        {
-            var arc = Arcs[column];
-            var node = useStart ? arc.Start : arc.End;
-            if (rows.TryGetValue(node, out var row))
-                entries.Add((row, column, 1.0));
-        }
-
-        return SparseMatrix.OfIndexed(rows.Count, ArcsCount, entries);
-    }
-
-    private static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)
-    {
-        var rows = new Dictionary<Node, int>(nodes.Count);
-        for (var row = 0; row < nodes.Count; row++)
-            rows.Add(nodes[row], row);
-
-        return rows;
     }
 }

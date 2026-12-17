@@ -7,8 +7,8 @@ public enum NodeBorderType
     Pressure = 1,
 
     /// <summary>
-    /// Задан внешний <see cref="HydraulicFlow.StandardVolumetricFlowRate"/> в м³/с.
+    /// Задан внешний <see cref="Flow.MassFlowRate"/> в кг/с.
     /// Для внутреннего узла он равен нулю.
     /// </summary>
-    StandardVolumetricFlowRate = 2
+    MassFlowRate = 2
 }
