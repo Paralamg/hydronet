@@ -131,6 +131,30 @@ public class TransportSolverTests
         Assert.That(arc.OutletFlow.MassFlowRate, Is.EqualTo(-2));
     }
 
+    [TestCase(2, double.NaN, Pressure)]
+    [TestCase(-2, Pressure, double.NaN)]
+    [TestCase(2, 0, Pressure)]
+    [TestCase(-2, Pressure, double.PositiveInfinity)]
+    [TestCase(2, Pressure, -1)]
+    [TestCase(-2, 0, Pressure)]
+    public void InvalidActiveArcPressureDoesNotPublishFlows(double mass, double startPressure, double endPressure)
+    {
+        var arc = new TestArc
+        {
+            InletFlow = new Flow(startPressure, mass, 300, Second).Bind(Properties),
+            OutletFlow = new Flow(endPressure, mass, 305, First).Bind(Properties)
+        };
+        var graph = Line(arc);
+        var start = graph.Nodes[0].Model!;
+        var end = graph.Nodes[1].Model!;
+        start.CalcFlow = new Flow(Pressure, mass, 300, Second).Bind(Properties);
+        end.CalcFlow = new Flow(Pressure, -mass, 305, First).Bind(Properties);
+        var before = (start.CalcFlow, end.CalcFlow, arc.InletFlow, arc.OutletFlow);
+
+        Assert.Throws<InvalidOperationException>(() => new TransportSolver(Properties).Solve(graph, Fill));
+        Assert.That((start.CalcFlow, end.CalcFlow, arc.InletFlow, arc.OutletFlow), Is.EqualTo(before));
+    }
+
     [TestCase(0)]
     [TestCase(1e-9)]
     public void InactiveFlowKeepsItsLastState(double mass)

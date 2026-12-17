@@ -92,6 +92,11 @@ public sealed class TransportSolver
                 var arc = graph.Arcs[a].Model!;
                 var (entry, exit) = orientation.Signs[a] > 0
                     ? (arc.InletFlow, arc.OutletFlow) : (arc.OutletFlow, arc.InletFlow);
+                if (!double.IsFinite(entry.Pressure) || entry.Pressure <= 0 ||
+                    !double.IsFinite(exit.Pressure) || exit.Pressure <= 0)
+                    throw new InvalidOperationException(
+                        $"На обоих концах активной дуги {arc.Id} требуется конечное положительное абсолютное давление.");
+
                 entries[a] = WithState(entry, blend);
                 var temperature = arc.GetOutletTemperature(blend.Temperature);
                 var mixture = arc.GetOutletMixture(blend.Mixture);
