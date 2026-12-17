@@ -54,6 +54,11 @@ public sealed class OilMixing : IOilMixingModel
             var volume = weight / density;
             var volumeDp = -volume * (dp / density);
             parts[index++] = (oil, volume, volumeDp);
+            // У чистой нефти обратный пересчёт из удельного объёма может сдвинуть
+            // рабочий расход на один шаг double и переключить характеристику насоса.
+            if (parts.Length == 1 && weight == 1)
+                return new Volumes(parts, (density, dp));
+
             total += volume;
             totalDp += volumeDp;
         }

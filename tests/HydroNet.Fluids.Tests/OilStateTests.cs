@@ -18,6 +18,20 @@ public class OilStateTests
     private static readonly OilMixture Mix = new([(Light, 8d / 17), (Heavy, 9d / 17)]);
 
     [Test]
+    public void PureOilPreservesExactDensityAndPressureDerivative()
+    {
+        var oil = Light with { Density = 850 };
+        var model = new OilPropertiesModel([oil]);
+        var state = model.CreateState(new OilMixture([(oil, 1)]), oil.ReferencePressure, 300);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.Density, Is.EqualTo(850));
+            Assert.That(state.DensityPressureDerivative, Is.EqualTo(850 / 1e9));
+        }
+    }
+
+    [Test]
     public void IncludesPressureDependenceOfComponentViscosity()
     {
         var mix = new OilMixture([(Light with { BulkModulus = null }, 8d / 17),

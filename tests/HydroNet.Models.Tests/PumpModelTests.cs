@@ -20,12 +20,9 @@ public class PumpModelTests
         var pump = new PumpModel(1, [100, -0.01], relativeFrequency: 0.8,
             switchingFlowRate: 0.09, alternativeHeadCharacteristic: [103.24, -0.02]);
 
-        // Для соседних double используем рабочую ρ. Округление 1/(1/850) смещает Q на один шаг.
-        var density = Oil.At(500_000, 0).State.Density;
         double Slope(double flow)
         {
-            pump.InletFlow = pump.OutletFlow = Oil.At(500_000, density * flow);
-            Assert.That(pump.InletFlow.MassFlowRate / density, Is.EqualTo(flow));
+            pump.InletFlow = pump.OutletFlow = Oil.At(500_000, 850 * flow);
             return pump.SolveHydraulic().FlowRateDerivative;
         }
 
