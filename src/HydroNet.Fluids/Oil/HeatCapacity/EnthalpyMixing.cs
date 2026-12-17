@@ -23,16 +23,25 @@ public sealed class EnthalpyMixing : ITemperatureMixingModel
 
     /// <inheritdoc />
     public double SpecificEnthalpy(OilMixture mix, double t)
+        => SpecificEnthalpy(MixtureCoefficients(mix), t);
+
+    internal static double SpecificEnthalpy((double C0, double B) coefficients, double t)
     {
-        Guard.IsTrue(double.IsFinite(t) && t > 0, nameof(t));
-        var (c0, b) = MixtureCoefficients(mix);
+        Capacity(coefficients, t);
+        var (c0, b) = coefficients;
         var delta = t - ReferenceTemperature;
-        var capacity = c0 + b * delta;
-        Guard.IsTrue(double.IsFinite(capacity) && capacity > 0, nameof(t),
-            "При заданной температуре теплоёмкость смеси должна быть положительной.");
         var h = delta * (c0 + 0.5 * b * delta);
         Guard.IsTrue(double.IsFinite(h), nameof(t));
         return h;
+    }
+
+    internal static double Capacity((double C0, double B) coefficients, double t)
+    {
+        Guard.IsTrue(double.IsFinite(t) && t > 0, nameof(t));
+        var capacity = coefficients.C0 + coefficients.B * (t - ReferenceTemperature);
+        Guard.IsTrue(double.IsFinite(capacity) && capacity > 0, nameof(t),
+            "При заданной температуре теплоёмкость смеси должна быть положительной.");
+        return capacity;
     }
 
     /// <inheritdoc />
@@ -58,7 +67,7 @@ public sealed class EnthalpyMixing : ITemperatureMixingModel
         return t;
     }
 
-    private (double C0, double B) MixtureCoefficients(OilMixture mix)
+    internal (double C0, double B) MixtureCoefficients(OilMixture mix)
     {
         Guard.IsNotNull(mix);
         double a = 0, b = 0;
