@@ -22,6 +22,31 @@ The [C# example](#example) supplies 1 kg/s to a pipe with a fixed outlet pressur
 dotnet test tests/HydroNet.Solvers.Tests/HydroNet.Solvers.Tests.csproj --filter "FullyQualifiedName~CoupledSteadyTests"
 ```
 
+### Example
+
+```csharp
+using System;
+using HydroNet.Fluids.Oil;
+using HydroNet.Models;
+using HydroNet.Network;
+using HydroNet.Solvers;
+
+var batch = new OilPassport(1, 1, 850, 1e6, null,
+    new ViscosityData.Constant(1e-4), 2000, 260, 100);
+var properties = new OilPropertiesModel([batch]);
+var oil = new OilMixture([(batch, 1)]);
+var source = ProducerModel.FromMassFlowRate(1, 1, oil, 293.15);
+var graph = new Graph();
+graph.AddNode(source);
+graph.AddNode(ConsumerModel.FromPressure(2, 1e6));
+graph.AddArc(new PipeModel(1, 100, 0.1, 0, 0), 1, 2);
+
+var solver = new StaticSolver(new GraphInitializer(properties),
+    new HydraulicSolver(), new TransportSolver(properties));
+solver.Solve(graph);
+Console.WriteLine($"{source.CalcFlow.Pressure} Pa");
+```
+
 ## Русский
 
 HydroNet — разрабатываемый на C# решатель для стационарных и нестационарных расчётов трубопроводных сетей. Давления в узлах и расходы определяются модифицированным методом глобального градиента (МГГ).
@@ -36,13 +61,13 @@ HydroNet — разрабатываемый на C# решатель для ст
 
 Абсолютное давление задаётся в Па, температура в К, плотность в кг/м³, кинематическая вязкость в м²/с, удельная энтальпия в Дж/кг. Массовый расход в кг/с положителен при подаче в сеть и в направлении от начала дуги к концу. Состав смеси задаётся массовыми долями.
 
-В [примере на C#](#example) в трубу с фиксированным давлением на выходе подаётся 1 кг/с. Контрольные расчёты запускаются из корня репозитория с .NET 10.
+В [примере на C#](#пример) в трубу с фиксированным давлением на выходе подаётся 1 кг/с. Контрольные расчёты запускаются из корня репозитория с .NET 10.
 
 ```sh
 dotnet test tests/HydroNet.Solvers.Tests/HydroNet.Solvers.Tests.csproj --filter "FullyQualifiedName~CoupledSteadyTests"
 ```
 
-## Example
+### Пример
 
 ```csharp
 using System;
