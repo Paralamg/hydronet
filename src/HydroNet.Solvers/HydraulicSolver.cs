@@ -64,11 +64,11 @@ public sealed class HydraulicSolver
     /// <remarks>
     /// Граничные условия берутся из <see cref="INodeModel.Flow"/>, текущие давления в Па — из
     /// <see cref="INodeModel.CalcFlow"/>. Состав и температура на концах дуги должны совпадать.
-    /// Для моделей со свойствами среды заранее заполните состояния и вызовите <see cref="Flow.Bind"/>.
+    /// Для моделей со свойствами среды подготовьте состояния через <see cref="IGraphInitializer"/>
+    /// или вручную с <see cref="Flow.Bind"/>.
     /// Массовый расход задаётся в кг/с и положителен от начала к концу дуги.
     /// Внешний расход положителен при подаче в сеть.
-    /// При нулевом начальном давлении в узле с заданным расходом используется первое заданное давление.
-    /// Начальный расход дуги равен среднему расходу на её концах.
+    /// В качестве приближений используются текущие давления узлов с заданным расходом и расходы в начале дуг.
     /// Вблизи нулевого расхода модель может предоставить секущую через <see cref="IZeroFlowLinearization"/>.
     /// При двух заданных давлениях и нулевой невязке поправка не нужна.
     /// Для сходимости проверяются невязки и поправки давлений и расходов.
@@ -142,7 +142,6 @@ public sealed class HydraulicSolver
 
     private void CloneConditionsFromGraph()
     {
-        var referencePressure = Nodes.First(node => !_knownFlowRows.ContainsKey(node)).Model!.Flow.Pressure;
         for (var index = 0; index < NodesCount; index++)
         {
             var node = Nodes[index];
@@ -150,10 +149,7 @@ public sealed class HydraulicSolver
             var pressure = condition.Pressure;
             if (_knownFlowRows.TryGetValue(node, out var row))
             {
-                if (node.Model.CalcFlow.Pressure != 0)
-                    pressure = node.Model.CalcFlow.Pressure;
-                else if (pressure == 0)
-                    pressure = referencePressure;
+                pressure = node.Model.CalcFlow.Pressure;
 
                 if (!double.IsFinite(condition.MassFlowRate))
                     throw new ArgumentException($"У узла {node.Id} задан неконечный расход.");
@@ -181,7 +177,7 @@ public sealed class HydraulicSolver
 
             ValidateMixtures(arc.Id, inlet, outlet);
 
-            var flowRate = 0.5 * inlet.MassFlowRate + 0.5 * outlet.MassFlowRate;
+            var flowRate = inlet.MassFlowRate;
             if (!double.IsFinite(flowRate))
                 throw new ArgumentException($"У дуги {arc.Id} задан неконечный начальный расход.");
 
