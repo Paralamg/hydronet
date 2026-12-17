@@ -11,8 +11,11 @@ namespace HydroNet.Solvers.Transport;
 /// <summary>Локальные балансы партий и энтальпии в одной сильно связанной компоненте.</summary>
 internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supplies, Flow[] exits)
 {
-    private const double FractionTolerance = 1e-12;
+    private const double MinFractionTolerance = 1e-12;
+    private const double MaxFractionTolerance = 1e-9;
+    private const double RoundingFactor = 64;
     private readonly Dictionary<Node, int> _rows = [];
+    private double _fractionTolerance = MinFractionTolerance;
 
     /// <summary>У рассчитанной компоненты нет внешних притоков.</summary>
     public bool IsUnfed { get; private set; }
@@ -42,6 +45,8 @@ internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supp
         var row = new CompensatedSum[size];
         var masses = new Dictionary<long, CompensatedSum[]>();
         var energy = new CompensatedSum[size];
+        var fed = new CompensatedSum();
+        var throughput = new CompensatedSum();
         for (int i = 0; i < size; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -69,7 +74,10 @@ internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supp
 
             for (int j = 0; j < size; j++)
                 matrix[i, j] = row[j].Value;
+            throughput.Add(row[i].Value);
         }
+
+        _fractionTolerance = FractionTolerance(size, throughput.Value / fed.Value);
 
         token.ThrowIfCancellationRequested();
         var (fractions, enthalpies) = SolveColumns(MatrixSolver.FactorLU(matrix), masses, energy, token);
@@ -90,6 +98,7 @@ internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supp
         {
             double mass = Math.Abs(input.MassFlowRate);
             row[i].Add(mass);
+            fed.Add(mass);
             energy[i].Add(mass * input.State.SpecificEnthalpy);
             foreach (var (id, fraction) in input.Mixture!.Fractions)
             {
@@ -127,28 +136,44 @@ internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supp
         }
     }
 
-    // The cycle matrix is conditioned roughly like the ratio of circulating to fed mass flow,
-    // so the absolute fraction tolerance limits the recirculation ratio to about 1e3..1e4.
-    private const string ConditioningHint =
-        " Допуск долей 10⁻¹². Причиной может быть плохая обусловленность цикла при кратности " +
-        "рециркуляции порядка 10³–10⁴ и более, а не ошибка данных.";
+    /// <summary>
+    /// Допуск долей по оценке обусловленности цикла. Число обусловленности матрицы баланса растёт как
+    /// кратность рециркуляции, то есть отношение суммарного прохода через узлы компоненты к внешней подаче.
+    /// </summary>
+    private static double FractionTolerance(int size, double recirculation)
+    {
+        // Math.ScaleB(1, -52) is the machine epsilon of double; double.Epsilon is the smallest subnormal.
+        double rounding = RoundingFactor * Math.ScaleB(1, -52) * size * recirculation;
+        return double.IsFinite(rounding) ? Math.Clamp(rounding, MinFractionTolerance, MaxFractionTolerance) : MaxFractionTolerance;
+    }
+
+    private string ConditioningHint =>
+        $" Допуск долей {_fractionTolerance:G3} растёт с кратностью рециркуляции цикла от 10⁻¹² до 10⁻⁹. " +
+        "Превышение означает ошибку данных либо обусловленность цикла, при которой доли теряют точность в double.";
 
     private IFluidMixture RestoreMixture(long nodeId, Dictionary<long, double> fractions)
     {
         var sum = new CompensatedSum();
         foreach (var (id, value) in fractions)
         {
-            if (!(value >= -FractionTolerance && value <= 1 + FractionTolerance))
+            if (!(value >= -_fractionTolerance && value <= 1 + _fractionTolerance))
                 throw new InvalidOperationException(
                     $"Недопустимая доля партии {id} в узле {nodeId}: {value:G17}." + ConditioningHint);
             sum.Add(value);
         }
 
-        if (!(sum.Value >= 1 - FractionTolerance && sum.Value <= 1 + FractionTolerance))
+        if (!(sum.Value >= 1 - _fractionTolerance && sum.Value <= 1 + _fractionTolerance))
             throw new InvalidOperationException($"Сумма долей в узле {nodeId} равна {sum.Value:G17}." + ConditioningHint);
 
+        // The scaled tolerance may exceed the generic 1e-12 check, so rescale the accepted rounding error first.
+        var clamped = new CompensatedSum();
         foreach (var (id, value) in fractions)
+        {
             fractions[id] = Math.Clamp(value, 0, 1);
+            clamped.Add(fractions[id]);
+        }
+        foreach (var (id, value) in fractions)
+            fractions[id] = value / clamped.Value;
         return model.CreateMixture(NodeMixing.NormalizeFractions(fractions));
     }
 }

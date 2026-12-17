@@ -166,9 +166,9 @@ public class ComponentBalanceTests
         graph.AddArc(Pipe(2, recycle), 2, 1);
         var before = (source.CalcFlow, sink.CalcFlow);
 
-        // Округление (recycle + feed) - recycle даёт ошибку доли существенно больше 10⁻¹².
+        // Округление (recycle + feed) - recycle даёт ошибку доли около 10⁻⁷, больше предельного допуска 10⁻⁹.
         var error = Assert.Throws<InvalidOperationException>(() => new TransportSolver(Properties).Solve(graph, Fill));
-        Assert.That(error!.Message, Does.Contain("10⁻¹²").And.Contain("рециркуляц"));
+        Assert.That(error!.Message, Does.Contain("Допуск долей").And.Contain("рециркуляц"));
         Assert.That((source.CalcFlow, sink.CalcFlow), Is.EqualTo(before));
     }
 
