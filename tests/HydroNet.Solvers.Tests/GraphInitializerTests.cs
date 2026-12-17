@@ -72,6 +72,58 @@ public class GraphInitializerTests
     }
 
     [Test]
+    public void NormalizesProducerFractionsAtLowerToleranceBoundary()
+    {
+        const double firstFraction = 0.1, secondFraction = 0.899999999999;
+        const double temperature = 313.15;
+        var mixture = new OilMixture([(A, firstFraction), (B, secondFraction)]);
+        var graph = new Graph();
+        var first = ProducerModel.FromPressure(1, Pressure, mixture, temperature);
+        graph.AddNode(first);
+        graph.AddNode(ProducerModel.FromMassFlowRate(2, 0, mixture, temperature));
+        graph.AddNode(ProducerModel.FromMassFlowRate(3, 10, mixture, temperature));
+        var init = new GraphInitializer(Properties);
+
+        init.Initialize(graph);
+
+        var total = firstFraction + secondFraction;
+        Assert.That(init.Fill.Mixture.Fractions[A.Id], Is.EqualTo(firstFraction / total).Within(1e-15));
+        Assert.That(init.Fill.Mixture.Fractions[B.Id], Is.EqualTo(secondFraction / total).Within(1e-15));
+        Assert.That(init.Fill.Mixture.Fractions.Values.Sum(), Is.EqualTo(1).Within(1e-15));
+        Assert.That(init.Fill.Temperature, Is.EqualTo(temperature).Within(1e-12));
+        Assert.That(first.Flow.Mixture, Is.SameAs(mixture));
+    }
+
+    [Test]
+    public void NormalizesEachProducerBeforeGivingEqualMassWeights()
+    {
+        const double temperature = 313.15;
+        var lower = new OilMixture([(A, 1 - 1e-12)]);
+        var upper = new OilMixture([(B, 1 + 1e-12)]);
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pressure, lower, temperature));
+        graph.AddNode(ProducerModel.FromMassFlowRate(2, 5, upper, temperature));
+        var init = new GraphInitializer(Properties);
+
+        init.Initialize(graph);
+
+        Assert.That(init.Fill.Mixture.Fractions[A.Id], Is.EqualTo(0.5).Within(1e-15));
+        Assert.That(init.Fill.Mixture.Fractions[B.Id], Is.EqualTo(0.5).Within(1e-15));
+        Assert.That(init.Fill.Temperature, Is.EqualTo(temperature).Within(1e-12));
+    }
+
+    [Test]
+    public void ReportsProducerWhoseMassFractionsAreOutsideTolerance()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(42, Pressure, new IncompleteMixture(), 313.15));
+        var init = new GraphInitializer(new SourceProperties());
+
+        Assert.That(() => init.Initialize(graph),
+            Throws.ArgumentException.With.Message.Contains("42").And.Message.Contains("Сумма массовых долей"));
+    }
+
+    [Test]
     public void RepeatHydraulicsStartsWithLastCalculatedPressureAndFlow()
     {
         var graph = new Graph();
@@ -161,6 +213,19 @@ public class GraphInitializerTests
         public NodeBorderType BorderType => NodeBorderType.MassFlowRate;
         public Flow Flow => flow;
         public Flow CalcFlow { get; set; }
+    }
+
+    private sealed class IncompleteMixture : IFluidMixture
+    {
+        public IReadOnlyDictionary<long, double> Fractions { get; } = new Dictionary<long, double> { [A.Id] = 0.9 };
+    }
+
+    private sealed class SourceProperties : IFluidPropertiesModel
+    {
+        public void Validate(IFluidMixture mixture) { }
+        public IFluidMixture CreateMixture(IReadOnlyDictionary<long, double> fractions) => Properties.CreateMixture(fractions);
+        public IFluidState CreateState(IFluidMixture mixture, double p, double t) => Properties.CreateState(FirstOil, p, t);
+        public double Temperature(IFluidMixture mixture, double h) => Properties.Temperature(mixture, h);
     }
 
     private sealed class LinearArc(long id) : IArcModel, IHydraulicSolver

@@ -9,6 +9,7 @@ namespace HydroNet.Solvers;
 public sealed class GraphInitializer : IGraphInitializer
 {
     private const double StandardPressure = 101_325;
+    private const double FractionSumTolerance = 1e-12;
 
     private readonly IFluidPropertiesModel _model;
     private InitialFill? _fill;
@@ -30,6 +31,7 @@ public sealed class GraphInitializer : IGraphInitializer
     /// при линейном расчёте свойств смеси. Если в узле с заданным расходом отсутствует начальное
     /// абсолютное давление, используется первое заданное давление в порядке узлов графа.
     /// Массовый расход в кг/с положителен при подаче в сеть или от начала дуги к концу.
+    /// Доли поставщика с суммой в пределах 1 ± 10⁻¹² нормируются для смешения и расчёта его энтальпии.
     /// </remarks>
     /// <exception cref="ArgumentException">Отсутствует модель или некорректны исходные данные поставщика.</exception>
     /// <exception cref="InvalidOperationException">В графе нет поставщиков.</exception>
@@ -80,10 +82,13 @@ public sealed class GraphInitializer : IGraphInitializer
         try
         {
             _model.Validate(mixture);
+            var sourceFractions = mixture.Fractions;
+            var fractions = NormalizeFractions(sourceFractions);
+            var normalized = ReferenceEquals(fractions, sourceFractions) ? mixture : _model.CreateMixture(fractions);
             // Энтальпия задана без поправки на давление и доступна также для поставщика без заданного давления.
-            var enthalpy = _model.CreateState(mixture, StandardPressure, flow.Temperature).SpecificEnthalpy;
+            var enthalpy = _model.CreateState(normalized, StandardPressure, flow.Temperature).SpecificEnthalpy;
             Guard.IsTrue(double.IsFinite(enthalpy), nameof(enthalpy), "Удельная энтальпия должна быть конечной.");
-            return (mixture, enthalpy);
+            return (normalized, enthalpy);
         }
         catch (ArgumentException error)
         {
@@ -93,20 +98,40 @@ public sealed class GraphInitializer : IGraphInitializer
 
     private InitialFill MixSupplies((IFluidMixture Mixture, double Enthalpy)[] supplies)
     {
-        var totals = new Dictionary<long, double>();
-        var enthalpy = 0.0;
+        var totals = new Dictionary<long, CompensatedSum>();
+        var enthalpy = new CompensatedSum();
         foreach (var (mixture, supplyEnthalpy) in supplies)
         {
-            enthalpy += supplyEnthalpy / supplies.Length;
+            enthalpy.Add(supplyEnthalpy / supplies.Length);
             foreach (var (id, fraction) in mixture.Fractions)
-                totals[id] = totals.GetValueOrDefault(id) + fraction;
+            {
+                var total = totals.GetValueOrDefault(id);
+                total.Add(fraction);
+                totals[id] = total;
+            }
         }
 
-        var fractions = totals.ToDictionary(pair => pair.Key, pair => pair.Value / supplies.Length);
-        var fill = _model.CreateMixture(fractions);
-        var temperature = _model.Temperature(fill, enthalpy);
+        var fractions = totals.ToDictionary(pair => pair.Key, pair => pair.Value.Value / supplies.Length);
+        var fill = _model.CreateMixture(NormalizeFractions(fractions));
+        var temperature = _model.Temperature(fill, enthalpy.Value);
         Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
         return new InitialFill(fill, temperature);
+    }
+
+    private static IReadOnlyDictionary<long, double> NormalizeFractions(IReadOnlyDictionary<long, double> fractions)
+    {
+        var sum = new CompensatedSum();
+        foreach (var fraction in fractions.Values)
+        {
+            Guard.IsTrue(double.IsFinite(fraction) && fraction >= 0, nameof(fractions),
+                "Массовые доли должны быть конечными и неотрицательными.");
+            sum.Add(fraction);
+        }
+
+        var total = sum.Value;
+        Guard.IsTrue(total >= 1 - FractionSumTolerance && total <= 1 + FractionSumTolerance,
+            nameof(fractions), "Сумма массовых долей должна находиться в пределах 1 ± 10⁻¹².");
+        return total == 1 ? fractions : fractions.ToDictionary(pair => pair.Key, pair => pair.Value / total);
     }
 
     private Flow CreateNodeFlow(INodeModel model, double referencePressure, InitialFill fill)
@@ -127,4 +152,19 @@ public sealed class GraphInitializer : IGraphInitializer
 
     private Flow CreateFlow(double pressure, double flowRate, InitialFill fill) =>
         new Flow(pressure, flowRate, fill.Temperature, fill.Mixture).Bind(_model);
+
+    private struct CompensatedSum
+    {
+        private double _correction;
+
+        public double Value { get; private set; }
+
+        public void Add(double value)
+        {
+            var corrected = value - _correction;
+            var next = Value + corrected;
+            _correction = (next - Value) - corrected;
+            Value = next;
+        }
+    }
 }
