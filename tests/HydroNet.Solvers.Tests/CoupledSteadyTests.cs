@@ -1,0 +1,280 @@
+using HydroNet.Abstractions.Fluids;
+using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Solvers;
+using HydroNet.Fluids.Oil;
+using HydroNet.Models;
+using HydroNet.Network;
+using NUnit.Framework;
+
+namespace HydroNet.Solvers.Tests;
+
+public class CoupledSteadyTests
+{
+    private const double Pressure = 1e6;
+    private static readonly OilPassport A = new(1, 1, 800, Pressure, null,
+        new ViscosityData.Constant(1e-4), 2000, 260, 100);
+    private static readonly OilPassport B = A with
+    {
+        Id = 2, SourceId = 2, Density = 900, HeatCapacity = 3000, Viscosity = new ViscosityData.Constant(2e-4)
+    };
+    private static readonly OilPropertiesModel Properties = new([A, B]);
+    private static readonly OilMixture First = new([(A, 1)]);
+    private static readonly OilMixture Second = new([(B, 1)]);
+
+    [Test]
+    public void ConvergeAndRestore()
+    {
+        using var cts = new CancellationTokenSource();
+        var graph = NetworkWithMixer(byPressure: false);
+        var pipe = (TestPipe)graph.Arcs[2].Model!;
+        var sink = graph.Nodes[3].Model!;
+        sink.CalcFlow = new Flow(Pressure, -8, 320, Second).Bind(Properties);
+        pipe.InletFlow = new Flow(Pressure + 50, 8, 290, First).Bind(Properties);
+        var initialState = sink.CalcFlow.State;
+        var originalDensity = initialState.Density;
+        var before = Flows(graph);
+        var hydraulic = new HydraulicSolver();
+        var solver = new StaticSolver(new GraphInitializer(Properties), hydraulic, new TransportSolver(Properties));
+        var options = new StaticOptions();
+        pipe.OnTransport = () =>
+        {
+            Assert.That(sink.CalcFlow.MassFlowRate, Is.EqualTo(-1700).Within(1e-8));
+            cts.Cancel();
+        };
+
+        Assert.Throws<OperationCanceledException>(() => solver.Solve(graph, options, cts.Token));
+        var after = Flows(graph);
+        Assert.That(after, Is.EqualTo(before));
+        var restored = sink.CalcFlow;
+        Assert.That(restored.State.Density, Is.EqualTo(originalDensity));
+        Assert.That(restored.State, Is.Not.SameAs(initialState));
+        Assert.That(pipe.InletFlow.State.Density, Is.EqualTo(800).Within(1e-9));
+        Assert.That(pipe.OutletFlow.PropertiesModel, Is.Null);
+        Assert.That(() => pipe.OutletFlow.State, Throws.InvalidOperationException);
+
+        pipe.OnTransport = null;
+        var error = Assert.Throws<InvalidOperationException>(() => solver.Solve(graph, new() { MaxIterations = 1 }));
+        TestContext.WriteLine(error!.Message);
+        Assert.That(error.Message, Does.Contain("1").And.Contain("Па").And.Contain("кг/с")
+            .And.Contain("К").And.Contain("дол").And.Contain("невяз"));
+        Assert.That(Flows(graph), Is.EqualTo(before));
+        Assert.That(sink.CalcFlow.State.Density, Is.EqualTo(originalDensity));
+        Assert.That(sink.CalcFlow.State, Is.Not.SameAs(restored.State));
+        Assert.That(pipe.OutletFlow.PropertiesModel, Is.Null);
+
+        var result = solver.Solve(graph, options);
+        var mixedDensity = sink.CalcFlow.State.Density;
+        Assert.That(result.UnfedNodes, Is.Empty);
+        Assert.That(mixedDensity, Is.EqualTo(850).Within(1e-8));
+        Assert.That(sink.CalcFlow.MassFlowRate, Is.EqualTo(-1700).Within(1e-8));
+        Assert.That(sink.CalcFlow.Temperature, Is.EqualTo(293.15 + 54000d / 4300).Within(1e-8));
+        Assert.That(sink.CalcFlow.Mixture!.Fractions[A.Id], Is.EqualTo(8d / 17).Within(1e-12));
+        Assert.That(hydraulic.CheckResiduals(graph, options.Hydraulic), Is.True);
+        LogSolution(graph);
+    }
+
+    [Test]
+    public void RedistributesLaminarInflowsAndRechecksNewMixture()
+    {
+        var graph = NetworkWithMixer(byPressure: true);
+        var hydraulic = new HydraulicSolver();
+        var solver = new StaticSolver(new GraphInitializer(Properties), hydraulic, new TransportSolver(Properties));
+        // Даже при заведомо малых относительно допусков поправках первый перенос меняет сопротивления.
+        var loose = new StaticOptions
+        {
+            PressureAccuracy = 1e6, MassFlowAccuracy = 100, TemperatureAccuracy = 100, FractionAccuracy = 1,
+            MaxIterations = 1
+        };
+        var error = Assert.Throws<InvalidOperationException>(() => solver.Solve(graph, loose));
+        Assert.That(error!.Message, Does.Contain("невяз"));
+        TestContext.WriteLine(error.Message);
+
+        solver.Solve(graph);
+        double r1 = 128 * 1e-4 * 100 / (Math.PI * Math.Pow(0.1, 4));
+        double r2 = 2 * r1;
+        double w1 = r2 / (r1 + r2);
+        double phi1 = (w1 / 800) / (w1 / 800 + (1 - w1) / 900);
+        double nu = Math.Pow(phi1 * Math.Cbrt(1e-4) + (1 - phi1) * Math.Cbrt(2e-4), 3);
+        double total = 10_000 / (r1 * r2 / (r1 + r2) + r1 * nu / 1e-4);
+        var flows = graph.Arcs.Select(arc => arc.Model!.InletFlow).ToArray();
+        Assert.That(flows[0].MassFlowRate / flows[1].MassFlowRate, Is.EqualTo(2).Within(1e-10));
+        Assert.That(flows[2].MassFlowRate, Is.EqualTo(total).Within(1e-10));
+        Assert.That(flows[2].Mixture!.Fractions[A.Id], Is.EqualTo(w1).Within(1e-10));
+        Assert.That(flows[2].State.KinematicViscosity, Is.EqualTo(nu).Within(1e-14));
+        foreach (var flow in flows)
+        {
+            double re = 4 * flow.MassFlowRate / (Math.PI * 0.1 * flow.State.Density * flow.State.KinematicViscosity);
+            Assert.That(re, Is.InRange(1.001, 1999.999));
+            TestContext.WriteLine($"Re = {re:G17}");
+        }
+        Assert.That(hydraulic.CheckResiduals(graph, new()), Is.True);
+        LogSolution(graph);
+
+        var arc = graph.Arcs[0].Model!;
+        arc.InletFlow = arc.InletFlow with { Mixture = Second };
+        arc.OutletFlow = arc.OutletFlow with { Mixture = Second };
+        var before = Flows(graph);
+        Assert.That(hydraulic.CheckResiduals(graph, new()), Is.False);
+        Assert.That(Flows(graph), Is.EqualTo(before));
+    }
+
+    [Test]
+    public void ChecksOriginalMassAndCompensatesFixedPressureFlow()
+    {
+        var graph = new Graph();
+        var source = ProducerModel.FromPressure(1, Pressure, First, 300);
+        var sink = ConsumerModel.FromPressure(2, Pressure);
+        graph.AddNode(source);
+        graph.AddNode(sink);
+        foreach (double rate in new[] { 1e9, 2e-8, -1e9 })
+            graph.AddArc(new BalancedArc(graph.Arcs.Count + 1, rate), 1, 2);
+        var hydraulic = new HydraulicSolver();
+
+        hydraulic.Solve(graph);
+
+        Assert.That(source.CalcFlow.MassFlowRate, Is.EqualTo(2e-8));
+        Assert.That(sink.CalcFlow.MassFlowRate, Is.EqualTo(-2e-8));
+        Assert.That(hydraulic.CheckResiduals(graph, new()), Is.True);
+        var wrong = new Graph();
+        var zero = ConsumerModel.FromMassFlowRate(1, 0, Pressure);
+        zero.CalcFlow = source.CalcFlow;
+        wrong.AddNode(zero);
+        wrong.AddNode(sink);
+        foreach (var arc in graph.Arcs)
+            wrong.AddArc(arc.Model!, 1, 2);
+        Assert.That(hydraulic.CheckResiduals(wrong, new()), Is.False);
+        Assert.That(zero.CalcFlow.MassFlowRate, Is.EqualTo(2e-8));
+    }
+
+    [Test]
+    public void DetectsStaleJunctionPressureWithoutUpdatingPipeEnds()
+    {
+        var graph = NetworkWithMixer(byPressure: true);
+        var hydraulic = new HydraulicSolver();
+        new StaticSolver(new GraphInitializer(Properties), hydraulic, new TransportSolver(Properties)).Solve(graph);
+        var junction = graph.Nodes[2].Model!;
+        junction.CalcFlow = junction.CalcFlow with { Pressure = junction.CalcFlow.Pressure + 10 };
+        var before = Flows(graph);
+
+        Assert.That(hydraulic.CheckResiduals(graph, new()), Is.False);
+        Assert.That(Flows(graph), Is.EqualTo(before));
+    }
+
+    [Test]
+    public void MeasuresMissingFractionsAtBothEndsAndNodes()
+    {
+        var graph = NetworkWithMixer(byPressure: true);
+        var pipe = graph.Arcs[0].Model!;
+        var third = A with { Id = 3 };
+        var blend = new OilMixture([(A, 0.5), (B, 0.5)]);
+        pipe.InletFlow = new Flow(Pressure, 1, 300, blend);
+        pipe.OutletFlow = new Flow(Pressure, 1, 300, First);
+        var before = GraphSnapshot.Capture(graph);
+        pipe.InletFlow = new Flow(Pressure + 3, 1, 300, new OilMixture([(third, 1)]));
+        pipe.OutletFlow = pipe.OutletFlow with { MassFlowRate = -5 };
+        var source = graph.Nodes[0].Model!;
+        source.CalcFlow = source.CalcFlow with { Temperature = source.CalcFlow.Temperature + 2 };
+        Assert.That(before.MaxChanges(graph), Is.EqualTo((3d, 6d, 2d, 1d)));
+        var after = GraphSnapshot.Capture(graph);
+        before.Restore(graph);
+        Assert.That(after.MaxChanges(graph), Is.EqualTo((3d, 6d, 2d, 1d)));
+    }
+
+    [Test]
+    public void UsesHydraulicToleranceForDiscardedMass()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromMassFlowRate(1, 7.5e-8, First, 300));
+        graph.AddNode(ConsumerModel.FromPressure(2, Pressure));
+        graph.AddArc(new BalancedArc(1, 7.5e-8), 1, 2);
+        var solver = new StaticSolver(new GraphInitializer(Properties), new HydraulicSolver(), new TransportSolver(Properties));
+        var before = Flows(graph);
+        var options = new StaticOptions
+        {
+            Hydraulic = new() { FlowRateAccuracy = 1e-7 },
+            Transport = new(ZeroFlow: 1e-7, BalanceTolerance: 1)
+        };
+        Assert.That(() => solver.Solve(graph, options),
+            Throws.InvalidOperationException.With.Message.Contains("исключённый расход"));
+        Assert.That(Flows(graph), Is.EqualTo(before));
+        solver.Solve(graph, new()
+        {
+            Hydraulic = new() { FlowRateAccuracy = 2e-7 }, Transport = new(ZeroFlow: 1e-7)
+        });
+        Assert.That(graph.Nodes[1].Model!.CalcFlow.MassFlowRate, Is.EqualTo(-7.5e-8));
+    }
+
+    [Test]
+    public void RejectsInvalidAndInconsistentTolerances()
+    {
+        var solver = new StaticSolver(new GraphInitializer(Properties), new HydraulicSolver(), new TransportSolver(Properties));
+        var graph = NetworkWithMixer(byPressure: true);
+        var before = Flows(graph);
+        foreach (var options in new StaticOptions[]
+        {
+            new() { MaxIterations = 0 }, new() { PressureAccuracy = double.PositiveInfinity },
+            new() { TemperatureAccuracy = double.NaN }, new() { FractionAccuracy = 0 },
+            new() { MassFlowAccuracy = 1e-9 }, new() { Transport = new(ZeroFlow: 1e-7) },
+            new() { Hydraulic = new() { FlowRateAccuracy = double.NaN } },
+            new() { Transport = new(ZeroFlow: double.NaN) }, new() { Transport = new(BalanceTolerance: double.NaN) }
+        })
+            Assert.That(() => solver.Solve(graph, options), Throws.InstanceOf<ArgumentException>());
+        Assert.That(Flows(graph), Is.EqualTo(before));
+    }
+
+    private static Graph NetworkWithMixer(bool byPressure)
+    {
+        var graph = new Graph();
+        graph.AddNode(byPressure ? ProducerModel.FromPressure(1, Pressure + 10_000, First, 293.15)
+            : ProducerModel.FromMassFlowRate(1, 800, First, 293.15));
+        graph.AddNode(byPressure ? ProducerModel.FromPressure(2, Pressure + 10_000, Second, 313.15)
+            : ProducerModel.FromMassFlowRate(2, 900, Second, 313.15));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(3, 0));
+        graph.AddNode(ConsumerModel.FromPressure(4, Pressure));
+        double diameter = byPressure ? 0.1 : 1;
+        graph.AddArc(new PipeModel(1, 100, diameter, 0, 0), 1, 3);
+        graph.AddArc(new PipeModel(2, 100, diameter, 0, 0), 2, 3);
+        var outlet = new PipeModel(3, 100, diameter, 0, 0);
+        graph.AddArc(byPressure ? outlet : new TestPipe(outlet), 3, 4);
+        return graph;
+    }
+
+    private static Flow[] Flows(Graph graph) =>
+        [.. graph.Nodes.Select(n => n.Model!.CalcFlow),
+         .. graph.Arcs.SelectMany(a => new[] { a.Model!.InletFlow, a.Model.OutletFlow })];
+
+    private static void LogSolution(Graph graph)
+    {
+        var sink = graph.Nodes[3].Model!.CalcFlow;
+        var residuals = HydraulicSolver.MeasureResiduals(graph);
+        TestContext.WriteLine($"G = {string.Join(", ", graph.Arcs.Select(a => a.Model!.InletFlow.MassFlowRate))} кг/с, " +
+            $"p = {graph.Nodes[2].Model!.CalcFlow.Pressure:G17} Па, T = {sink.Temperature:G17} К, " +
+            $"ρ = {sink.State.Density:G17}, ν = {sink.State.KinematicViscosity:G17}, " +
+            $"w₁ = {sink.Mixture!.Fractions[A.Id]:G17}, невязки {residuals.Pressure:G17} Па, {residuals.Mass:G17} кг/с");
+    }
+
+    private sealed class TestPipe(PipeModel pipe) : IArcModel, IHydraulicSolver
+    {
+        public Action? OnTransport { get; set; }
+        public long Id => pipe.Id;
+        public Flow InletFlow { get => pipe.InletFlow; set => pipe.InletFlow = value; }
+        public Flow OutletFlow { get => pipe.OutletFlow; set => pipe.OutletFlow = value; }
+        public ArcParameters SolveHydraulic() => pipe.SolveHydraulic();
+        public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
+        public double GetOutletTemperature(double inletTemperature)
+        {
+            OnTransport?.Invoke();
+            return inletTemperature;
+        }
+    }
+
+    private sealed class BalancedArc(long id, double rate) : IArcModel, IHydraulicSolver
+    {
+        public long Id => id;
+        public Flow InletFlow { get; set; } = new(Pressure, rate);
+        public Flow OutletFlow { get; set; } = new(Pressure, rate);
+        public ArcParameters SolveHydraulic() => new(0, 1, -1, -1);
+        public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
+        public double GetOutletTemperature(double inletTemperature) => inletTemperature;
+    }
+}
