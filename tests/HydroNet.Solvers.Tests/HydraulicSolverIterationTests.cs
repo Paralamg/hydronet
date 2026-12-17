@@ -7,7 +7,7 @@ using NUnit.Framework;
 
 namespace HydroNet.Solvers.Tests;
 
-public class StaticSolverHydraulicTests
+public class HydraulicSolverIterationTests
 {
     [Test]
     public void RoundingAtFixedPressuresDoesNotRequireAnInverseFlowDerivative()

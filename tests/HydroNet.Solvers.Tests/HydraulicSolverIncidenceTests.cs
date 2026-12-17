@@ -6,7 +6,7 @@ using NUnit.Framework;
 
 namespace HydroNet.Solvers.Tests;
 
-public class StaticSolverTests
+public class HydraulicSolverIncidenceTests
 {
     [Test]
     public void IncidenceKeepsGraphOrderAndSelectsOnlyKnownFlowRows()

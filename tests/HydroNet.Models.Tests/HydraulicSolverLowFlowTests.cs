@@ -5,7 +5,7 @@ using NUnit.Framework;
 
 namespace HydroNet.Models.Tests;
 
-public class StaticSolverLowFlowTests
+public class HydraulicSolverLowFlowTests
 {
     private static readonly TestOil Oil = new(1e-6);
 
