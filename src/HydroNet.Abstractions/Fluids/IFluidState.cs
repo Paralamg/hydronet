@@ -25,8 +25,16 @@ public interface IFluidState
     double HeatCapacity { get; }
 
     /// <summary>Удельная энтальпия относительно 293,15 К, Дж/кг.</summary>
+    /// <remarks>
+    /// Температурная модель без вклада давления: значение не зависит от давления, с которым создано состояние.
+    /// Поэтому энтальпию можно запрашивать у состояния при <see cref="StandardConditions.Pressure"/>,
+    /// если рабочее давление ещё неизвестно.
+    /// </remarks>
     double SpecificEnthalpy { get; }
 
-    /// <summary>Плотность при 101325 Па и 293,15 К, кг/м³.</summary>
+    /// <summary>
+    /// Плотность при <see cref="StandardConditions.Pressure"/> и <see cref="StandardConditions.Temperature"/>
+    /// (101325 Па и 293,15 К), кг/м³.
+    /// </summary>
     double StandardDensity { get; }
 }

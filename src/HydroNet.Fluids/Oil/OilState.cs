@@ -13,8 +13,6 @@ namespace HydroNet.Fluids.Oil;
 /// </remarks>
 public sealed class OilState : IFluidState
 {
-    private const double StandardPressure = 101325;
-    private const double StandardTemperature = 293.15;
     private readonly OilMixture _mix;
     private readonly double _p;
     private readonly double _t;
@@ -57,7 +55,13 @@ public sealed class OilState : IFluidState
     /// <inheritdoc />
     public double DynamicViscosity => _dynamicViscosity ??= CalculateDynamicViscosity();
 
-    /// <inheritdoc />
+    /// <summary>Удельная теплоёмкость смеси c = Σ wᵢcᵢ(T) по модели теплоёмкости партий, Дж/(кг·К).</summary>
+    /// <remarks>
+    /// Значение всегда вычисляется по <see cref="IOilHeatCapacityModel"/>, переданной в
+    /// <see cref="OilPropertiesModel"/>, даже если задана пользовательская <see cref="ITemperatureMixingModel"/>.
+    /// Контракт <see cref="ITemperatureMixingModel"/> не содержит теплоёмкости, поэтому при несогласованных
+    /// моделях это значение может отличаться от производной ∂h/∂T пользовательской модели.
+    /// </remarks>
     public double HeatCapacity => _capacity ??= EnthalpyMixing.Capacity(Coefficients, _t);
 
     /// <inheritdoc />
@@ -66,9 +70,10 @@ public sealed class OilState : IFluidState
         : _temperature.SpecificEnthalpy(_mix, _t);
 
     /// <inheritdoc />
-    public double StandardDensity => _standardDensity ??= _p == StandardPressure && _t == StandardTemperature
+    public double StandardDensity => _standardDensity ??=
+        _p == StandardConditions.Pressure && _t == StandardConditions.Temperature
         ? Density
-        : _mixing.Evaluate(_mix, StandardPressure, StandardTemperature, false).Value;
+        : _mixing.Evaluate(_mix, StandardConditions.Pressure, StandardConditions.Temperature, false).Value;
 
     private (double C0, double B) Coefficients => _coefficients ??= _heat.MixtureCoefficients(_mix);
 

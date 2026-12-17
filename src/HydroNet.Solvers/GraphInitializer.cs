@@ -9,8 +9,6 @@ namespace HydroNet.Solvers;
 /// <summary>Заполняет всю сеть смесью равных масс от каждого поставщика.</summary>
 public sealed class GraphInitializer : IGraphInitializer
 {
-    private const double StandardPressure = 101_325;
-
     private readonly IFluidPropertiesModel _model;
     private InitialFill? _fill;
 
@@ -83,7 +81,7 @@ public sealed class GraphInitializer : IGraphInitializer
         {
             var normalized = NodeMixing.Normalize(_model, mixture);
             // Энтальпия задана без поправки на давление и доступна также для поставщика без заданного давления.
-            var enthalpy = _model.CreateState(normalized, StandardPressure, flow.Temperature).SpecificEnthalpy;
+            var enthalpy = _model.CreateState(normalized, StandardConditions.Pressure, flow.Temperature).SpecificEnthalpy;
             Guard.IsTrue(double.IsFinite(enthalpy), nameof(enthalpy), "Удельная энтальпия должна быть конечной.");
             return (normalized, enthalpy);
         }

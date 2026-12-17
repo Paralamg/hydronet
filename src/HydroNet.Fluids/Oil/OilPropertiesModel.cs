@@ -37,7 +37,11 @@ public sealed class OilPropertiesModel : IFluidPropertiesModel
     /// <param name="catalog">Паспорта партий. Для одного идентификатора допускаются только равные паспорта.</param>
     /// <param name="mixing">Правила смешения для плотности и вязкости.</param>
     /// <param name="heatCapacity">Модель удельной теплоёмкости партии.</param>
-    /// <param name="temperature">Модель энтальпии и температуры. По умолчанию интегрирует заданную теплоёмкость.</param>
+    /// <param name="temperature">
+    /// Модель энтальпии и температуры. По умолчанию интегрирует заданную теплоёмкость.
+    /// Пользовательская модель не влияет на <see cref="OilState.HeatCapacity"/>, которая всегда вычисляется
+    /// по <paramref name="heatCapacity"/>, поэтому модели должны быть согласованы.
+    /// </param>
     public OilPropertiesModel(IEnumerable<OilPassport> catalog, IOilMixingModel mixing,
         IOilHeatCapacityModel heatCapacity, ITemperatureMixingModel? temperature = null)
     {
