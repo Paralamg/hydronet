@@ -72,7 +72,13 @@ public sealed class HydraulicSolver
     /// При отказе или отмене исходные расчётные состояния восстанавливаются.
     /// Один экземпляр решателя предназначен для последовательных вызовов.
     /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// Недопустимые допуски, модель дуги не поддерживает <see cref="IHydraulicSolver"/>, у дуги или узла нет модели,
+    /// в связной компоненте нет узла с заданным давлением, задан неконечный расход или неположительное давление,
+    /// на концах дуги разные температуры или составы, состав не привязан к модели среды или несовместим с её каталогом.
+    /// </exception>
     /// <exception cref="InvalidOperationException">Не удалось вычислить допустимую поправку или достичь заданной точности.</exception>
+    /// <exception cref="OperationCanceledException">Расчёт отменён через <paramref name="token"/>.</exception>
     public void Solve(Graph graph, HydraulicOptions? options = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -114,11 +120,20 @@ public sealed class HydraulicSolver
     /// Для заданного расхода баланс проверяется по исходному <see cref="INodeModel.Flow"/>.
     /// </param>
     /// <param name="options">Абсолютные допуски невязок по давлению и массовому расходу.</param>
-    /// <returns>Все невязки укладываются в соответствующие допуски.</returns>
+    /// <returns>
+    /// Все невязки укладываются в соответствующие допуски. Неравные или неконечные массовые расходы
+    /// на концах дуги дают <see langword="false"/>: невязка массового баланса считается бесконечной.
+    /// </returns>
     /// <remarks>
-    /// Один вызов <see cref="IHydraulicSolver.SolveHydraulic"/> на дугу и O(N + M) операций для N узлов и M дуг
-    /// помимо проверки составов на концах дуг.
+    /// Один вызов <see cref="IHydraulicSolver.SolveHydraulic"/> на дугу с равными расходами на концах и
+    /// O(N + M) операций для N узлов и M дуг помимо проверки составов на концах дуг.
+    /// Обход не прерывается на первой дуге с неравными расходами, поэтому невязка давления учитывает все дуги.
     /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// Граф пуст, модель дуги не поддерживает <see cref="IHydraulicSolver"/>, у дуги или узла нет модели,
+    /// у узла неизвестный тип граничного условия, на концах дуги разные температуры или составы,
+    /// состав не привязан к модели среды или несовместим с её каталогом.
+    /// </exception>
     public bool CheckResiduals(Graph graph, HydraulicOptions options)
     {
         Guard.IsNotNull(graph);
@@ -138,6 +153,7 @@ public sealed class HydraulicSolver
         var rows = IndexNodes(graph.Nodes);
         var balances = new CompensatedSum[graph.Nodes.Count];
         double pressure = 0, mass = 0;
+        bool inconsistentMass = false;
         foreach (var arc in graph.Arcs)
         {
             if (arc.Model is not IHydraulicSolver equation)
@@ -145,13 +161,19 @@ public sealed class HydraulicSolver
 
             var inlet = arc.Model.InletFlow;
             var outlet = arc.Model.OutletFlow;
-            if (inlet.MassFlowRate != outlet.MassFlowRate || !double.IsFinite(inlet.MassFlowRate))
-                return new(pressure, double.PositiveInfinity);
             ValidateArcState(arc.Id, inlet, outlet);
             if (arc.Start.Model is null || arc.End.Model is null)
                 throw new ArgumentException($"На конце дуги {arc.Id} отсутствует модель узла.");
             pressure = Math.Max(pressure, Math.Abs(inlet.Pressure - arc.Start.Model.CalcFlow.Pressure));
             pressure = Math.Max(pressure, Math.Abs(outlet.Pressure - arc.End.Model.CalcFlow.Pressure));
+
+            // Unequal or non-finite end rates make the mass residual infinite, while the remaining
+            // arcs are still traversed so that the pressure diagnostics stay complete.
+            if (inlet.MassFlowRate != outlet.MassFlowRate || !double.IsFinite(inlet.MassFlowRate))
+            {
+                inconsistentMass = true;
+                continue;
+            }
             pressure = Math.Max(pressure, Math.Abs(equation.SolveHydraulic().Factor));
             AddArcFlow(balances, rows, arc, inlet.MassFlowRate);
         }
@@ -168,7 +190,7 @@ public sealed class HydraulicSolver
                 ? model.CalcFlow.MassFlowRate : model.Flow.MassFlowRate);
             mass = Math.Max(mass, Math.Abs(balances[i].Value));
         }
-        return new(pressure, mass);
+        return new(pressure, inconsistentMass ? double.PositiveInfinity : mass);
     }
 
     private void CheckPressureBoundaries()

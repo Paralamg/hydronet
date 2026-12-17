@@ -161,6 +161,27 @@ public class CoupledSteadyTests
     }
 
     [Test]
+    public void ReportsFullPressureResidualWhenArcEndsDisagreeInMass()
+    {
+        var graph = NetworkWithMixer(byPressure: true);
+        var hydraulic = new HydraulicSolver();
+        new StaticSolver(new GraphInitializer(Properties), hydraulic, new TransportSolver(Properties)).Solve(graph);
+        var first = graph.Arcs[0].Model!;
+        first.OutletFlow = first.OutletFlow with { MassFlowRate = first.OutletFlow.MassFlowRate + 1 };
+        var last = graph.Arcs[2].Model!;
+        last.OutletFlow = last.OutletFlow with { Pressure = last.OutletFlow.Pressure + 7 };
+
+        var residuals = HydraulicSolver.MeasureResiduals(graph);
+
+        Assert.That(residuals.Mass, Is.EqualTo(double.PositiveInfinity));
+        Assert.That(residuals.Pressure, Is.GreaterThanOrEqualTo(7));
+        Assert.That(hydraulic.CheckResiduals(graph, new()), Is.False);
+
+        last.OutletFlow = last.OutletFlow with { Temperature = last.OutletFlow.Temperature + 1 };
+        Assert.That(() => hydraulic.CheckResiduals(graph, new()), Throws.ArgumentException);
+    }
+
+    [Test]
     public void MeasuresMissingFractionsAtBothEndsAndNodes()
     {
         var graph = NetworkWithMixer(byPressure: true);

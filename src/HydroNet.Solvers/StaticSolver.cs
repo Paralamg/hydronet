@@ -37,7 +37,12 @@ public sealed class StaticSolver
     /// повторно вычисляются уравнения дуг. Снимки требуют O(N + M) памяти для N узлов и M дуг.
     /// Сравнение состояний дополнительно обходит массовые доли узлов и концов дуг.
     /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// Недопустимые допуски или данные сети, которые отклоняют <see cref="HydraulicSolver.Solve"/>,
+    /// <see cref="TransportSolver.Solve"/> или инициализатор.
+    /// </exception>
     /// <exception cref="InvalidOperationException">Не достигнута сходимость или нарушен баланс.</exception>
+    /// <exception cref="OperationCanceledException">Расчёт отменён через <paramref name="token"/>.</exception>
     public TransportResult Solve(Graph graph, StaticOptions? options = null, CancellationToken token = default)
     {
         Guard.IsNotNull(graph);
