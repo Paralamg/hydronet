@@ -21,7 +21,7 @@ public class ValveModelTests
             OutletFlow = new HydraulicFlow(pressure, flowRate)
         };
 
-        var equation = valve.SolveStatic();
+        var equation = valve.SolveHydraulic();
 
         Assert.That(-equation.Factor, Is.EqualTo(expectedDrop).Within(1e-10));
         Assert.That(equation.InletPressureDerivative, Is.EqualTo(1));
@@ -34,9 +34,9 @@ public class ValveModelTests
 
         const double step = 1e-6;
         valve.InletFlow = new HydraulicFlow(pressure, flowRate + step);
-        var plus = valve.SolveStatic().Factor;
+        var plus = valve.SolveHydraulic().Factor;
         valve.InletFlow = new HydraulicFlow(pressure, flowRate - step);
-        var minus = valve.SolveStatic().Factor;
+        var minus = valve.SolveHydraulic().Factor;
 
         Assert.That(equation.FlowRateDerivative, Is.EqualTo((plus - minus) / (2 * step)).Within(1e-5));
     }
@@ -47,7 +47,7 @@ public class ValveModelTests
         const double pressure = 100_000;
         const double step = pressure * 1e-6;
         const double expectedDerivative = 0.0024591770405372991;
-        var solver = new StaticSolver();
+        var solver = new HydraulicSolver();
 
         // LocalResistance.DerivativeAtZeroflowIsDefined берёт двустороннюю разность по входному давлению.
         var plus = SolveFlow(pressure + step, 0.001);
@@ -69,7 +69,7 @@ public class ValveModelTests
             };
             graph.AddArc(valve, 1, 2);
 
-            solver.Solve(graph, new StaticOptions { PressureAccuracy = 1e-11 });
+            solver.Solve(graph, new HydraulicOptions { PressureAccuracy = 1e-11 });
             return valve.InletFlow.StandardVolumetricFlowRate;
         }
     }
@@ -106,7 +106,7 @@ public class ValveModelTests
         graph.AddArc(valve, producer.Id, junction.Id);
         graph.AddArc(pipe, junction.Id, consumer.Id);
 
-        new StaticSolver().Solve(graph, new StaticOptions { PressureAccuracy = 1e-8, FlowRateAccuracy = 1e-12 });
+        new HydraulicSolver().Solve(graph, new HydraulicOptions { PressureAccuracy = 1e-8, FlowRateAccuracy = 1e-12 });
 
         Assert.That(junction.CalcFlow.Pressure, Is.EqualTo(expectedJunctionPressure).Within(1e-8));
         Assert.That(valve.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));

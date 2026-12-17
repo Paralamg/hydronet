@@ -9,7 +9,7 @@ namespace HydroNet.Models;
 /// Использует прямую характеристику Южанина H(Q) с пересчётом по частоте и обточке.
 /// Модель принимает рабочую плотность равной приведённой плотности.
 /// </remarks>
-public sealed class PumpModel : IArcModel, IStaticSolver
+public sealed class PumpModel : IArcModel, IHydraulicSolver
 {
     private const double Gravity = 9.81;
     private const double SecondsPerHour = 3600;
@@ -74,7 +74,7 @@ public sealed class PumpModel : IArcModel, IStaticSolver
     /// Положительный расход направлен от начала к концу дуги. На пороге переключения используются
     /// значение и производная альтернативного полинома. Вычисление пропорционально числу коэффициентов.
     /// </remarks>
-    public ArcParameters SolveStatic()
+    public ArcParameters SolveHydraulic()
     {
         var flowRate = InletFlow.StandardVolumetricFlowRate;
         var characteristic = _alternativeHeadCharacteristic is not null && flowRate >= _switchingFlowRate

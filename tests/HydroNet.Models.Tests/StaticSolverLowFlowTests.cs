@@ -20,7 +20,7 @@ public class StaticSolverLowFlowTests
         graph.AddNode(ConsumerModel.FromPressure(3, SupplyPressure - drop));
         graph.AddArc(second, 2, 3);
 
-        new StaticSolver().Solve(graph);
+        new HydraulicSolver().Solve(graph);
 
         var expected = Math.PI / 4 * Math.Sqrt(drop / (850 * 0.03));
         Assert.That(first.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(expected).Within(1e-8));
@@ -40,7 +40,7 @@ public class StaticSolverLowFlowTests
         graph.AddArc(outlet, 2, 3);
         graph.AddArc(valve, 2, 4);
 
-        new StaticSolver().Solve(graph);
+        new HydraulicSolver().Solve(graph);
 
         // Между одинаковыми трубами давление равно среднему граничных давлений.
         Assert.That(junction.CalcFlow.Pressure, Is.EqualTo(SupplyPressure - drop / 2).Within(1e-6));
@@ -59,9 +59,9 @@ public class StaticSolverLowFlowTests
             OutletFlow = new(0, initialFlow)
         };
         var graph = Connect(valve, ConsumerModel.FromPressure(2, SupplyPressure));
-        var options = new StaticOptions { FlowRateAccuracy = 1e-10 };
+        var options = new HydraulicOptions { FlowRateAccuracy = 1e-10 };
 
-        new StaticSolver().Solve(graph, options);
+        new HydraulicSolver().Solve(graph, options);
 
         Assert.That(valve.InletFlow.StandardVolumetricFlowRate, Is.Zero.Within(options.FlowRateAccuracy));
     }
@@ -75,7 +75,7 @@ public class StaticSolverLowFlowTests
         var outlet = ConsumerModel.FromPressure(2, SupplyPressure - drop);
         var graph = Connect(valve, outlet);
 
-        new StaticSolver().Solve(graph);
+        new HydraulicSolver().Solve(graph);
 
         var actualDrop = SupplyPressure - outlet.Flow.Pressure;
         var expected = Math.CopySign(Math.PI / 4 * Math.Sqrt(2 * Math.Abs(actualDrop) / (850 * 0.03)), drop);
@@ -94,7 +94,7 @@ public class StaticSolverLowFlowTests
         var outlet = ConsumerModel.FromFlowRate(2, demand);
         var graph = Connect(valve, outlet);
 
-        new StaticSolver().Solve(graph);
+        new HydraulicSolver().Solve(graph);
 
         Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(expectedPressure).Within(1e-6));
         Assert.That(valve.OutletFlow.StandardVolumetricFlowRate, Is.EqualTo(demand).Within(1e-8));
@@ -112,7 +112,7 @@ public class StaticSolverLowFlowTests
         var outlet = ConsumerModel.FromFlowRate(2, demand);
         var graph = Connect(pipe, outlet);
 
-        new StaticSolver().Solve(graph);
+        new HydraulicSolver().Solve(graph);
 
         Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(expectedPressure).Within(1e-6));
         Assert.That(pipe.OutletFlow.StandardVolumetricFlowRate, Is.EqualTo(demand).Within(1e-8));
@@ -131,7 +131,7 @@ public class StaticSolverLowFlowTests
         };
         graph.AddArc(valve, 1, 4);
 
-        new StaticSolver().Solve(graph);
+        new HydraulicSolver().Solve(graph);
 
         Assert.That(pipe.InletFlow.StandardVolumetricFlowRate, Is.Zero);
         Assert.That(valve.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(0.07776600617463815).Within(1e-8));

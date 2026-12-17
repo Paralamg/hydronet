@@ -1,7 +1,7 @@
 namespace HydroNet.Solvers;
 
-/// <summary>Ограничение числа итераций и допуски стационарного расчёта.</summary>
-public sealed class StaticOptions
+/// <summary>Ограничение числа итераций и допуски расчёта <see cref="HydraulicSolver"/>.</summary>
+public sealed class HydraulicOptions
 {
     /// <summary>Максимальное число поправок МГГ.</summary>
     public int MaxIterations { get; init; } = 50;

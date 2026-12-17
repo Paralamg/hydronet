@@ -57,7 +57,7 @@ public class BoundaryNodeTests
         };
         graph.AddArc(pipe, producer.Id, consumer.Id);
 
-        new StaticSolver().Solve(graph, new StaticOptions { MaxIterations = 1 });
+        new HydraulicSolver().Solve(graph, new HydraulicOptions { MaxIterations = 1 });
 
         Assert.That(producer.CalcFlow.Pressure, Is.EqualTo(pressureAtProducer ? fixedPressure : fixedPressure + 170).Within(1e-8));
         Assert.That(consumer.CalcFlow.Pressure, Is.EqualTo(pressureAtProducer ? fixedPressure - 170 : fixedPressure).Within(1e-8));

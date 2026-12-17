@@ -37,7 +37,7 @@ public class NodeModelTests
         graph.AddArc(firstBranch, junction.Id, firstConsumer.Id);
         graph.AddArc(secondBranch, junction.Id, secondConsumer.Id);
 
-        new StaticSolver().Solve(graph, new StaticOptions { MaxIterations = 1 });
+        new HydraulicSolver().Solve(graph, new HydraulicOptions { MaxIterations = 1 });
 
         // Все расходы находятся в ламинарной области, где Δp пропорционален Q.
         var resistancePerMeter = 128 * density * viscosity / (Math.PI * Math.Pow(diameter, 4));

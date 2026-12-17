@@ -20,7 +20,7 @@ public class StaticSolverHydraulicTests
         graph.AddArc(stationary, 1, 2);
         graph.AddArc(active, 1, 2);
 
-        new StaticSolver().Solve(graph);
+        new HydraulicSolver().Solve(graph);
 
         Assert.That(stationary.InletFlow.StandardVolumetricFlowRate, Is.Zero);
         Assert.That(active.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(46_500));
@@ -58,7 +58,7 @@ public class StaticSolverHydraulicTests
         });
         var newtonCorrection = jacobian.Svd().Solve(DenseVector.OfArray([2, 3, -6, 74, -4, -12]));
 
-        new StaticSolver().Solve(graph, new StaticOptions { MaxIterations = 1 });
+        new HydraulicSolver().Solve(graph, new HydraulicOptions { MaxIterations = 1 });
 
         var pressureCorrection = new[] { second.CalcFlow.Pressure - 100, third.CalcFlow.Pressure - 90 };
         var flowCorrection = new[]
@@ -88,7 +88,7 @@ public class StaticSolverHydraulicTests
         graph.AddNode(second);
         graph.AddArc(arc, 1, 2);
 
-        new StaticSolver().Solve(graph);
+        new HydraulicSolver().Solve(graph);
 
         Assert.That(arc.InletFlow, Is.EqualTo(new HydraulicFlow(100, -5)));
         Assert.That(arc.OutletFlow, Is.EqualTo(new HydraulicFlow(110, -5)));
@@ -110,7 +110,7 @@ public class StaticSolverHydraulicTests
         arc.InletFlow = new(115, 3);
         arc.OutletFlow = new(103, 2);
 
-        Assert.That(() => new StaticSolver().Solve(graph),
+        Assert.That(() => new HydraulicSolver().Solve(graph),
             Throws.InvalidOperationException.With.Message.Contains("3"));
         Assert.That(first.CalcFlow, Is.EqualTo(new HydraulicFlow(115, 3)));
         Assert.That(arc.InletFlow, Is.EqualTo(new HydraulicFlow(115, 3)));
@@ -125,14 +125,14 @@ public class StaticSolverHydraulicTests
         graph.AddNode(new NodeModel(2, NodeBorderType.Pressure, new(100, 0)));
         var arc = new NonlinearArcModel();
         graph.AddArc(arc, 1, 2);
-        var solver = new StaticSolver();
+        var solver = new HydraulicSolver();
 
-        Assert.That(() => solver.Solve(graph, new StaticOptions { MaxIterations = 1 }),
+        Assert.That(() => solver.Solve(graph, new HydraulicOptions { MaxIterations = 1 }),
             Throws.InvalidOperationException.With.Message.Contains("Лимит итераций: 1."));
         Assert.That(arc.InletFlow, Is.EqualTo(default(HydraulicFlow)));
         Assert.That(arc.OutletFlow, Is.EqualTo(default(HydraulicFlow)));
 
-        solver.Solve(graph, new StaticOptions { PressureAccuracy = 1e-10 });
+        solver.Solve(graph, new HydraulicOptions { PressureAccuracy = 1e-10 });
 
         Assert.That(arc.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(2).Within(1e-10));
         Assert.That(arc.OutletFlow.StandardVolumetricFlowRate, Is.EqualTo(2).Within(1e-10));
@@ -150,19 +150,19 @@ public class StaticSolverHydraulicTests
         graph.AddArc(stationary, 1, 2);
         graph.AddArc(active, 2, 4);
 
-        new StaticSolver().Solve(graph);
+        new HydraulicSolver().Solve(graph);
 
         Assert.That(stationary.InletFlow.StandardVolumetricFlowRate, Is.Zero);
         Assert.That(active.InletFlow.StandardVolumetricFlowRate, Is.EqualTo(5));
     }
 
-    private sealed class NonlinearArcModel(double linearResistance = 1) : IArcModel, IStaticSolver
+    private sealed class NonlinearArcModel(double linearResistance = 1) : IArcModel, IHydraulicSolver
     {
         public long Id => 3;
         public HydraulicFlow InletFlow { get; set; }
         public HydraulicFlow OutletFlow { get; set; }
 
-        public ArcParameters SolveStatic()
+        public ArcParameters SolveHydraulic()
         {
             var flowRate = InletFlow.StandardVolumetricFlowRate;
             var factor = InletFlow.Pressure - OutletFlow.Pressure - linearResistance * flowRate - flowRate * Math.Abs(flowRate);
@@ -179,13 +179,13 @@ public class StaticSolverHydraulicTests
     }
 
     private sealed class ArcModel(long id, double flow, double inletSlope, double outletSlope, double resistance)
-        : IArcModel, IStaticSolver
+        : IArcModel, IHydraulicSolver
     {
         public long Id { get; } = id;
         public HydraulicFlow InletFlow { get; set; } = new(0, flow);
         public HydraulicFlow OutletFlow { get; set; } = new(0, flow);
 
-        public ArcParameters SolveStatic()
+        public ArcParameters SolveHydraulic()
         {
             var factor = inletSlope * InletFlow.Pressure + outletSlope * OutletFlow.Pressure
                          - resistance * InletFlow.StandardVolumetricFlowRate;

@@ -9,7 +9,7 @@ namespace HydroNet.Models;
 /// Как в модели Южанина, скорость определяется приведённым объёмным расходом и площадью
 /// проходного сечения. Для этой модели рабочая плотность равна приведённой.
 /// </remarks>
-public sealed class ValveModel : IArcModel, IStaticSolver, IZeroFlowLinearization
+public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization
 {
     private readonly double _area;
     private readonly double _pressureLossFactor;
@@ -48,7 +48,7 @@ public sealed class ValveModel : IArcModel, IStaticSolver, IZeroFlowLinearizatio
     /// Потери давления равны ξρv|v|/2. Расход берётся из <see cref="InletFlow"/>.
     /// При нулевом расходе производная невязки по расходу равна нулю.
     /// </remarks>
-    public ArcParameters SolveStatic()
+    public ArcParameters SolveHydraulic()
     {
         var velocity = InletFlow.StandardVolumetricFlowRate / _area;
         var pressureLoss = _pressureLossFactor * velocity * Math.Abs(velocity);

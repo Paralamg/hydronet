@@ -21,7 +21,7 @@ public class PumpModelTests
         double Slope(double flow)
         {
             pump.InletFlow = pump.OutletFlow = new HydraulicFlow(500_000, flow);
-            return pump.SolveStatic().FlowRateDerivative;
+            return pump.SolveHydraulic().FlowRateDerivative;
         }
 
         Assert.That(Slope(Math.BitDecrement(threshold)), Is.EqualTo(-240148.8).Within(1e-8));
@@ -45,7 +45,7 @@ public class PumpModelTests
             OutletFlow = new HydraulicFlow(pressure, flowRate)
         };
 
-        var equation = pump.SolveStatic();
+        var equation = pump.SolveHydraulic();
 
         Assert.That(equation.Factor, Is.EqualTo(expectedPressureRise).Within(1e-8));
         Assert.That(equation.InletPressureDerivative, Is.EqualTo(1));
@@ -53,9 +53,9 @@ public class PumpModelTests
 
         const double step = 1e-5;
         pump.InletFlow = new HydraulicFlow(pressure, flowRate + step);
-        var plus = pump.SolveStatic().Factor;
+        var plus = pump.SolveHydraulic().Factor;
         pump.InletFlow = new HydraulicFlow(pressure, flowRate - step);
-        var minus = pump.SolveStatic().Factor;
+        var minus = pump.SolveHydraulic().Factor;
         var numericalDerivative = (plus - minus) / (2 * step);
 
         Assert.That(equation.FlowRateDerivative, Is.EqualTo(numericalDerivative).Within(0.01));
@@ -95,7 +95,7 @@ public class PumpModelTests
         graph.AddArc(pump, producer.Id, junction.Id);
         graph.AddArc(pipe, junction.Id, consumer.Id);
 
-        new StaticSolver().Solve(graph, new StaticOptions { PressureAccuracy = 1e-7, FlowRateAccuracy = 1e-12 });
+        new HydraulicSolver().Solve(graph, new HydraulicOptions { PressureAccuracy = 1e-7, FlowRateAccuracy = 1e-12 });
 
         Assert.That(junction.CalcFlow.Pressure, Is.EqualTo(expectedPressureAfterPump).Within(1e-7));
         Assert.That(pump.OutletFlow.Pressure, Is.GreaterThan(pump.InletFlow.Pressure));

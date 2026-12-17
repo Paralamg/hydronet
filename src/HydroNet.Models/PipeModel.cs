@@ -9,7 +9,7 @@ namespace HydroNet.Models;
 /// Как в модели Южанина, скорость определяется делением приведённого объёмного расхода на площадь сечения.
 /// Для этой модели рабочая плотность равна приведённой. Плотность и вязкость постоянны по секции.
 /// </remarks>
-public sealed class PipeModel : IArcModel, IStaticSolver, IZeroFlowLinearization
+public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization
 {
     private const double Gravity = 9.81;
     private readonly double _diameter;
@@ -71,7 +71,7 @@ public sealed class PipeModel : IArcModel, IStaticSolver, IZeroFlowLinearization
     /// на обоих концах. При нулевом расходе производная по расходу равна нулю.
     /// В точке |Re| = 1 используется производная со стороны больших |Re|.
     /// </remarks>
-    public ArcParameters SolveStatic()
+    public ArcParameters SolveHydraulic()
     {
         var velocity = InletFlow.StandardVolumetricFlowRate / _area;
         var reynolds = Math.Abs(velocity) * _diameter / _kinematicViscosity;

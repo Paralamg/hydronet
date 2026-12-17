@@ -27,7 +27,7 @@ public class PipeModelTests
     {
         var pipe = CreatePipe(FlowAt(reynolds));
 
-        var equation = pipe.SolveStatic();
+        var equation = pipe.SolveHydraulic();
         var pressureDrop = InletPressure - OutletPressure - equation.Factor;
 
         Assert.That(pressureDrop, Is.EqualTo(expectedDrop).Within(1e-8));
@@ -43,24 +43,24 @@ public class PipeModelTests
     {
         var flowRate = FlowAt(reynolds);
         var pipe = CreatePipe(flowRate);
-        var equation = pipe.SolveStatic();
+        var equation = pipe.SolveHydraulic();
 
         var flowStep = Math.Abs(flowRate) * 1e-4;
         // Гидростатический перепад компенсирован, чтобы не терять точность при малом трении.
-        var plus = CreatePipe(flowRate + flowStep, InletPressure - 100062).SolveStatic().Factor;
-        var minus = CreatePipe(flowRate - flowStep, InletPressure - 100062).SolveStatic().Factor;
+        var plus = CreatePipe(flowRate + flowStep, InletPressure - 100062).SolveHydraulic().Factor;
+        var minus = CreatePipe(flowRate - flowStep, InletPressure - 100062).SolveHydraulic().Factor;
         var flowDerivative = (plus - minus) / (2 * flowStep);
 
         pipe.InletFlow = pipe.InletFlow with { Pressure = InletPressure + 1 };
-        var inletPlus = pipe.SolveStatic().Factor;
+        var inletPlus = pipe.SolveHydraulic().Factor;
         pipe.InletFlow = pipe.InletFlow with { Pressure = InletPressure - 1 };
-        var inletMinus = pipe.SolveStatic().Factor;
+        var inletMinus = pipe.SolveHydraulic().Factor;
         pipe.InletFlow = pipe.InletFlow with { Pressure = InletPressure };
 
         pipe.OutletFlow = pipe.OutletFlow with { Pressure = OutletPressure + 1 };
-        var outletPlus = pipe.SolveStatic().Factor;
+        var outletPlus = pipe.SolveHydraulic().Factor;
         pipe.OutletFlow = pipe.OutletFlow with { Pressure = OutletPressure - 1 };
-        var outletMinus = pipe.SolveStatic().Factor;
+        var outletMinus = pipe.SolveHydraulic().Factor;
 
         Assert.That(flowDerivative, Is.EqualTo(equation.FlowRateDerivative).Within(1e-4).Percent);
         Assert.That((inletPlus - inletMinus) / 2, Is.EqualTo(equation.InletPressureDerivative).Within(1e-9));
@@ -72,7 +72,7 @@ public class PipeModelTests
     {
         var pipe = CreatePipe(0);
 
-        Assert.That(pipe.SolveStatic().FlowRateDerivative, Is.Zero);
+        Assert.That(pipe.SolveHydraulic().FlowRateDerivative, Is.Zero);
         Assert.That(pipe.InletFlow, Is.EqualTo(new HydraulicFlow(InletPressure, 0)));
         Assert.That(pipe.OutletFlow, Is.EqualTo(new HydraulicFlow(OutletPressure, 0)));
     }
@@ -94,7 +94,7 @@ public class PipeModelTests
         graph.AddNode(outlet);
         graph.AddArc(CreatePipe(flowRate), inlet.Id, outlet.Id);
 
-        new StaticSolver().Solve(graph, new StaticOptions { MaxIterations = 1 });
+        new HydraulicSolver().Solve(graph, new HydraulicOptions { MaxIterations = 1 });
 
         Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(InletPressure - 100969.84151952853).Within(1e-8));
         Assert.That(inlet.CalcFlow.StandardVolumetricFlowRate, Is.EqualTo(flowRate).Within(1e-12));
@@ -123,7 +123,7 @@ public class PipeModelTests
         graph.AddNode(consumer);
         graph.AddArc(pipe, producer.Id, consumer.Id);
 
-        new StaticSolver().Solve(graph, new StaticOptions
+        new HydraulicSolver().Solve(graph, new HydraulicOptions
         {
             PressureAccuracy = pressureTolerance,
             FlowRateAccuracy = 1e-12

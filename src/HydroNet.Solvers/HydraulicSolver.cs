@@ -9,7 +9,7 @@ using MathNet.Numerics.LinearAlgebra.Double;
 namespace HydroNet.Solvers;
 
 /// <summary>Решает стационарную гидравлическую задачу методом глобального градиента.</summary>
-public sealed class StaticSolver
+public sealed class HydraulicSolver
 {
     private Dictionary<Node, int> _nodeRows = new();
     private Dictionary<Node, int> _knownFlowRows = new();
@@ -56,13 +56,15 @@ public sealed class StaticSolver
     private SparseMatrix _functionPressureEndDerivative = new(0, 0);
 
     /// <summary>
-    /// Решает стационарную задачу методом глобального градиента и записывает результат в модели графа.
+    /// Решает стационарную гидравлическую задачу методом глобального градиента и записывает результат в модели графа.
     /// </summary>
     /// <param name="graph">Граф с расчётными моделями узлов и дуг.</param>
-    /// <param name="options">Допуски и предел итераций. Если не заданы, используются <see cref="StaticOptions"/> по умолчанию.</param>
+    /// <param name="options">Допуски и предел итераций. Если не заданы, используются <see cref="HydraulicOptions"/> по умолчанию.</param>
     /// <param name="token">Токен отмены расчёта.</param>
     /// <remarks>
-    /// Начальные давления и граничные условия берутся из <see cref="INodeModel.Flow"/>.
+    /// Начальные абсолютные давления в Па и граничные условия берутся из <see cref="INodeModel.Flow"/>.
+    /// Приведённый объёмный расход задаётся в м³/с и положителен от начала к концу дуги.
+    /// Внешний расход положителен при подаче в сеть.
     /// При нулевом начальном давлении в узле с заданным расходом используется первое заданное давление.
     /// Начальный расход дуги равен среднему расходу на её концах.
     /// Вблизи нулевого расхода модель может предоставить секущую через <see cref="IZeroFlowLinearization"/>.
@@ -73,10 +75,10 @@ public sealed class StaticSolver
     /// Один экземпляр решателя предназначен для последовательных вызовов.
     /// </remarks>
     /// <exception cref="InvalidOperationException">Не удалось вычислить допустимую поправку или достичь заданной точности.</exception>
-    public void Solve(Graph graph, StaticOptions? options = null, CancellationToken token = default)
+    public void Solve(Graph graph, HydraulicOptions? options = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        options ??= new StaticOptions();
+        options ??= new HydraulicOptions();
         Guard.IsGreaterThan(options.MaxIterations, 0);
         Guard.IsTrue(double.IsFinite(options.PressureAccuracy) && options.PressureAccuracy > 0, nameof(options));
         Guard.IsTrue(double.IsFinite(options.FlowRateAccuracy) && options.FlowRateAccuracy > 0, nameof(options));
@@ -164,7 +166,7 @@ public sealed class StaticSolver
         for (var index = 0; index < ArcsCount; index++)
         {
             var arc = Arcs[index];
-            if (arc.Model is not IStaticSolver)
+            if (arc.Model is not IHydraulicSolver)
                 throw new ArgumentException($"Модель дуги {arc.Id} не поддерживает стационарный расчёт.");
 
             var flowRate = 0.5 * arc.Model.InletFlow.StandardVolumetricFlowRate
@@ -176,7 +178,7 @@ public sealed class StaticSolver
         }
     }
 
-    private void SolveHydraulic(StaticOptions options, CancellationToken token)
+    private void SolveHydraulic(HydraulicOptions options, CancellationToken token)
     {
         var smallStep = false;
         for (var iteration = 0; ; iteration++)
@@ -226,8 +228,8 @@ public sealed class StaticSolver
         for (var index = 0; index < ArcsCount; index++)
         {
             var arc = Arcs[index];
-            var model = (IStaticSolver)arc.Model!;
-            var parameters = model.SolveStatic();
+            var model = (IHydraulicSolver)arc.Model!;
+            var parameters = model.SolveHydraulic();
             if (!double.IsFinite(parameters.Factor) ||
                 !double.IsFinite(parameters.InletPressureDerivative) ||
                 !double.IsFinite(parameters.OutletPressureDerivative) ||
@@ -243,7 +245,7 @@ public sealed class StaticSolver
         }
     }
 
-    private SparseMatrix GetInverseJacobian(StaticOptions options)
+    private SparseMatrix GetInverseJacobian(HydraulicOptions options)
     {
         var inverseJacobian = new SparseMatrix(ArcsCount, ArcsCount);
         for (var index = 0; index < ArcsCount; index++)
@@ -325,7 +327,7 @@ public sealed class StaticSolver
             throw new InvalidOperationException("Поправка дала неконечный расход.");
     }
 
-    private bool ResidualsWithinTolerance(StaticOptions options, Vector<double> flowRateBalance) =>
+    private bool ResidualsWithinTolerance(HydraulicOptions options, Vector<double> flowRateBalance) =>
         _functions.All(factor => Math.Abs(factor) <= options.PressureAccuracy) &&
         flowRateBalance.All(balance => Math.Abs(balance) <= options.FlowRateAccuracy);
 

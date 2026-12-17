@@ -19,7 +19,7 @@ public class StaticSolverTests
         graph.AddArc(new ArcModel(6), 40, 30);
         graph.AddArc(new ArcModel(1), 30, 30);
 
-        var solver = new StaticSolver();
+        var solver = new HydraulicSolver();
         solver.Initialize(graph);
         var full = solver.GetIncidenceMatrix();
         var reduced = solver.GetIncidenceMatrix(fromFlowRate: true);
@@ -56,7 +56,7 @@ public class StaticSolverTests
     {
         var graph = new Graph();
         graph.AddNode(new NodeModel(1, NodeBorderType.StandardVolumetricFlowRate));
-        var solver = new StaticSolver();
+        var solver = new HydraulicSolver();
         solver.Initialize(graph);
         Assert.That(solver.GetIncidenceMatrix(true).RowCount, Is.EqualTo(1));
         Assert.That(solver.GetIncidenceMatrix(true).ColumnCount, Is.Zero);
@@ -75,7 +75,7 @@ public class StaticSolverTests
     {
         var graph = new Graph();
         graph.AddNode(1);
-        var solver = new StaticSolver();
+        var solver = new HydraulicSolver();
         Assert.That(() => solver.Initialize(graph), Throws.ArgumentException.With.Message.Contains("1"));
 
         graph.RemoveNode(1);
