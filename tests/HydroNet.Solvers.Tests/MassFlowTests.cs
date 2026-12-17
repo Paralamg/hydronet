@@ -65,6 +65,20 @@ public class MassFlowTests
         Assert.That(pipe.InletFlow.State, Is.SameAs(before));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void RejectsConflictingPassportBeforeChangingArc(bool separateCatalog)
+    {
+        var (graph, pipe) = Connect(ConsumerModel.FromMassFlowRate(2, 1));
+        var conflict = Oil with { Density = 900 };
+        var outlet = pipe.OutletFlow with { Mixture = new OilMixture([(conflict, 1)]) };
+        pipe.OutletFlow = separateCatalog ? outlet.Bind(new OilPropertiesModel([conflict])) : outlet;
+        var before = pipe.InletFlow.State;
+
+        Assert.That(() => new HydraulicSolver().Solve(graph), Throws.ArgumentException.With.Message.Contains("713"));
+        Assert.That(pipe.InletFlow.State, Is.SameAs(before));
+    }
+
     [Test]
     public void FailureRestoresBoundFlowsWithEmptyCaches()
     {

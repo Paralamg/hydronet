@@ -78,8 +78,9 @@ public sealed class PumpModel : IArcModel, IHydraulicSolver
     public ArcParameters SolveHydraulic()
     {
         var state = MeanState;
-        var flowRate = InletFlow.MassFlowRate / state.Density;
-        var characteristic = _alternativeHeadCharacteristic is not null && flowRate >= _switchingFlowRate
+        // Сравниваем в кг/с. Обратное деление G на ρ может сдвинуть границу на один шаг double.
+        var characteristic = _alternativeHeadCharacteristic is not null &&
+                             InletFlow.MassFlowRate >= state.Density * _switchingFlowRate
             ? _alternativeHeadCharacteristic
             : _headCharacteristic;
         return MassFlowLaws.Pump(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate, state,

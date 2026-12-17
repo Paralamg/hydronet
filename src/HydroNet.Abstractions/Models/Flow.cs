@@ -42,6 +42,9 @@ public readonly record struct Flow(double Pressure, double MassFlowRate, double 
     /// <summary>Свойства среды при собственном давлении. Для первого доступа требуется <see cref="Bind"/>.</summary>
     public IFluidState State => StateAt(Pressure);
 
+    /// <summary>Модель для проверки каталога смесей без вычисления свойств. До <see cref="Bind"/> отсутствует.</summary>
+    public IFluidPropertiesModel? PropertiesModel => _context?.Model;
+
     /// <summary>Создаёт независимую привязку к модели свойств без вычисления самих свойств.</summary>
     /// <param name="model">Модель среды сети.</param>
     public Flow Bind(IFluidPropertiesModel model)

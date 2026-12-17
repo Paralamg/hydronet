@@ -31,6 +31,25 @@ public class PumpModelTests
         Assert.That(Slope(Math.BitIncrement(threshold)), Is.EqualTo(-480297.6 / 850).Within(1e-8));
     }
 
+    [TestCase(0.049)]
+    [TestCase(0.037)]
+    public void SwitchesExactlyAtRepresentableMassThreshold(double threshold)
+    {
+        var pump = new PumpModel(1, [100, -1], switchingFlowRate: threshold,
+            alternativeHeadCharacteristic: [200, -2]);
+        var mass = 850 * threshold;
+
+        double Slope(double g)
+        {
+            pump.InletFlow = pump.OutletFlow = Oil.At(500_000, g);
+            return pump.SolveHydraulic().FlowRateDerivative;
+        }
+
+        Assert.That(Slope(Math.BitDecrement(mass)), Is.EqualTo(-9.81 * 3600).Within(1e-9));
+        Assert.That(Slope(mass), Is.EqualTo(-2 * 9.81 * 3600).Within(1e-9));
+        Assert.That(Slope(Math.BitIncrement(mass)), Is.EqualTo(-2 * 9.81 * 3600).Within(1e-9));
+    }
+
     // Эталонные прибавки давления рассчитаны методом get_head_increment Южанина.
     [TestCase(0.1, 1.0, 0.0, 10.0, 2046462.5110747709)]
     [TestCase(0.1, 0.9, 0.05, 1.0, 1490149.8951118002)]

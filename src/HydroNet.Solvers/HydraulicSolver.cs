@@ -179,6 +179,8 @@ public sealed class HydraulicSolver
             if (inlet.Temperature != outlet.Temperature || !SameComposition(inlet, outlet))
                 throw new ArgumentException($"У дуги {arc.Id} разные температуры или составы на концах.");
 
+            ValidateMixtures(arc.Id, inlet, outlet);
+
             var flowRate = 0.5 * inlet.MassFlowRate + 0.5 * outlet.MassFlowRate;
             if (!double.IsFinite(flowRate))
                 throw new ArgumentException($"У дуги {arc.Id} задан неконечный начальный расход.");
@@ -196,6 +198,31 @@ public sealed class HydraulicSolver
         var second = outlet.Mixture?.Fractions;
         return first is not null && second is not null && first.Count == second.Count &&
                first.All(pair => second.TryGetValue(pair.Key, out var fraction) && fraction == pair.Value);
+    }
+
+    private static void ValidateMixtures(long arcId, Flow inlet, Flow outlet)
+    {
+        // Линейным моделям без данных среды каталог не нужен.
+        if (inlet.Mixture is null && outlet.Mixture is null)
+            return;
+
+        if (inlet.Mixture is null || outlet.Mixture is null ||
+            inlet.PropertiesModel is not { } model || outlet.PropertiesModel is not { } outletModel)
+            throw new ArgumentException($"У дуги {arcId} требуется привязка обоих составов к модели среды.");
+
+        try
+        {
+            // Равенство долей по Id ещё не гарантирует совпадения паспортов партий.
+            model.Validate(inlet.Mixture);
+            if (!ReferenceEquals(inlet.Mixture, outlet.Mixture))
+                model.Validate(outlet.Mixture);
+            if (!ReferenceEquals(model, outletModel))
+                outletModel.Validate(outlet.Mixture);
+        }
+        catch (ArgumentException error)
+        {
+            throw new ArgumentException($"У дуги {arcId} состав несовместим с каталогом. {error.Message}", error);
+        }
     }
 
     private void SolveHydraulic(HydraulicOptions options, CancellationToken token)
