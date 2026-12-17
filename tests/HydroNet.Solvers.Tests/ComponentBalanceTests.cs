@@ -167,7 +167,8 @@ public class ComponentBalanceTests
         var before = (source.CalcFlow, sink.CalcFlow);
 
         // Округление (recycle + feed) - recycle даёт ошибку доли существенно больше 10⁻¹².
-        Assert.Throws<InvalidOperationException>(() => new TransportSolver(Properties).Solve(graph, Fill));
+        var error = Assert.Throws<InvalidOperationException>(() => new TransportSolver(Properties).Solve(graph, Fill));
+        Assert.That(error!.Message, Does.Contain("10⁻¹²").And.Contain("рециркуляц"));
         Assert.That((source.CalcFlow, sink.CalcFlow), Is.EqualTo(before));
     }
 

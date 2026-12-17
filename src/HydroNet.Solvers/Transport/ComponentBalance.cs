@@ -127,18 +127,25 @@ internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supp
         }
     }
 
+    // The cycle matrix is conditioned roughly like the ratio of circulating to fed mass flow,
+    // so the absolute fraction tolerance limits the recirculation ratio to about 1e3..1e4.
+    private const string ConditioningHint =
+        " Допуск долей 10⁻¹². Причиной может быть плохая обусловленность цикла при кратности " +
+        "рециркуляции порядка 10³–10⁴ и более, а не ошибка данных.";
+
     private IFluidMixture RestoreMixture(long nodeId, Dictionary<long, double> fractions)
     {
         var sum = new CompensatedSum();
         foreach (var (id, value) in fractions)
         {
             if (!(value >= -FractionTolerance && value <= 1 + FractionTolerance))
-                throw new InvalidOperationException($"Недопустимая доля партии {id} в узле {nodeId}: {value:G17}.");
+                throw new InvalidOperationException(
+                    $"Недопустимая доля партии {id} в узле {nodeId}: {value:G17}." + ConditioningHint);
             sum.Add(value);
         }
 
         if (!(sum.Value >= 1 - FractionTolerance && sum.Value <= 1 + FractionTolerance))
-            throw new InvalidOperationException($"Сумма долей в узле {nodeId} равна {sum.Value:G17}.");
+            throw new InvalidOperationException($"Сумма долей в узле {nodeId} равна {sum.Value:G17}." + ConditioningHint);
 
         foreach (var (id, value) in fractions)
             fractions[id] = Math.Clamp(value, 0, 1);
