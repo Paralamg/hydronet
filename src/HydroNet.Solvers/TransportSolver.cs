@@ -28,13 +28,15 @@ public sealed class TransportSolver
     /// Сеть с абсолютными давлениями в Па и массовыми расходами в кг/с.
     /// Положительный расход означает подачу в сеть или движение от начала дуги к концу.
     /// </param>
-    /// <param name="fill">Состав и температура в К при обратной подаче потребителя.</param>
+    /// <param name="fill">Состав и температура в К при обратной подаче потребителя и в циклах без питания.</param>
     /// <param name="options">Пороги активности и баланса в кг/с.</param>
     /// <param name="token">Отмена до публикации результатов.</param>
     /// <returns>Сведения об узлах без питания. Неподвижная среда сохраняет прежнее состояние.</returns>
     /// <remarks>
     /// При линейном расчёте свойств время и память ациклического обхода пропорциональны
     /// числу узлов, дуг и суммарному числу долей в переносимых смесях.
+    /// Для циклического блока из s узлов с k партиями на входах дополнительно требуется
+    /// O(s³ + s²(k + 1)) операций и O(s²) памяти для LU-факторов.
     /// </remarks>
     public TransportResult Solve(Graph graph, InitialFill fill, TransportOptions? options = null,
         CancellationToken token = default)
@@ -51,13 +53,25 @@ public sealed class TransportSolver
         var nodes = new Flow?[graph.Nodes.Count];
         var entries = new Flow[graph.Arcs.Count];
         var exits = new Flow[graph.Arcs.Count];
+        var unfed = new List<long>();
 
         foreach (var component in orientation.Components)
         {
             token.ThrowIfCancellationRequested();
             int i = component[0];
-            if (component.Length > 1 || orientation.Incoming[i].Any(a => graph.Arcs[a].Start == graph.Arcs[a].End))
-                throw new NotSupportedException("Перенос в циклических компонентах пока не поддерживается.");
+            if (component.Length > 1 || orientation.Incoming[i].Any(IsLoop))
+            {
+                var cycle = new ComponentBalance(_model, supplies, exits);
+                var blends = cycle.Solve(component, orientation, fill, token);
+                if (cycle.IsUnfed)
+                    unfed.AddRange(component.Select(index => graph.Nodes[index].Id));
+
+                for (int j = 0; j < component.Length; j++)
+                    Propagate(component[j], blends[j], cycle);
+                foreach (int index in component)
+                    CheckBalance(index);
+                continue;
+            }
 
             if (supplies[i] is null && orientation.Incoming[i].Count == 0)
                 continue;
@@ -81,9 +95,11 @@ public sealed class TransportSolver
             arc.OutletFlow = sign > 0 ? exits[a] : entries[a];
         }
 
-        return new TransportResult([]);
+        return new TransportResult(unfed);
 
-        void Propagate(int index, InitialFill blend)
+        bool IsLoop(int a) => graph.Arcs[a].Start == graph.Arcs[a].End;
+
+        void Propagate(int index, InitialFill blend, ComponentBalance? cycle = null)
         {
             nodes[index] = WithState(graph.Nodes[index].Model!.CalcFlow, blend);
             foreach (int a in orientation.Outgoing[index])
@@ -100,6 +116,12 @@ public sealed class TransportSolver
                 entries[a] = WithState(entry, blend);
                 var temperature = arc.GetOutletTemperature(blend.Temperature);
                 var mixture = arc.GetOutletMixture(blend.Mixture);
+                Guard.IsNotNull(mixture);
+                var destination = orientation.Signs[a] > 0 ? graph.Arcs[a].End : graph.Arcs[a].Start;
+                if (cycle?.Contains(destination) == true &&
+                    (temperature != blend.Temperature || !SameComposition(blend.Mixture, mixture)))
+                    throw new InvalidOperationException($"Дуга {arc.Id} в цикле меняет температуру или состав.");
+
                 Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
                 if (!ReferenceEquals(mixture, blend.Mixture))
                     mixture = NodeMixing.Normalize(_model, mixture);
@@ -112,7 +134,8 @@ public sealed class TransportSolver
             var outflow = new CompensatedSum();
             outflow.Add(Math.Max(0, -orientation.ExternalFlows[index]));
             foreach (int a in orientation.Outgoing[index])
-                outflow.Add(Math.Abs(entries[a].MassFlowRate));
+                if (!IsLoop(a))
+                    outflow.Add(Math.Abs(entries[a].MassFlowRate));
 
             NodeMixing.CheckBalance(graph.Nodes[index].Id, Inputs(index), nodes[index]!.Value,
                 outflow.Value, options.BalanceTolerance);
@@ -125,11 +148,18 @@ public sealed class TransportSolver
             foreach (int a in orientation.Incoming[index])
             {
                 token.ThrowIfCancellationRequested();
+                // Вклад проверенной консервативной петли одинаков на входе и выходе.
+                if (IsLoop(a))
+                    continue;
                 var exit = exits[a];
                 yield return (Math.Abs(exit.MassFlowRate), exit.State, exit.Mixture!);
             }
         }
     }
+
+    private static bool SameComposition(IFluidMixture entry, IFluidMixture exit) =>
+        ReferenceEquals(entry, exit) || entry.Fractions.Count == exit.Fractions.Count &&
+        entry.Fractions.All(pair => exit.Fractions.TryGetValue(pair.Key, out double value) && value == pair.Value);
 
     private Flow?[] PrepareSupplies(FlowOrientation orientation, InitialFill fill, CancellationToken token)
     {
