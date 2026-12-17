@@ -5,6 +5,36 @@ namespace HydroNet.Numerics.Tests;
 
 public class MatrixSolverTests
 {
+    [Test]
+    public void ReuseFactors()
+    {
+        var a = DenseMatrix.OfArray(new double[,] { { 150, -50 }, { -150, 350 } });
+        var bA = DenseVector.OfArray([100, 0]);
+        var bB = DenseVector.OfArray([0, 200]);
+        var lu = MatrixSolver.FactorLU(a);
+
+        var first = lu.Solve(bA);
+        a.Clear();
+        var second = lu.Solve(bB);
+
+        Assert.That(first[0], Is.EqualTo(7d / 9).Within(1e-12));
+        Assert.That(first[1], Is.EqualTo(1d / 3).Within(1e-12));
+        Assert.That(second[0], Is.EqualTo(2d / 9).Within(1e-12));
+        Assert.That(second[1], Is.EqualTo(2d / 3).Within(1e-12));
+    }
+
+    [TestCase(1, double.NaN)]
+    [TestCase(1e200, 1e-200)]
+    [TestCase(1e-200, 1e200)]
+    public void ReuseFactors_RejectsBadSecondSolveAndRemainsUsable(double a, double bad)
+    {
+        var lu = MatrixSolver.FactorLU(DenseMatrix.OfArray(new double[,] { { a } }));
+
+        Assert.That(lu.Solve(DenseVector.OfArray([a]))[0], Is.EqualTo(1).Within(1e-12));
+        Assert.Throws<InvalidOperationException>(() => lu.Solve(DenseVector.OfArray([bad])));
+        Assert.That(lu.Solve(DenseVector.OfArray([-a]))[0], Is.EqualTo(-1).Within(1e-12));
+    }
+
     [TestCase(22, 22, 15, 15, 0, 1)]
     [TestCase(1, 2, 49, 98, 1, 49)]
     public void SolveLU_RejectsDependentColumnsDespiteRounding(double a, double b, double c, double d,
