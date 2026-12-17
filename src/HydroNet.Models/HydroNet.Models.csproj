@@ -9,6 +9,7 @@
     <ItemGroup>
         <PackageReference Include="CommunityToolkit.Diagnostics" Version="8.4.0" />
         <ProjectReference Include="../HydroNet.Abstractions/HydroNet.Abstractions.csproj" />
+        <InternalsVisibleTo Include="HydroNet.Models.Tests" />
     </ItemGroup>
 
 </Project>

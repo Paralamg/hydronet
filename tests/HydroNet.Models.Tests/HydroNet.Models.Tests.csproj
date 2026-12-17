@@ -12,6 +12,7 @@
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
         <PackageReference Include="NUnit" Version="4.6.1" />
         <PackageReference Include="NUnit3TestAdapter" Version="5.2.0" />
+        <ProjectReference Include="../../src/HydroNet.Fluids/HydroNet.Fluids.csproj" />
         <ProjectReference Include="../../src/HydroNet.Models/HydroNet.Models.csproj" />
         <ProjectReference Include="../../src/HydroNet.Solvers/HydroNet.Solvers.csproj" />
     </ItemGroup>
