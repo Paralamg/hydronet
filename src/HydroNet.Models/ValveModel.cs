@@ -10,7 +10,7 @@ public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLineariza
 {
     private readonly double _area;
     private readonly double _diameter;
-    private readonly double _resistanceCoefficient;
+    private double _resistanceCoefficient;
 
     /// <summary>Создаёт открытую задвижку с заданной геометрией и коэффициентом сопротивления.</summary>
     /// <param name="id">Идентификатор дуги.</param>
@@ -29,6 +29,17 @@ public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLineariza
 
     /// <inheritdoc/>
     public long Id { get; }
+
+    /// <summary>Положительный безразмерный коэффициент местного сопротивления ξ. Можно менять между расчётами.</summary>
+    public double ResistanceCoefficient
+    {
+        get => _resistanceCoefficient;
+        set
+        {
+            Guard.IsTrue(double.IsFinite(value) && value > 0, nameof(value));
+            _resistanceCoefficient = value;
+        }
+    }
 
     /// <inheritdoc/>
     public Flow InletFlow { get; set => field = value.Copy(); }

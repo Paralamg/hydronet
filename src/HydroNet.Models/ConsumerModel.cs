@@ -24,10 +24,29 @@ public sealed class ConsumerModel : INodeModel
     public NodeBorderType BorderType { get; }
 
     /// <inheritdoc/>
-    public Flow Flow { get; }
+    public Flow Flow { get; private set; }
 
     /// <inheritdoc/>
     public Flow CalcFlow { get; set => field = value.Copy(); }
+
+    /// <summary>Меняет заданную граничную величину между расчётами, не меняя тип границы и <see cref="CalcFlow"/>.</summary>
+    /// <param name="value">
+    /// Для <see cref="NodeBorderType.Pressure"/> — положительное абсолютное давление, Па.
+    /// Для <see cref="NodeBorderType.MassFlowRate"/> — неотрицательная величина отбора, кг/с (хранится как отрицательный расход).
+    /// </param>
+    public void SetBoundary(double value)
+    {
+        if (BorderType == NodeBorderType.Pressure)
+        {
+            Guard.IsTrue(double.IsFinite(value) && value > 0, nameof(value));
+            Flow = Flow with { Pressure = value };
+        }
+        else
+        {
+            Guard.IsTrue(double.IsFinite(value) && value >= 0, nameof(value));
+            Flow = Flow with { MassFlowRate = -value };
+        }
+    }
 
     /// <summary>Создаёт потребителя с заданным давлением. Внешний расход определяется балансом сети.</summary>
     /// <param name="id">Идентификатор узла.</param>

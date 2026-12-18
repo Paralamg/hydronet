@@ -126,4 +126,32 @@ public class PumpModelTests
         Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
         Assert.That(consumer.CalcFlow.MassFlowRate, Is.EqualTo(-expectedFlow).Within(1e-12));
     }
+
+    // Расход 0,1 м³/с при частоте 0,9 лежит ниже порога 0,09 (0,0729 после обточки) только для первого случая.
+    [TestCase(0.05)]
+    [TestCase(0.1)]
+    public void FrequencyChangesResidual(double volumeFlow)
+    {
+        var mass = 850 * volumeFlow;
+        var changed = new PumpModel(1, NominalHead, relativeFrequency: 1.0, impellerReduction: 0.05,
+            switchingFlowRate: 0.09, alternativeHeadCharacteristic: AlternativeHead)
+        {
+            InletFlow = Oil.At(300_000, mass),
+            OutletFlow = Oil.At(300_000, mass)
+        };
+        var fresh = new PumpModel(2, NominalHead, relativeFrequency: 0.9, impellerReduction: 0.05,
+            switchingFlowRate: 0.09, alternativeHeadCharacteristic: AlternativeHead)
+        {
+            InletFlow = changed.InletFlow,
+            OutletFlow = changed.OutletFlow
+        };
+
+        changed.RelativeFrequency = 0.9;
+
+        Assert.That(changed.RelativeFrequency, Is.EqualTo(0.9));
+        Assert.That(changed.SolveHydraulic(), Is.EqualTo(fresh.SolveHydraulic()));
+        Assert.Catch<ArgumentException>(() => changed.RelativeFrequency = 0);
+        Assert.Catch<ArgumentException>(() => changed.RelativeFrequency = double.PositiveInfinity);
+        Assert.That(changed.RelativeFrequency, Is.EqualTo(0.9));
+    }
 }

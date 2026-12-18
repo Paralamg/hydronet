@@ -14,8 +14,11 @@ public sealed class PumpModel : IArcModel, IHydraulicSolver
 {
     private readonly double[] _headCharacteristic;
     private readonly double[]? _alternativeHeadCharacteristic;
-    private readonly double _switchingFlowRate;
-    private readonly double _speedFactor;
+    private readonly double _impellerReduction;
+    private readonly double _baseSwitchingFlowRate;
+    private double _relativeFrequency;
+    private double _switchingFlowRate;
+    private double _speedFactor;
 
     /// <summary>Создаёт насос с постоянной относительной частотой вращения.</summary>
     /// <param name="id">Идентификатор дуги.</param>
@@ -40,21 +43,39 @@ public sealed class PumpModel : IArcModel, IHydraulicSolver
             throw new ArgumentException("Порог расхода и альтернативную характеристику нужно задать вместе.");
 
         Id = id;
-        _speedFactor = relativeFrequency * (1 - impellerReduction);
+        _impellerReduction = impellerReduction;
         _headCharacteristic = CopyCharacteristic(headCharacteristic, nameof(headCharacteristic));
-        _switchingFlowRate = double.PositiveInfinity;
+        _baseSwitchingFlowRate = double.PositiveInfinity;
         if (alternativeHeadCharacteristic is not null && switchingFlowRate is double threshold)
         {
             Guard.IsTrue(double.IsFinite(threshold) && threshold >= 0, nameof(switchingFlowRate));
-            // Сравниваем в рабочих координатах, чтобы деление на частоту не сместило точку переключения.
-            _switchingFlowRate = threshold * _speedFactor;
+            _baseSwitchingFlowRate = threshold;
             _alternativeHeadCharacteristic = CopyCharacteristic(alternativeHeadCharacteristic,
                 nameof(alternativeHeadCharacteristic));
         }
+
+        RelativeFrequency = relativeFrequency;
     }
 
     /// <inheritdoc/>
     public long Id { get; }
+
+    /// <summary>
+    /// Положительное отношение текущей частоты вращения к номинальной. Можно менять между расчётами:
+    /// пересчитываются множитель скорости (с прежней обточкой) и порог переключения характеристики.
+    /// </summary>
+    public double RelativeFrequency
+    {
+        get => _relativeFrequency;
+        set
+        {
+            Guard.IsTrue(double.IsFinite(value) && value > 0, nameof(value));
+            _relativeFrequency = value;
+            _speedFactor = value * (1 - _impellerReduction);
+            // Сравниваем в рабочих координатах, чтобы деление на частоту не сместило точку переключения.
+            _switchingFlowRate = _baseSwitchingFlowRate * _speedFactor;
+        }
+    }
 
     /// <inheritdoc/>
     public Flow InletFlow { get; set => field = value.Copy(); }
