@@ -185,6 +185,29 @@ public class SegmentedSteadyTests
             Assert.That(pipe.MassFlowRates, Is.Empty);
     }
 
+    [Test]
+    public void SnapshotSkipsFrozenWavePipe()
+    {
+        var outlet = ConsumerModel.FromMassFlowRate(2, 1);
+        var (graph, pipe) = Connect(outlet, Horizontal(100, 10), PipeMode.Wave);
+        new HydraulicSolver().Solve(graph);
+        pipe.FreezeProperties();
+        var snapshot = GraphSnapshot.Capture(graph);
+
+        // A step changes the accepted wave layer after the capture; its rollback is the two layers.
+        var closures = pipe.PrepareStep(pipe.GetMaxTimeStep());
+        pipe.CompleteStep(Pin, 0.5, closures.OutletInvariant, 1);
+        var pressures = pipe.Pressures.ToArray();
+        var flows = pipe.MassFlowRates.ToArray();
+
+        snapshot.Restore(graph);
+
+        Assert.That(pipe.IsFrozen, Is.True);
+        Assert.That(pipe.Pressures, Is.EqualTo(pressures));
+        Assert.That(pipe.MassFlowRates, Is.EqualTo(flows));
+        Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(1).Within(1e-8));
+    }
+
     private static PipeGeometry Horizontal(double length, double segmentLength) =>
         new(length, D, 0, segmentLength, [new ElevationPoint(0, 0), new ElevationPoint(length, 0)]);
 
@@ -192,13 +215,14 @@ public class SegmentedSteadyTests
         [.. graph.Nodes.Select(n => n.Model!.CalcFlow),
          .. graph.Arcs.SelectMany(a => new[] { a.Model!.InletFlow, a.Model.OutletFlow })];
 
-    private static (Graph, PipeModel) Connect(INodeModel outlet, PipeGeometry geometry)
+    private static (Graph, PipeModel) Connect(INodeModel outlet, PipeGeometry geometry,
+        PipeMode mode = PipeMode.QuasiSteady)
     {
         var inlet = ProducerModel.FromPressure(1, Pin, Mix, 300);
         var graph = new Graph();
         graph.AddNode(inlet);
         graph.AddNode(outlet);
-        var pipe = new PipeModel(713, geometry);
+        var pipe = new PipeModel(713, geometry, mode, mode == PipeMode.Wave ? new PipeWall(0.005, 2e11, 0.3) : null);
         graph.AddArc(pipe, 1, 2);
         inlet.CalcFlow = inlet.Flow.Bind(Properties);
         outlet.CalcFlow = new Flow(Pin, outlet.Flow.MassFlowRate, 300, Mix).Bind(Properties);

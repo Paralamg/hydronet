@@ -8,6 +8,10 @@ namespace HydroNet.Solvers;
 /// Значения и привязки расчётных состояний графа без кешей свойств среды, а также стационарные профили
 /// дуг <see cref="ISegmentedArc"/> (или их отсутствие).
 /// </summary>
+/// <remarks>
+/// Профиль замороженной волновой дуги (<see cref="IWaveArc.IsFrozen"/>) не снимается и не восстанавливается:
+/// её откат выполняют два слоя, а восстановление стационарного профиля сняло бы заморозку.
+/// </remarks>
 internal sealed class GraphSnapshot
 {
     private readonly Flow[] _nodes;
@@ -34,7 +38,7 @@ internal sealed class GraphSnapshot
 
         _profiles = new Profile?[graph.Arcs.Count];
         for (int i = 0; i < _profiles.Length; i++)
-            if (graph.Arcs[i].Model is ISegmentedArc pipe)
+            if (graph.Arcs[i].Model is ISegmentedArc pipe and not IWaveArc { IsFrozen: true })
                 _profiles[i] = Profile.Capture(pipe);
     }
 
