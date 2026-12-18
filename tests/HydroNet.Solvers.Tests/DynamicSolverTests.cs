@@ -10,17 +10,17 @@ namespace HydroNet.Solvers.Tests;
 
 public class DynamicSolverTests
 {
-    private const double Diameter = 0.5, Roughness = 1e-4, Viscosity = 1e-5, Density = 850, BulkModulus = 1.5e9;
-    private const double ReferencePressure = 101325, Temperature = 300, Pin = 5e6;
-    private static readonly double Area = Math.PI * Diameter * Diameter / 4;
-    private static readonly PipeWall Wall = new(0.008, 2e11, 0.28);
-    private static readonly OilPassport Oil = new(1, 1, Density, ReferencePressure, BulkModulus,
+    internal const double Diameter = 0.5, Roughness = 1e-4, Viscosity = 1e-5, Density = 850, BulkModulus = 1.5e9;
+    internal const double ReferencePressure = 101325, Temperature = 300, Pin = 5e6;
+    internal static readonly double Area = Math.PI * Diameter * Diameter / 4;
+    internal static readonly PipeWall Wall = new(0.008, 2e11, 0.28);
+    internal static readonly OilPassport Oil = new(1, 1, Density, ReferencePressure, BulkModulus,
         new ViscosityData.Constant(Viscosity), 2000, 260, 100);
-    private static readonly OilPropertiesModel Properties = new([Oil]);
-    private static readonly OilMixture Mix = new([(Oil, 1)]);
+    internal static readonly OilPropertiesModel Properties = new([Oil]);
+    internal static readonly OilMixture Mix = new([(Oil, 1)]);
 
     // Steady states are solved to 1e-6 Pa and every step to the same accuracy.
-    private static readonly HydraulicOptions Tight = new()
+    internal static readonly HydraulicOptions Tight = new()
     {
         PressureAccuracy = 1e-6, FlowRateAccuracy = 1e-12, RelativeAccuracy = 0, MaxIterations = 100
     };
@@ -510,16 +510,16 @@ public class DynamicSolverTests
     }
 
     /// <summary>Wave speed c = 1/√(ρ·(β_ρ + β_S)) with β_ρ = (∂ρ/∂p)/ρ at the given pressure.</summary>
-    private static double WaveSpeed(double pressure)
+    internal static double WaveSpeed(double pressure)
     {
         var state = Properties.CreateState(Mix, pressure, Temperature);
         var wall = Diameter * (1 - Wall.PoissonRatio * Wall.PoissonRatio) / (Wall.YoungModulus * Wall.Thickness);
         return 1 / Math.Sqrt(state.Density * (state.DensityPressureDerivative / state.Density + wall));
     }
 
-    private static PipeModel WavePipe(long id, PipeGeometry geometry) => new(id, geometry, PipeMode.Wave, Wall);
+    internal static PipeModel WavePipe(long id, PipeGeometry geometry) => new(id, geometry, PipeMode.Wave, Wall);
 
-    private static PipeGeometry Horizontal(double length, double segment) =>
+    internal static PipeGeometry Horizontal(double length, double segment) =>
         new(length, Diameter, Roughness, segment, [new ElevationPoint(0, 0), new ElevationPoint(length, 0)]);
 
     /// <summary>Frozen twin of a steady wave pipe: the same profile gives the same frozen properties.</summary>
@@ -534,7 +534,7 @@ public class DynamicSolverTests
         return twin;
     }
 
-    private static void Bind(Graph graph, double pressure = Pin)
+    internal static void Bind(Graph graph, double pressure = Pin)
     {
         foreach (var node in graph.Nodes)
         {
