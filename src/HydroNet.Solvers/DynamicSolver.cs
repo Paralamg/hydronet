@@ -18,6 +18,16 @@ namespace HydroNet.Solvers;
 /// узлов, сопротивление клапана и частоту насоса, но не тип границы и не топологию. Состав и температура не
 /// пересчитываются. Давления абсолютные, Па; массовый расход, кг/с, положителен от начала дуги к концу.
 /// Один экземпляр предназначен для последовательных вызовов.
+/// <para>
+/// Стационарный расчёт графа с замороженными волновыми дугами (<see cref="StaticSolver.Solve"/> или
+/// <see cref="HydraulicSolver.Solve(Graph, HydraulicOptions?, CancellationToken)"/>) записывает новый стационарный
+/// профиль через <see cref="ISegmentedArc.SetSteadyProfile"/>, а это размораживает дугу и создаёт новое начальное
+/// состояние: <see cref="Step"/> и <see cref="GetMaxTimeStep"/> бросают <see cref="InvalidOperationException"/>
+/// до повторного <see cref="Initialize"/>. Известное ограничение: если <see cref="StaticSolver"/> завершился
+/// ошибкой после того, как гидравлический проход уже записал профиль, замороженная дуга остаётся с новым
+/// стационарным профилем и размороженной (расходы графа восстанавливаются), поэтому <see cref="Initialize"/>
+/// нужно вызвать заново.
+/// </para>
 /// </remarks>
 public sealed class DynamicSolver
 {
@@ -102,7 +112,10 @@ public sealed class DynamicSolver
     /// <summary>Возвращает наибольший шаг по времени, допустимый условием Куранта для принятого состояния, с.</summary>
     /// <returns>Минимум <see cref="IWaveArc.GetMaxTimeStep"/> по волновым дугам или +∞, если их нет.</returns>
     /// <remarks>Затраты O(S) по сегментам волновых дуг.</remarks>
-    /// <exception cref="InvalidOperationException">Решатель не инициализирован или граф изменился.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Решатель не инициализирован, граф изменился или после <see cref="Initialize"/> над ним выполнен
+    /// стационарный расчёт, разморозивший волновые дуги: нужен повторный <see cref="Initialize"/>.
+    /// </exception>
     public double GetMaxTimeStep()
     {
         RequireInitialized();
@@ -118,17 +131,19 @@ public sealed class DynamicSolver
     /// <param name="token">Токен отмены шага.</param>
     /// <remarks>
     /// Порядок: проверка шага и перечитывание границ узлов; <see cref="IWaveArc.PrepareStep"/> всех волновых
-    /// дуг; МГГ по представлению шага; проверка концов всех волновых дуг; <see cref="IWaveArc.CompleteStep"/>,
-    /// запись узлов графа и неволновых дуг и <see cref="Time"/> += Δt. Исключение до записи оставляет время,
-    /// давления, расходы и профили принятого слоя прежними: узловой решатель сам восстанавливает граф, а
-    /// принятые слои волновых дуг меняются только в <see cref="IWaveArc.CompleteStep"/>. Затраты — подготовка
+    /// дуг; МГГ по представлению шага; <see cref="IWaveArc.CompleteStep"/>,
+    /// запись узлов графа и неволновых дуг и <see cref="Time"/> += Δt. Исключение узлового решателя оставляет время,
+    /// давления, расходы и профили принятого слоя прежними: он сам восстанавливает граф, а принятые слои
+    /// волновых дуг меняются только в <see cref="IWaveArc.CompleteStep"/>. После успешного МГГ исключений нет:
+    /// допустимость значений на концах волновых дуг гарантирует узловой решатель. Затраты — подготовка
     /// O(S) и итерации МГГ, каждая с LU-разложением узловой матрицы.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен, неположителен или превышает допустимый.</exception>
     /// <exception cref="ArgumentException">Недопустимые допуски или граничные значения, отклонённые МГГ.</exception>
     /// <exception cref="InvalidOperationException">
     /// Решатель не инициализирован, граф изменил число узлов или дуг, у узла сменился тип границы, новый слой
-    /// волновой дуги недопустим, МГГ не сошёлся или дал неконечные невязки.
+    /// волновой дуги недопустим, МГГ не сошёлся или дал неконечные невязки. Также решатель считается
+    /// неинициализированным после стационарного расчёта того же графа (см. примечания к классу).
     /// </exception>
     /// <exception cref="OperationCanceledException">Шаг отменён через <paramref name="token"/>.</exception>
     public void Step(double timeStep, HydraulicOptions? options = null, CancellationToken token = default)
@@ -154,17 +169,9 @@ public sealed class DynamicSolver
 
         _hydraulic.Solve(network, options, token);
 
-        // CompleteStep guards its arguments; check every pipe first so that no pipe completes alone.
-        // HydraulicSolver already guarantees positive finite pressures and finite flows on success,
-        // so this is an assertion that keeps the completion stage free of exceptions.
-        foreach (var wave in _waves)
-        {
-            var (inletPressure, inletFlow, outletPressure, outletFlow) = wave.Ends(network);
-            if (!double.IsFinite(inletPressure) || inletPressure <= 0 || !double.IsFinite(outletPressure) ||
-                outletPressure <= 0 || !double.IsFinite(inletFlow) || !double.IsFinite(outletFlow))
-                throw new InvalidOperationException($"МГГ дал недопустимые значения на концах волновой дуги {wave.ArcId}.");
-        }
-
+        // No end-value validation here: the nodal solver has already committed into the graph, so a throw would
+        // leave partial state. It guarantees what CompleteStep requires: pressures of graph nodes (known or free)
+        // are finite and positive (CheckPressureBoundaries / CorrectPressures), flows are finite (CorrectFlowRate).
         foreach (var wave in _waves)
         {
             var (inletPressure, inletFlow, outletPressure, outletFlow) = wave.Ends(network);

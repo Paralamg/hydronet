@@ -266,6 +266,27 @@ public class DynamicSolverTests
     }
 
     [Test]
+    public void SteadySolveUnfreezesWavePipesAndRequiresReinitialize()
+    {
+        var line = PumpLine(300);
+        var hydraulic = new HydraulicSolver();
+        var solver = new DynamicSolver(hydraulic);
+        solver.Initialize(line.Graph);
+        var dt = solver.GetMaxTimeStep();
+        Assert.That(line.Pipe.IsFrozen, Is.True);
+
+        hydraulic.Solve(line.Graph, Tight);
+
+        Assert.That(line.Pipe.IsFrozen, Is.False);
+        Assert.Throws<InvalidOperationException>(() => solver.Step(dt, Tight));
+        Assert.Throws<InvalidOperationException>(() => solver.GetMaxTimeStep());
+
+        solver.Initialize(line.Graph);
+        Assert.That(line.Pipe.IsFrozen, Is.True);
+        Assert.DoesNotThrow(() => solver.Step(solver.GetMaxTimeStep(), Tight));
+    }
+
+    [Test]
     public void BoundariesRefreshBetweenSteps()
     {
         var line = PumpLine(300);

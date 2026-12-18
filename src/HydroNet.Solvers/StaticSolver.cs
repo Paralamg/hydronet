@@ -36,6 +36,13 @@ public sealed class StaticSolver
     /// На каждой итерации после <see cref="HydraulicSolver.Solve"/> и <see cref="TransportSolver.Solve"/>
     /// повторно вычисляются уравнения дуг. Снимки требуют O(N + M) памяти для N узлов и M дуг.
     /// Сравнение состояний дополнительно обходит массовые доли узлов и концов дуг.
+    /// Если в графе есть замороженные волновые дуги (<see cref="IWaveArc.IsFrozen"/>), стационарный расчёт
+    /// записывает им новый профиль через <see cref="ISegmentedArc.SetSteadyProfile"/> и размораживает их: это новое
+    /// начальное состояние, и <see cref="DynamicSolver.Step"/> и <see cref="DynamicSolver.GetMaxTimeStep"/> бросают
+    /// <see cref="InvalidOperationException"/> до повторного <see cref="DynamicSolver.Initialize"/>.
+    /// Если расчёт завершился ошибкой после того, как гидравлический проход уже записал профиль, замороженная
+    /// труба остаётся с новым стационарным профилем и размороженной (расходы графа восстанавливаются), поэтому
+    /// <see cref="DynamicSolver.Initialize"/> нужно вызвать заново.
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// Недопустимые допуски или данные сети, которые отклоняют <see cref="HydraulicSolver.Solve"/>,

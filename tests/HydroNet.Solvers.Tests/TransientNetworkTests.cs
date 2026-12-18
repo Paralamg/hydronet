@@ -68,14 +68,14 @@ public class TransientNetworkTests
         return sum;
     }
 
-    private sealed record Balance(double Stored, double PipeIntegral, double NetworkIntegral, double Defect, double Settling);
+    private sealed record Balance(double Stored, double PipeIntegral, double NetworkIntegral, double Settling);
 
     /// <summary>
     /// Raises the demand of the pump line from 300 to 390 kg/s and runs for <paramref name="time"/> seconds with
     /// step Δt = <paramref name="fraction"/>·(0.999 of the Courant limit). The pipe accounts its stored mass
     /// as <paramref name="storageScale"/>·Σ S·Δx·p̄_k/c_k².
     /// </summary>
-    private static Balance RunBalance(double time, double fraction, double storageScale = 1, double segment = 1000)
+    private static Balance RunBalance(double time, double fraction, double segment = 1000)
     {
         var line = PumpLine(300, segment);
         var solver = Start(line.Graph);
@@ -97,26 +97,27 @@ public class TransientNetworkTests
             (pipeInflow, networkInflow) = (pipeNow, networkNow);
         }
 
-        var defect = 1 - SafeStep(solver) * fraction * speeds.Min() / (line.Pipe.Coordinates[1] - line.Pipe.Coordinates[0]);
-        return new Balance(storageScale * (Storage(line.Pipe, speeds) - storage0), pipeIntegral, networkIntegral, defect,
+        return new Balance(Storage(line.Pipe, speeds) - storage0, pipeIntegral, networkIntegral,
             Math.Abs(pipeInflow));
     }
 
     // Tests the stored-mass functional Σ S·Δx·p̄_k/c_k² against the boundary integral ∫(G_in − G_out)dt in a
     // transient that settles (the last Gin − Gout is below 1e-3 kg/s), so that ΔM is the whole net transfer of
-    // 258 kg and not a difference of oscillating waves. The scheme is not exactly conservative: the mismatch is
+    // about 258 kg and not a difference of oscillating waves. The scheme is not exactly conservative: the mismatch is
     // the first-order error of the boundary jump in time (trapezoids over a front that is applied at the end of a
     // step) and of the profile in space. It is therefore checked by refinement with Δt = 0.999·Δx/c: halving Δx
-    // must halve the mismatch (measured ratios 2.12, 2.06, 2.03, 2.02), and the finest grid must leave less than
+    // must halve the mismatch (measured ratios 2.06, 2.03, 2.02), and the finest grid must leave less than
     // 0.5 % of ΔM. A systematic error of the storage term does not shrink under refinement.
     [Test]
     public void WavePipeMassBalance()
     {
         var mismatch = new List<double>();
+        var stored = 0.0;
         foreach (var segment in new[] { 1000.0, 500, 250, 125 })
         {
             var r = RunBalance(300, 1, segment: segment);
             mismatch.Add(r.Stored - r.PipeIntegral);
+            stored = r.Stored;
             TestContext.Out.WriteLine($"Δx = {segment}: ΔM = {r.Stored:G8} kg, ∫(Gin−Gout)dt = {r.PipeIntegral:G8} kg, " +
                 $"mismatch {mismatch[^1]:G4} kg ({Math.Abs(mismatch[^1] / r.Stored):P3}), network ∫ΣG_ext dt = {r.NetworkIntegral:G8} kg, " +
                 $"last |Gin−Gout| {r.Settling:G3} kg/s");
@@ -128,7 +129,7 @@ public class TransientNetworkTests
                 Assert.That(mismatch[^2] / mismatch[^1], Is.InRange(1.8, 2.2), $"first-order convergence at Δx = {segment}");
         }
 
-        Assert.That(Math.Abs(mismatch[^1]), Is.LessThan(0.005 * 258));
+        Assert.That(Math.Abs(mismatch[^1]), Is.LessThan(0.005 * Math.Abs(stored)));
     }
 
     /// <summary>Pipe, wall and wave pipe with the same relative wall thickness, so that c does not depend on D.</summary>
