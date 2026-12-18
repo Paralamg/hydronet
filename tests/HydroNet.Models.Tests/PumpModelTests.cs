@@ -127,8 +127,10 @@ public class PumpModelTests
         Assert.That(consumer.CalcFlow.MassFlowRate, Is.EqualTo(-expectedFlow).Within(1e-12));
     }
 
-    // Расход 0,1 м³/с при частоте 0,9 лежит ниже порога 0,09 (0,0729 после обточки) только для первого случая.
+    // Рабочий порог переключения: 0,09·f·0,95, то есть 0,0855 при f = 1 и 0,07695 при f = 0,9.
+    // Расход 0,08 м³/с лежит между ними, поэтому устаревший порог выбрал бы другую характеристику.
     [TestCase(0.05)]
+    [TestCase(0.08)]
     [TestCase(0.1)]
     public void FrequencyChangesResidual(double volumeFlow)
     {
