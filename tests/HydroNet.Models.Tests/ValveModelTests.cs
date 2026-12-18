@@ -119,4 +119,29 @@ public class ValveModelTests
         Assert.That(producer.CalcFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
         Assert.That(consumer.CalcFlow.MassFlowRate, Is.EqualTo(-expectedFlow).Within(1e-12));
     }
+
+    [Test]
+    public void ResistanceChangesResidual()
+    {
+        const double pressure = 300_000;
+        var flow = 850 * 0.02;
+        var changed = new ValveModel(1, diameter: 0.2, resistanceCoefficient: 0.03)
+        {
+            InletFlow = Oil.At(pressure, flow),
+            OutletFlow = Oil.At(pressure - 1000, flow)
+        };
+        var fresh = new ValveModel(2, diameter: 0.2, resistanceCoefficient: 0.5)
+        {
+            InletFlow = changed.InletFlow,
+            OutletFlow = changed.OutletFlow
+        };
+
+        changed.ResistanceCoefficient = 0.5;
+
+        Assert.That(changed.ResistanceCoefficient, Is.EqualTo(0.5));
+        Assert.That(changed.SolveHydraulic(), Is.EqualTo(fresh.SolveHydraulic()));
+        Assert.Catch<ArgumentException>(() => changed.ResistanceCoefficient = 0);
+        Assert.Catch<ArgumentException>(() => changed.ResistanceCoefficient = double.NaN);
+        Assert.That(changed.ResistanceCoefficient, Is.EqualTo(0.5));
+    }
 }

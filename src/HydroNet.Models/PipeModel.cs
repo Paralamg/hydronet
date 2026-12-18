@@ -5,18 +5,41 @@ using HydroNet.Abstractions.Solvers;
 
 namespace HydroNet.Models;
 
-/// <summary>Стационарная модель одной секции трубы постоянного диаметра.</summary>
-/// <remarks>Свойства среды вычисляются при среднем абсолютном давлении концов.</remarks>
-public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization
+/// <summary>Модель трубы постоянного диаметра с пользовательской сеткой равных сегментов.</summary>
+/// <remarks>
+/// Число сегментов N = ⌈L/Δxзад⌉ (не меньше 1), фактический шаг Δx = L/N. Закон каждого сегмента —
+/// стационарный закон трубы; свойства среды вычисляются при среднем абсолютном давлении концов сегмента,
+/// состав и температура берутся из <see cref="InletFlow"/>. Давление и расход профиля хранятся
+/// в слое, заданном <see cref="SetSteadyProfile"/>.
+/// В волновом режиме после <see cref="FreezeProperties"/> профиль становится принятым слоем метода
+/// характеристик (см. <see cref="IWaveArc"/>), второй слой — рабочий буфер шага. Замороженные состояния среды
+/// принадлежат только этой трубе.
+/// </remarks>
+public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization, ISegmentedArc, IWaveArc
 {
+    /// <summary>Максимально допустимое число сегментов сетки трубы.</summary>
+    public const int MaxSegmentCount = int.MaxValue / 4;
+
     private readonly double _diameter;
     private readonly double _area;
     private readonly double _length;
     private readonly double _roughness;
-    private readonly double _elevationDifference;
+    private readonly double _segmentLength;
     private readonly double _resistanceMultiplier;
+    private readonly double[] _coordinates;
+    private readonly double[] _heights;
+    private double[] _pressures = [];
+    private double[] _massFlowRates = [];
+    private double[] _segmentFlow = [];
+    private bool _hasProfile;
+    private IFluidState[] _frozenStates = [];
+    private double[] _waveSpeeds = [];
+    private double[] _workPressures = [];
+    private double[] _workFlows = [];
+    private bool _isFrozen;
+    private bool _isPrepared;
 
-    /// <summary>Создаёт секцию трубы с законом сопротивления Исаева и переходом Данлопа.</summary>
+    /// <summary>Создаёт секцию трубы из одного сегмента с законом сопротивления Исаева и переходом Данлопа.</summary>
     /// <param name="id">Идентификатор дуги.</param>
     /// <param name="length">Длина секции, м.</param>
     /// <param name="diameter">Внутренний диаметр, м.</param>
@@ -25,24 +48,110 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
     /// <param name="resistanceMultiplier">Безразмерный множитель коэффициента сопротивления.</param>
     public PipeModel(long id, double length, double diameter, double equivalentRoughness,
         double elevationDifference, double resistanceMultiplier = 1.0)
+        : this(id, new PipeGeometry(length, diameter, equivalentRoughness, length,
+            [new ElevationPoint(0, 0), new ElevationPoint(length, elevationDifference)]),
+            PipeMode.QuasiSteady, null, resistanceMultiplier)
     {
-        Guard.IsTrue(double.IsFinite(length) && length > 0, nameof(length));
-        Guard.IsTrue(double.IsFinite(diameter) && diameter > 0, nameof(diameter));
-        Guard.IsTrue(double.IsFinite(equivalentRoughness) && equivalentRoughness >= 0, nameof(equivalentRoughness));
-        Guard.IsTrue(double.IsFinite(elevationDifference), nameof(elevationDifference));
+    }
+
+    /// <summary>Создаёт трубу с сеткой и профилем высот.</summary>
+    /// <param name="id">Идентификатор дуги.</param>
+    /// <param name="geometry">Геометрия и заданный шаг сетки.</param>
+    /// <param name="mode">Режим расчёта трубы.</param>
+    /// <param name="wall">Параметры стенки; необязательны для сквозной модели.</param>
+    /// <param name="resistanceMultiplier">Безразмерный множитель коэффициента сопротивления.</param>
+    /// <exception cref="ArgumentException">Параметры геометрии, стенки или режима недопустимы, в том числе число сегментов превышает <see cref="MaxSegmentCount"/>.</exception>
+    /// <remarks>Затраты O(N + K) на построение сетки и интерполяцию высот по K точкам профиля.</remarks>
+    public PipeModel(long id, PipeGeometry geometry, PipeMode mode = PipeMode.QuasiSteady,
+        PipeWall? wall = null, double resistanceMultiplier = 1.0)
+    {
+        Guard.IsNotNull(geometry);
+        Guard.IsTrue(double.IsFinite(geometry.Length) && geometry.Length > 0, nameof(geometry));
+        Guard.IsTrue(double.IsFinite(geometry.Diameter) && geometry.Diameter > 0, nameof(geometry));
+        Guard.IsTrue(double.IsFinite(geometry.EquivalentRoughness) && geometry.EquivalentRoughness >= 0, nameof(geometry));
+        Guard.IsTrue(double.IsFinite(geometry.SegmentLength) && geometry.SegmentLength > 0, nameof(geometry));
         Guard.IsTrue(double.IsFinite(resistanceMultiplier) && resistanceMultiplier > 0, nameof(resistanceMultiplier));
+        Guard.IsTrue(Enum.IsDefined(mode), nameof(mode));
+        if (wall is not null)
+        {
+            Guard.IsTrue(double.IsFinite(wall.Thickness) && wall.Thickness > 0, nameof(wall));
+            Guard.IsTrue(double.IsFinite(wall.YoungModulus) && wall.YoungModulus > 0, nameof(wall));
+            Guard.IsTrue(double.IsFinite(wall.PoissonRatio) && wall.PoissonRatio >= 0 && wall.PoissonRatio <= 0.5, nameof(wall));
+        }
+
+        var elevations = geometry.Elevations;
+        Guard.IsNotNull(elevations);
+        Guard.IsTrue(elevations.Count >= 2, nameof(geometry));
+        Guard.IsTrue(elevations[0].Coordinate == 0, nameof(geometry));
+        Guard.IsTrue(elevations[^1].Coordinate == geometry.Length, nameof(geometry));
+        for (var i = 0; i < elevations.Count; i++)
+        {
+            Guard.IsTrue(double.IsFinite(elevations[i].Coordinate) && double.IsFinite(elevations[i].Height), nameof(geometry));
+            Guard.IsTrue(i == 0 || elevations[i].Coordinate > elevations[i - 1].Coordinate, nameof(geometry));
+        }
 
         Id = id;
-        _diameter = diameter;
-        _area = Math.PI * diameter * diameter / 4.0;
-        _length = length;
-        _roughness = equivalentRoughness;
-        _elevationDifference = elevationDifference;
+        Mode = mode;
+        Wall = wall;
+        _diameter = geometry.Diameter;
+        _area = Math.PI * _diameter * _diameter / 4.0;
+        _length = geometry.Length;
+        _roughness = geometry.EquivalentRoughness;
         _resistanceMultiplier = resistanceMultiplier;
+
+        var rawCount = Math.Ceiling(_length / geometry.SegmentLength - 1e-12);
+        Guard.IsTrue(rawCount <= MaxSegmentCount, nameof(geometry));
+        var count = Math.Max(1, (int)rawCount);
+        SegmentCount = count;
+        _segmentLength = _length / count;
+        _coordinates = new double[count + 1];
+        _heights = new double[count + 1];
+        var interval = 0;
+        for (var i = 0; i <= count; i++)
+        {
+            var x = i == count ? _length : i * _segmentLength;
+            _coordinates[i] = x;
+            while (interval < elevations.Count - 2 && x > elevations[interval + 1].Coordinate)
+                interval++;
+            var (a, b) = (elevations[interval], elevations[interval + 1]);
+            _heights[i] = i == count ? b.Height
+                : a.Height + (b.Height - a.Height) * (x - a.Coordinate) / (b.Coordinate - a.Coordinate);
+        }
     }
 
     /// <inheritdoc/>
     public long Id { get; }
+
+    /// <summary>Режим расчёта трубы.</summary>
+    public PipeMode Mode { get; }
+
+    /// <summary>Параметры стенки или <see langword="null"/>, если не заданы.</summary>
+    public PipeWall? Wall { get; }
+
+    /// <inheritdoc/>
+    public int SegmentCount { get; }
+
+    /// <summary>Координаты N+1 точек сетки от начала трубы, м.</summary>
+    public IReadOnlyList<double> Coordinates => _coordinates;
+
+    /// <summary>Высотные отметки N+1 точек сетки, м.</summary>
+    public IReadOnlyList<double> Heights => _heights;
+
+    /// <summary>
+    /// Давления в N+1 точках принятого слоя, Па. Пусто до первого <see cref="SetSteadyProfile"/>.
+    /// Возвращает копию, снятую в момент вызова (O(N)); последующие шаги её не меняют.
+    /// </summary>
+    public IReadOnlyList<double> Pressures => (double[])_pressures.Clone();
+
+    /// <summary>
+    /// Массовые расходы в N+1 точках принятого слоя, кг/с: на концах — расход соседнего сегмента,
+    /// во внутренних точках — среднее соседних сегментов. Пусто до первого <see cref="SetSteadyProfile"/>.
+    /// Возвращает копию, снятую в момент вызова (O(N)); последующие шаги её не меняют.
+    /// </summary>
+    public IReadOnlyList<double> MassFlowRates => (double[])_massFlowRates.Clone();
+
+    /// <inheritdoc/>
+    public bool HasProfile => _hasProfile;
 
     /// <inheritdoc/>
     public Flow InletFlow { get; set => field = value.Copy(); }
@@ -58,22 +167,290 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
 
     private IFluidState MeanState => InletFlow.StateAt(InletFlow.Pressure * 0.5 + OutletFlow.Pressure * 0.5);
 
+    private IFluidState SegmentState(double inletPressure, double outletPressure) =>
+        InletFlow.StateAt(inletPressure * 0.5 + outletPressure * 0.5);
+
+    private void RequireSingleSegment()
+    {
+        if (SegmentCount != 1)
+            throw new InvalidOperationException("Закон всей трубы доступен только при одном сегменте; используйте ISegmentedArc.");
+    }
+
     double IZeroFlowLinearization.GetZeroFlowSlope(double pressureScale)
     {
+        RequireSingleSegment();
+        return ZeroFlowSlope(MeanState, pressureScale);
+    }
+
+    /// <inheritdoc/>
+    public double GetSegmentZeroFlowSlope(int segment, double inletPressure, double outletPressure, double pressureScale)
+    {
+        Guard.IsInRange(segment, 0, SegmentCount);
+        return ZeroFlowSlope(SegmentState(inletPressure, outletPressure), pressureScale);
+    }
+
+    private double ZeroFlowSlope(IFluidState state, double pressureScale)
+    {
         // При |Re| < 1 берём секущую квадратичного участка, выше — наклон ламинарной ветви.
-        var state = MeanState;
-        var factor = 64 * state.Density * _length * _resistanceMultiplier / (2 * _diameter);
+        var factor = 64 * state.Density * _segmentLength * _resistanceMultiplier / (2 * _diameter);
         var velocity = Math.Min(Math.Sqrt(pressureScale / factor), state.KinematicViscosity / _diameter);
         return -factor * velocity / (_area * state.Density);
     }
 
-    /// <summary>Вычисляет невязку перепада давления и аналитические производные.</summary>
+    /// <summary>Вычисляет невязку перепада давления и аналитические производные для трубы из одного сегмента.</summary>
     /// <remarks>
     /// Расход берётся из <see cref="InletFlow"/>. Стационарный решатель задаёт одинаковые расходы
     /// на обоих концах. При нулевом расходе производная по расходу равна нулю.
     /// В точке |Re| = 1 используется производная со стороны больших |Re|.
     /// </remarks>
-    public ArcParameters SolveHydraulic() =>
-        MassFlowLaws.Pipe(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate, MeanState,
-            _diameter, _length, _roughness, _elevationDifference, _resistanceMultiplier);
+    /// <exception cref="InvalidOperationException">В трубе больше одного сегмента.</exception>
+    public ArcParameters SolveHydraulic()
+    {
+        RequireSingleSegment();
+        return SolveSegment(0, InletFlow.Pressure, OutletFlow.Pressure, InletFlow.MassFlowRate);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Свойства среды берутся при среднем давлении концов сегмента. Затраты O(1).</remarks>
+    public ArcParameters SolveSegment(int segment, double inletPressure, double outletPressure, double massFlowRate)
+    {
+        Guard.IsInRange(segment, 0, SegmentCount);
+        return MassFlowLaws.Pipe(inletPressure - outletPressure, massFlowRate,
+            SegmentState(inletPressure, outletPressure), _diameter, _segmentLength, _roughness,
+            _heights[segment + 1] - _heights[segment], _resistanceMultiplier);
+    }
+
+    /// <inheritdoc/>
+    public double GetPointPressure(int point)
+    {
+        Guard.IsInRange(point, 0, SegmentCount + 1);
+        RequireProfile();
+        return _pressures[point];
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>У замороженной волновой трубы — среднее расходов концов сегмента в принятом слое.</remarks>
+    public double GetSegmentMassFlowRate(int segment)
+    {
+        Guard.IsInRange(segment, 0, SegmentCount);
+        RequireProfile();
+        return _isFrozen ? (_massFlowRates[segment] + _massFlowRates[segment + 1]) / 2 : _segmentFlow[segment];
+    }
+
+    private void RequireProfile()
+    {
+        if (!_hasProfile)
+            throw new InvalidOperationException("Профиль трубы не задан.");
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Снимает заморозку волновой трубы: новый стационарный профиль — новое начальное состояние.</remarks>
+    /// <exception cref="ArgumentException">Неверное число значений, нечисловые значения или неположительное давление.</exception>
+    public void SetSteadyProfile(IReadOnlyList<double> pointPressures, IReadOnlyList<double> segmentMassFlowRates)
+    {
+        Guard.IsNotNull(pointPressures);
+        Guard.IsNotNull(segmentMassFlowRates);
+        Guard.IsTrue(pointPressures.Count == SegmentCount + 1, nameof(pointPressures));
+        Guard.IsTrue(segmentMassFlowRates.Count == SegmentCount, nameof(segmentMassFlowRates));
+        Guard.IsTrue(pointPressures.All(p => double.IsFinite(p) && p > 0), nameof(pointPressures));
+        Guard.IsTrue(segmentMassFlowRates.All(double.IsFinite), nameof(segmentMassFlowRates));
+
+        var pressures = pointPressures.ToArray();
+        var segmentFlow = segmentMassFlowRates.ToArray();
+        var pointFlow = new double[SegmentCount + 1];
+        pointFlow[0] = segmentFlow[0];
+        pointFlow[SegmentCount] = segmentFlow[^1];
+        for (var i = 1; i < SegmentCount; i++)
+            pointFlow[i] = (segmentFlow[i - 1] + segmentFlow[i]) / 2;
+
+        _pressures = pressures;
+        _segmentFlow = segmentFlow;
+        _massFlowRates = pointFlow;
+        _hasProfile = true;
+        Unfreeze();
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Очищает <see cref="Pressures"/> и <see cref="MassFlowRates"/> и снимает заморозку волновой трубы.</remarks>
+    public void ClearProfile()
+    {
+        _pressures = [];
+        _massFlowRates = [];
+        _segmentFlow = [];
+        _hasProfile = false;
+        Unfreeze();
+    }
+
+    private void Unfreeze()
+    {
+        _frozenStates = [];
+        _waveSpeeds = [];
+        _workPressures = [];
+        _workFlows = [];
+        _isFrozen = false;
+        _isPrepared = false;
+    }
+
+    /// <inheritdoc/>
+    public bool IsWave => Mode == PipeMode.Wave;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// <see cref="SetSteadyProfile"/> и <see cref="ClearProfile"/> снимают заморозку. Пока труба заморожена,
+    /// снимки графа не сохраняют и не восстанавливают её профиль: откат шага выполняют два слоя.
+    /// </remarks>
+    public bool IsFrozen => _isFrozen;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// На каждом сегменте создаётся собственное состояние среды при среднем давлении его концов (состав
+    /// и температура — из <see cref="InletFlow"/>) и скорость волны по <see cref="Wall"/>. Затраты O(N)
+    /// вычислений свойств. При ошибке прежняя заморозка не меняется.
+    /// </remarks>
+    public void FreezeProperties()
+    {
+        if (!IsWave)
+            throw new InvalidOperationException("Заморозка свойств доступна только волновой трубе.");
+        RequireProfile();
+
+        var model = InletFlow.PropertiesModel;
+        var mixture = InletFlow.Mixture;
+        if (model is null || mixture is null)
+            throw new InvalidOperationException("Для заморозки свойств требуются состав и привязка к модели среды на входе трубы.");
+
+        var states = new IFluidState[SegmentCount];
+        var speeds = new double[SegmentCount];
+        for (var k = 0; k < SegmentCount; k++)
+        {
+            var state = model.CreateState(mixture, _pressures[k] * 0.5 + _pressures[k + 1] * 0.5, InletFlow.Temperature);
+            speeds[k] = WaveSpeed.Compute(state, _diameter, Wall);
+            // Свойства вычисляются сейчас: на шагах модель свойств не вызывается.
+            _ = state.KinematicViscosity;
+            states[k] = state;
+        }
+
+        _frozenStates = states;
+        _waveSpeeds = speeds;
+        _pressures = _pressures.ToArray();
+        _massFlowRates = _massFlowRates.ToArray();
+        _workPressures = new double[SegmentCount + 1];
+        _workFlows = new double[SegmentCount + 1];
+        _isFrozen = true;
+        _isPrepared = false;
+    }
+
+    private void RequireFrozen()
+    {
+        if (!_isFrozen)
+            throw new InvalidOperationException("Свойства волновой трубы не заморожены.");
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>min_k Δx/(c_k + max|u|) по концам сегмента k, u = G/(ρ_k·S) по принятому слою. Затраты O(N).</remarks>
+    public double GetMaxTimeStep()
+    {
+        RequireFrozen();
+        var limit = double.PositiveInfinity;
+        for (var k = 0; k < SegmentCount; k++)
+        {
+            var flow = Math.Max(Math.Abs(_massFlowRates[k]), Math.Abs(_massFlowRates[k + 1]));
+            var velocity = flow / (_frozenStates[k].Density * _area);
+            limit = Math.Min(limit, _segmentLength / (_waveSpeeds[k] + velocity));
+        }
+
+        return limit;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Основание характеристики C⁺ точки i лежит в сегменте слева на x_i − c·Δt, C⁻ — в сегменте справа
+    /// на x_i + c·Δt; p и G в основании линейно интерполируются по принятому слою, c и источник берутся по
+    /// сегменту основания. Источник сегмента s_k(G) = (S/Δx)·F_k(G), где F_k — невязка стационарного закона
+    /// сегмента при нулевом перепаде и замороженных свойствах, поэтому стационарный профиль — точное равновесие.
+    /// Затраты O(N).
+    /// </remarks>
+    public WaveClosures PrepareStep(double timeStep)
+    {
+        RequireFrozen();
+        if (!double.IsFinite(timeStep) || timeStep <= 0 || timeStep > GetMaxTimeStep())
+            throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep,
+                "Шаг по времени должен быть положительным и не больше допустимого по условию Куранта.");
+
+        _isPrepared = false;
+        var last = SegmentCount;
+        for (var i = 1; i < last; i++)
+        {
+            var (left, right) = (_waveSpeeds[i - 1], _waveSpeeds[i]);
+            var forward = Forward(i, timeStep);
+            var backward = Backward(i, timeStep);
+            var flow = (forward - backward) * _area / (left + right);
+            var pressure = (right * forward + left * backward) / (left + right);
+            if (!double.IsFinite(pressure) || pressure <= 0 || !double.IsFinite(flow))
+                throw new InvalidOperationException(
+                    $"В точке {i} волновой трубы {Id} получено недопустимое давление {pressure} Па или расход {flow} кг/с.");
+            _workPressures[i] = pressure;
+            _workFlows[i] = flow;
+        }
+
+        var closures = new WaveClosures(Backward(0, timeStep), _waveSpeeds[0] / _area,
+            Forward(last, timeStep), _waveSpeeds[last - 1] / _area);
+        if (!double.IsFinite(closures.InletInvariant) || !double.IsFinite(closures.OutletInvariant))
+            throw new InvalidOperationException($"Инварианты концов волновой трубы {Id} неконечны.");
+        _isPrepared = true;
+        return closures;
+    }
+
+    /// <summary>Инвариант C⁺ точки i по основанию в сегменте i − 1, Па.</summary>
+    private double Forward(int point, double timeStep)
+    {
+        var segment = point - 1;
+        var (pressure, flow) = Foot(point, point - 1, segment, timeStep);
+        return pressure + _waveSpeeds[segment] / _area * (flow + timeStep * Source(segment, flow));
+    }
+
+    /// <summary>Инвариант C⁻ точки i по основанию в сегменте i, Па.</summary>
+    private double Backward(int point, double timeStep)
+    {
+        var segment = point;
+        var (pressure, flow) = Foot(point, point + 1, segment, timeStep);
+        return pressure - _waveSpeeds[segment] / _area * (flow + timeStep * Source(segment, flow));
+    }
+
+    private (double Pressure, double Flow) Foot(int point, int neighbour, int segment, double timeStep)
+    {
+        var share = _waveSpeeds[segment] * timeStep / _segmentLength;
+        return (_pressures[point] + share * (_pressures[neighbour] - _pressures[point]),
+            _massFlowRates[point] + share * (_massFlowRates[neighbour] - _massFlowRates[point]));
+    }
+
+    /// <summary>Источник уравнения импульса на сегменте, кг/с²: гравитация и трение стационарного закона.</summary>
+    private double Source(int segment, double flow) =>
+        _area / _segmentLength * MassFlowLaws.Pipe(0, flow, _frozenStates[segment], _diameter, _segmentLength,
+            _roughness, _heights[segment + 1] - _heights[segment], _resistanceMultiplier).Factor;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Обмен слоёв — обмен ссылок, затраты O(1). <see cref="InletFlow"/> и <see cref="OutletFlow"/> получают
+    /// давления и расходы концов при прежних составе и температуре.
+    /// </remarks>
+    /// <exception cref="ArgumentException">Неконечное значение или неположительное давление.</exception>
+    public void CompleteStep(double inletPressure, double inletMassFlowRate, double outletPressure, double outletMassFlowRate)
+    {
+        if (!_isPrepared)
+            throw new InvalidOperationException("Шаг волновой трубы не подготовлен.");
+        Guard.IsTrue(double.IsFinite(inletPressure) && inletPressure > 0, nameof(inletPressure));
+        Guard.IsTrue(double.IsFinite(outletPressure) && outletPressure > 0, nameof(outletPressure));
+        Guard.IsTrue(double.IsFinite(inletMassFlowRate), nameof(inletMassFlowRate));
+        Guard.IsTrue(double.IsFinite(outletMassFlowRate), nameof(outletMassFlowRate));
+
+        _workPressures[0] = inletPressure;
+        _workFlows[0] = inletMassFlowRate;
+        _workPressures[SegmentCount] = outletPressure;
+        _workFlows[SegmentCount] = outletMassFlowRate;
+        (_pressures, _workPressures) = (_workPressures, _pressures);
+        (_massFlowRates, _workFlows) = (_workFlows, _massFlowRates);
+        InletFlow = InletFlow with { Pressure = inletPressure, MassFlowRate = inletMassFlowRate };
+        OutletFlow = OutletFlow with { Pressure = outletPressure, MassFlowRate = outletMassFlowRate };
+        _isPrepared = false;
+    }
 }

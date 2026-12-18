@@ -1,13 +1,22 @@
 using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
 
 namespace HydroNet.Solvers;
 
-/// <summary>Значения и привязки расчётных состояний графа без кешей свойств среды.</summary>
+/// <summary>
+/// Значения и привязки расчётных состояний графа без кешей свойств среды, а также стационарные профили
+/// дуг <see cref="ISegmentedArc"/> (или их отсутствие).
+/// </summary>
+/// <remarks>
+/// Профиль замороженной волновой дуги (<see cref="IWaveArc.IsFrozen"/>) не снимается и не восстанавливается:
+/// её откат выполняют два слоя, а восстановление стационарного профиля сняло бы заморозку.
+/// </remarks>
 internal sealed class GraphSnapshot
 {
     private readonly Flow[] _nodes;
     private readonly (Flow Inlet, Flow Outlet)[] _arcs;
+    private readonly Profile?[] _profiles;
 
     private GraphSnapshot(Graph graph)
     {
@@ -26,12 +35,17 @@ internal sealed class GraphSnapshot
             var model = arc.Model ?? throw new ArgumentException($"У дуги {arc.Id} отсутствует модель.", nameof(graph));
             _arcs[i] = (model.InletFlow.Copy(), model.OutletFlow.Copy());
         }
+
+        _profiles = new Profile?[graph.Arcs.Count];
+        for (int i = 0; i < _profiles.Length; i++)
+            if (graph.Arcs[i].Model is ISegmentedArc pipe and not IWaveArc { IsFrozen: true })
+                _profiles[i] = Profile.Capture(pipe);
     }
 
-    /// <summary>Снимает копию за время и память, линейные по числу узлов и дуг.</summary>
+    /// <summary>Снимает копию за время и память, линейные по числу узлов, дуг и точек профилей.</summary>
     public static GraphSnapshot Capture(Graph graph) => new(graph);
 
-    /// <summary>Возвращает исходные состояния узлов и концов дуг при неизменной топологии.</summary>
+    /// <summary>Возвращает исходные состояния узлов, концов дуг и профили при неизменной топологии.</summary>
     public void Restore(Graph graph)
     {
         for (int i = 0; i < _nodes.Length; i++)
@@ -41,6 +55,7 @@ internal sealed class GraphSnapshot
             var model = graph.Arcs[i].Model!;
             model.InletFlow = _arcs[i].Inlet.Copy();
             model.OutletFlow = _arcs[i].Outlet.Copy();
+            _profiles[i]?.Restore((ISegmentedArc)model);
         }
     }
 
@@ -76,6 +91,33 @@ internal sealed class GraphSnapshot
                 foreach (var (id, value) in after)
                     if (before is null || !before.ContainsKey(id))
                         fraction = Math.Max(fraction, Math.Abs(value));
+        }
+    }
+
+    /// <summary>Профиль сегментированной дуги; пустые массивы при <see cref="HasProfile"/> = false.</summary>
+    private sealed record Profile(bool HasProfile, double[] Pressures, double[] Flows)
+    {
+        public static Profile Capture(ISegmentedArc pipe)
+        {
+            if (!pipe.HasProfile)
+                return new Profile(false, [], []);
+
+            var count = pipe.SegmentCount;
+            var pressures = new double[count + 1];
+            var flows = new double[count];
+            for (int k = 0; k <= count; k++)
+                pressures[k] = pipe.GetPointPressure(k);
+            for (int k = 0; k < count; k++)
+                flows[k] = pipe.GetSegmentMassFlowRate(k);
+            return new Profile(true, pressures, flows);
+        }
+
+        public void Restore(ISegmentedArc pipe)
+        {
+            if (HasProfile)
+                pipe.SetSteadyProfile(Pressures, Flows);
+            else
+                pipe.ClearProfile();
         }
     }
 }

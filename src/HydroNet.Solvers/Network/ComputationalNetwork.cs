@@ -1,0 +1,323 @@
+using CommunityToolkit.Diagnostics;
+using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Solvers;
+using HydroNet.Network;
+
+namespace HydroNet.Solvers.Network;
+
+/// <summary>Расчётное представление графа для МГГ: узлы графа, дополнительные узлы и арки с источником закона.</summary>
+/// <remarks>
+/// Узлы графа занимают индексы 0…<see cref="Graph"/>.Nodes.Count − 1 в порядке добавления, дополнительные узлы
+/// следуют за ними. Арки нумеруются в порядке добавления. Граф при построении и расчёте не меняет топологию.
+/// Давления абсолютные, Па; расход арки, кг/с, положителен от начала арки к концу; внешний расход узла
+/// положителен при подаче в сеть.
+/// </remarks>
+internal sealed class ComputationalNetwork
+{
+    private readonly List<Node?> _graphNodes = [];
+    private readonly List<bool> _known = [];
+    private readonly List<double> _pressures = [];
+    private readonly List<double> _externalFlows = [];
+    private readonly Dictionary<Node, int> _graphIndices = [];
+    private readonly List<Branch> _branches = [];
+    private readonly List<double> _branchFlows = [];
+    private readonly List<(long Id, IArcModel Model)> _modelArcs = [];
+    private readonly List<SegmentedPipe> _pipes = [];
+
+    private ComputationalNetwork(Graph graph) => Graph = graph;
+
+    /// <summary>Граф, по которому построено представление.</summary>
+    public Graph Graph { get; }
+
+    /// <summary>Число расчётных узлов.</summary>
+    public int NodeCount => _pressures.Count;
+
+    /// <summary>Расчётные арки в порядке добавления.</summary>
+    public IReadOnlyList<Branch> Branches => _branches;
+
+    /// <summary>Модели дуг графа, чьи состояния концов использует представление, с идентификаторами дуг.</summary>
+    internal IReadOnlyList<(long Id, IArcModel Model)> ModelArcs => _modelArcs;
+
+    /// <summary>Возвращает узел графа для расчётного узла или <see langword="null"/> для дополнительного узла.</summary>
+    /// <param name="i">Индекс расчётного узла.</param>
+    public Node? GraphNode(int i) => _graphNodes[i];
+
+    /// <summary>Показывает, что давление узла задано.</summary>
+    /// <param name="i">Индекс расчётного узла.</param>
+    public bool IsPressureKnown(int i) => _known[i];
+
+    /// <summary>Заданное или текущее давление узла, Па.</summary>
+    /// <param name="i">Индекс расчётного узла.</param>
+    public double Pressure(int i) => _pressures[i];
+
+    /// <summary>
+    /// Внешний расход узла, кг/с: заданный для узла со свободным давлением, реакция последнего успешного
+    /// расчёта для узла с заданным давлением.
+    /// </summary>
+    /// <param name="i">Индекс расчётного узла.</param>
+    public double ExternalFlow(int i) => _externalFlows[i];
+
+    /// <summary>Текущий массовый расход арки, кг/с.</summary>
+    /// <param name="b">Индекс арки.</param>
+    public double BranchFlow(int b) => _branchFlows[b];
+
+    /// <summary>Меняет заданное давление узла.</summary>
+    /// <param name="i">Индекс узла с заданным давлением.</param>
+    /// <param name="pressure">
+    /// Давление, Па: для узла графа положительное конечное абсолютное, для дополнительного узла любое
+    /// конечное (см. <see cref="AddPressureNode"/>).
+    /// </param>
+    public void SetKnownPressure(int i, double pressure)
+    {
+        Guard.IsInRange(i, 0, NodeCount);
+        Guard.IsTrue(_known[i], nameof(i));
+        Guard.IsTrue(double.IsFinite(pressure) && (_graphNodes[i] is null || pressure > 0), nameof(pressure));
+        _pressures[i] = pressure;
+    }
+
+    /// <summary>Возвращает индекс расчётного узла для узла графа.</summary>
+    /// <param name="node">Узел графа.</param>
+    /// <exception cref="ArgumentException">Узел не принадлежит графу.</exception>
+    public int GraphNodeIndex(Node node)
+    {
+        Guard.IsNotNull(node);
+        return _graphIndices.TryGetValue(node, out var index)
+            ? index
+            : throw new ArgumentException($"Узел {node.Id} не принадлежит графу.", nameof(node));
+    }
+
+    /// <summary>Добавляет дополнительный узел с заданным давлением.</summary>
+    /// <param name="pressure">Конечное давление узла, Па.</param>
+    /// <returns>Индекс нового узла.</returns>
+    /// <remarks>
+    /// Дополнительный узел не принадлежит физической точке: его давление может быть, например, инвариантом
+    /// характеристики C⁻ = p − (c/S)·G, который бывает отрицательным. Поэтому требуется только конечность.
+    /// Такой узел допустимо соединять только арками, чьи законы не вычисляют свойства среды по давлению
+    /// (<see cref="LinearBranch"/>).
+    /// </remarks>
+    public int AddPressureNode(double pressure)
+    {
+        Guard.IsTrue(double.IsFinite(pressure), nameof(pressure));
+        return AddNode(null, known: true, pressure, 0);
+    }
+
+    /// <summary>Добавляет арку. Начальный расход — из <see cref="IArcModel.InletFlow"/> для <see cref="ModelBranch"/>, иначе ноль.</summary>
+    /// <param name="branch">Арка между существующими расчётными узлами.</param>
+    public void AddBranch(Branch branch) =>
+        AddBranch(branch, branch is ModelBranch model ? model.Model.InletFlow.MassFlowRate : 0);
+
+    /// <summary>Добавляет арку с заданным начальным расходом.</summary>
+    /// <param name="branch">Арка между существующими расчётными узлами.</param>
+    /// <param name="massFlowRate">Начальное приближение расхода от начала арки к концу, кг/с; проверяет решатель.</param>
+    public void AddBranch(Branch branch, double massFlowRate)
+    {
+        Guard.IsNotNull(branch);
+        Guard.IsInRange(branch.Start, 0, NodeCount);
+        Guard.IsInRange(branch.End, 0, NodeCount);
+        _branches.Add(branch);
+        _branchFlows.Add(massFlowRate);
+        if (branch is ModelBranch model)
+            _modelArcs.Add((model.ArcId, model.Model));
+    }
+
+    /// <summary>Перечитывает заданные значения узлов графа из их моделей.</summary>
+    /// <remarks>
+    /// Узел с заданным давлением получает давление из <see cref="INodeModel.Flow"/>, узел с заданным расходом —
+    /// внешний расход оттуда же. Текущие давления свободных узлов и реакции не меняются. Значения проверяет
+    /// решатель. Сначала проверяются типы границ всех узлов, поэтому при исключении представление не меняется.
+    /// Затраты O(N) для N узлов графа.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// У узла графа нет модели или тип границы отличается от типа при построении: смена типа меняет систему.
+    /// </exception>
+    public void RefreshBoundaries()
+    {
+        var count = Graph.Nodes.Count;
+        var models = new INodeModel[count];
+        for (var i = 0; i < count; i++)
+        {
+            var node = _graphNodes[i]!;
+            var model = node.Model
+                        ?? throw new InvalidOperationException($"У узла {node.Id} отсутствует расчётная модель.");
+            var known = model.BorderType switch
+            {
+                NodeBorderType.Pressure => true,
+                NodeBorderType.MassFlowRate => false,
+                _ => (bool?)null
+            };
+            if (known != _known[i])
+                throw new InvalidOperationException(
+                    $"У узла {node.Id} изменился тип граничного условия; он задаётся при построении и не меняется.");
+            models[i] = model;
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            if (_known[i])
+                _pressures[i] = models[i].Flow.Pressure;
+            else
+                _externalFlows[i] = models[i].Flow.MassFlowRate;
+        }
+    }
+
+    /// <summary>Создаёт представление из узлов графа без арок.</summary>
+    /// <param name="graph">Граф с моделями у всех узлов и дуг.</param>
+    /// <remarks>
+    /// Для узла с заданным давлением давление берётся из <see cref="INodeModel.Flow"/>, для узла с заданным
+    /// расходом — давление из <see cref="INodeModel.CalcFlow"/> и расход из <see cref="INodeModel.Flow"/>.
+    /// Значения проверяет решатель. Затраты O(N + M).
+    /// </remarks>
+    /// <exception cref="ArgumentException">У узла или дуги нет модели либо тип граничного условия неизвестен.</exception>
+    public static ComputationalNetwork Create(Graph graph)
+    {
+        Guard.IsNotNull(graph);
+        var network = new ComputationalNetwork(graph);
+        foreach (var node in graph.Nodes)
+        {
+            var model = node.Model
+                        ?? throw new ArgumentException($"У узла {node.Id} отсутствует расчётная модель.", nameof(graph));
+            var known = model.BorderType switch
+            {
+                NodeBorderType.Pressure => true,
+                NodeBorderType.MassFlowRate => false,
+                _ => throw new ArgumentException($"У узла {node.Id} неизвестный тип граничного условия.", nameof(graph))
+            };
+            network._graphIndices.Add(node, network.NodeCount);
+            network.AddNode(node, known, known ? model.Flow.Pressure : model.CalcFlow.Pressure,
+                known ? 0 : model.Flow.MassFlowRate);
+        }
+
+        foreach (var arc in graph.Arcs)
+            if (arc.Model is null)
+                throw new ArgumentException($"У дуги {arc.Id} отсутствует расчётная модель.", nameof(graph));
+
+        return network;
+    }
+
+    /// <summary>Строит стационарное представление: трубы <see cref="ISegmentedArc"/> раскладываются на сегменты.</summary>
+    /// <param name="graph">Граф с моделями у всех узлов и дуг.</param>
+    /// <remarks>
+    /// Труба из N сегментов даёт N арок <see cref="SegmentBranch"/> и N − 1 внутренних узлов, добавленных после
+    /// узлов графа в порядке дуг и сегментов. Остальные дуги дают <see cref="ModelBranch"/>. Начальные давления
+    /// внутренних точек и расходы сегментов берутся из профиля трубы, если он задан, иначе давления линейно
+    /// интерполируются между начальными давлениями концевых узлов, а расход равен расходу
+    /// <see cref="IArcModel.InletFlow"/>. Затраты O(N + M + S) для S сегментов.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// У узла или дуги нет модели, тип граничного условия неизвестен или модель дуги не поддерживает
+    /// ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>.
+    /// </exception>
+    public static ComputationalNetwork BuildSteady(Graph graph)
+    {
+        var network = Create(graph);
+        foreach (var arc in graph.Arcs)
+        {
+            var start = network._graphIndices[arc.Start];
+            var end = network._graphIndices[arc.End];
+            var model = arc.Model!;
+            if (model is ISegmentedArc pipe)
+                network.AddSegments(arc.Id, model, pipe, start, end);
+            else
+                network.AddBranch(new ModelBranch(start, end, model));
+        }
+
+        return network;
+    }
+
+    /// <summary>Раскладывает трубу на арки <see cref="SegmentBranch"/> с внутренними узлами.</summary>
+    /// <param name="arcId">Идентификатор дуги трубы в графе.</param>
+    /// <param name="model">Модель дуги трубы.</param>
+    /// <param name="pipe">Сегменты той же модели.</param>
+    /// <param name="start">Индекс расчётного узла начала трубы.</param>
+    /// <param name="end">Индекс расчётного узла конца трубы.</param>
+    /// <remarks>
+    /// Внутренние узлы и начальные значения — как в <see cref="BuildSteady"/>. Результат пишет
+    /// <see cref="WriteResults"/> через <see cref="ISegmentedArc.SetSteadyProfile"/>. Затраты O(S).
+    /// </remarks>
+    public void AddSegments(long arcId, IArcModel model, ISegmentedArc pipe, int start, int end)
+    {
+        Guard.IsNotNull(model);
+        Guard.IsNotNull(pipe);
+        Guard.IsInRange(start, 0, NodeCount);
+        Guard.IsInRange(end, 0, NodeCount);
+        var count = pipe.SegmentCount;
+        var points = new int[count + 1];
+        points[0] = start;
+        points[count] = end;
+        var (startPressure, endPressure) = (_pressures[start], _pressures[end]);
+        for (var k = 1; k < count; k++)
+        {
+            var pressure = pipe.HasProfile
+                ? pipe.GetPointPressure(k)
+                : startPressure + (endPressure - startPressure) * k / count;
+            points[k] = AddNode(null, known: false, pressure, 0);
+        }
+
+        var firstBranch = _branches.Count;
+        for (var k = 0; k < count; k++)
+        {
+            var flow = pipe.HasProfile ? pipe.GetSegmentMassFlowRate(k) : model.InletFlow.MassFlowRate;
+            AddBranch(new SegmentBranch(points[k], points[k + 1], arcId, pipe, k), flow);
+        }
+
+        _modelArcs.Add((arcId, model));
+        _pipes.Add(new SegmentedPipe(model, pipe, points, firstBranch));
+    }
+
+    private int AddNode(Node? node, bool known, double pressure, double externalFlow)
+    {
+        _graphNodes.Add(node);
+        _known.Add(known);
+        _pressures.Add(pressure);
+        _externalFlows.Add(externalFlow);
+        return _pressures.Count - 1;
+    }
+
+    /// <summary>Сохраняет давление расчётного узла после успешного расчёта.</summary>
+    internal void SetPressure(int i, double pressure) => _pressures[i] = pressure;
+
+    /// <summary>Сохраняет внешний расход (реакцию) узла после успешного расчёта.</summary>
+    internal void SetExternalFlow(int i, double flow) => _externalFlows[i] = flow;
+
+    /// <summary>Сохраняет расход арки после успешного расчёта.</summary>
+    internal void SetBranchFlow(int b, double flow) => _branchFlows[b] = flow;
+
+    /// <summary>Записывает результат расчёта в модели графа.</summary>
+    /// <remarks>
+    /// Узлы графа получают давление и внешний расход в <see cref="INodeModel.CalcFlow"/>, модели
+    /// <see cref="ModelBranch"/> — давления концов и расход, трубы <see cref="ISegmentedArc"/> — профиль через
+    /// <see cref="ISegmentedArc.SetSteadyProfile"/> и концевые состояния: давления крайних точек и расход
+    /// первого сегмента на обоих концах. Дополнительные узлы и <see cref="LinearBranch"/> никуда не пишутся.
+    /// Значения проверены решателем, поэтому метод не бросает исключений. Затраты O(N + M + S).
+    /// </remarks>
+    public void WriteResults()
+    {
+        for (var i = 0; i < Graph.Nodes.Count; i++)
+        {
+            var model = _graphNodes[i]!.Model!;
+            model.CalcFlow = model.CalcFlow with { Pressure = _pressures[i], MassFlowRate = _externalFlows[i] };
+        }
+
+        for (var b = 0; b < _branches.Count; b++)
+            if (_branches[b] is ModelBranch branch)
+                branch.Write(_pressures[branch.Start], _pressures[branch.End], _branchFlows[b]);
+
+        foreach (var pipe in _pipes)
+        {
+            var count = pipe.Points.Length - 1;
+            var pressures = new double[count + 1];
+            var flows = new double[count];
+            for (var k = 0; k <= count; k++)
+                pressures[k] = _pressures[pipe.Points[k]];
+            for (var k = 0; k < count; k++)
+                flows[k] = _branchFlows[pipe.FirstBranch + k];
+            pipe.Segments.SetSteadyProfile(pressures, flows);
+
+            // Ends share one flow: transport and diagnostics require equal end rates on an arc.
+            pipe.Model.InletFlow = pipe.Model.InletFlow with { Pressure = pressures[0], MassFlowRate = flows[0] };
+            pipe.Model.OutletFlow = pipe.Model.OutletFlow with { Pressure = pressures[count], MassFlowRate = flows[0] };
+        }
+    }
+
+    private sealed record SegmentedPipe(IArcModel Model, ISegmentedArc Segments, int[] Points, int FirstBranch);
+}

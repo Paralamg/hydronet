@@ -44,6 +44,45 @@ public class BoundaryNodeTests
         Assert.Catch<ArgumentException>(() => ConsumerModel.FromMassFlowRate(2, 17, value));
     }
 
+    [Test]
+    public void SetBoundaryKeepsType()
+    {
+        var producerP = ProducerModel.FromPressure(1, 500_000, Oil.Mixture, 300);
+        var consumerP = ConsumerModel.FromPressure(2, 200_000);
+        var producerQ = ProducerModel.FromMassFlowRate(3, 17, Oil.Mixture, 310, 250_000);
+        var consumerQ = ConsumerModel.FromMassFlowRate(4, 17, 200_000);
+        var calc = new Flow(123_456, 7);
+        consumerQ.CalcFlow = calc;
+
+        producerP.SetBoundary(600_000);
+        consumerP.SetBoundary(210_000);
+        producerQ.SetBoundary(20);
+        consumerQ.SetBoundary(25);
+
+        Assert.That(producerP.BorderType, Is.EqualTo(NodeBorderType.Pressure));
+        Assert.That(producerP.Flow, Is.EqualTo(new Flow(600_000, 0, 300, Oil.Mixture)));
+        Assert.That(consumerP.BorderType, Is.EqualTo(NodeBorderType.Pressure));
+        Assert.That(consumerP.Flow, Is.EqualTo(new Flow(210_000, 0)));
+        Assert.That(producerQ.BorderType, Is.EqualTo(NodeBorderType.MassFlowRate));
+        Assert.That(producerQ.Flow, Is.EqualTo(new Flow(250_000, 20, 310, Oil.Mixture)));
+        Assert.That(consumerQ.BorderType, Is.EqualTo(NodeBorderType.MassFlowRate));
+        Assert.That(consumerQ.Flow, Is.EqualTo(new Flow(200_000, -25)));
+        Assert.That(consumerQ.CalcFlow, Is.EqualTo(calc));
+
+        foreach (var value in new[] { double.NaN, double.PositiveInfinity, -1 })
+        {
+            Assert.Catch<ArgumentException>(() => producerP.SetBoundary(value));
+            Assert.Catch<ArgumentException>(() => consumerP.SetBoundary(value));
+            Assert.Catch<ArgumentException>(() => producerQ.SetBoundary(value));
+            Assert.Catch<ArgumentException>(() => consumerQ.SetBoundary(value));
+        }
+
+        Assert.Catch<ArgumentException>(() => producerP.SetBoundary(0));
+        Assert.Catch<ArgumentException>(() => consumerP.SetBoundary(0));
+        Assert.That(producerP.Flow.Pressure, Is.EqualTo(600_000));
+        Assert.That(consumerQ.Flow.MassFlowRate, Is.EqualTo(-25));
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public void StaticSolverBalancesSupplyAndDemand(bool pressureAtProducer)
