@@ -42,4 +42,8 @@ public interface ISegmentedArc
     /// <param name="pointPressures">Давления в N+1 точках, Па, положительные.</param>
     /// <param name="segmentMassFlowRates">Массовые расходы N сегментов, кг/с.</param>
     void SetSteadyProfile(IReadOnlyList<double> pointPressures, IReadOnlyList<double> segmentMassFlowRates);
+
+    /// <summary>Возвращает дугу в состояние без профиля: <see cref="HasProfile"/> становится <see langword="false"/>.</summary>
+    /// <remarks>Используется при откате неудачного расчёта. Повторный вызов без профиля ничего не меняет.</remarks>
+    void ClearProfile();
 }

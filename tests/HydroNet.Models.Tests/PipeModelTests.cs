@@ -267,6 +267,24 @@ public class PipeModelTests
     }
 
     [Test]
+    public void ClearProfileReturnsToNoProfile()
+    {
+        var pipe = CreateSegmented(250);
+        pipe.SetSteadyProfile([5e6, 4e6, 3e6, 2e6, 1e6], [10, 20, 40, 30]);
+
+        pipe.ClearProfile();
+
+        Assert.That(pipe.HasProfile, Is.False);
+        Assert.That(pipe.Pressures, Is.Empty);
+        Assert.That(pipe.MassFlowRates, Is.Empty);
+        Assert.Throws<InvalidOperationException>(() => pipe.GetPointPressure(0));
+        Assert.Throws<InvalidOperationException>(() => pipe.GetSegmentMassFlowRate(0));
+        Assert.That(pipe.ClearProfile, Throws.Nothing);
+        pipe.SetSteadyProfile([5e6, 4e6, 3e6, 2e6, 1e6], [1, 1, 1, 1]);
+        Assert.That(pipe.HasProfile, Is.True);
+    }
+
+    [Test]
     public void SteadyProfileValidated()
     {
         var pipe = CreateSegmented(500);

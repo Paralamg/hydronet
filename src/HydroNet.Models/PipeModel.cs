@@ -248,4 +248,14 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
         _massFlowRates = pointFlow;
         _hasProfile = true;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Очищает <see cref="Pressures"/> и <see cref="MassFlowRates"/>.</remarks>
+    public void ClearProfile()
+    {
+        _pressures = [];
+        _massFlowRates = [];
+        _segmentFlow = [];
+        _hasProfile = false;
+    }
 }

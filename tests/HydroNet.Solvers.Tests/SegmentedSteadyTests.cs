@@ -1,4 +1,6 @@
+using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Solvers;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models;
 using HydroNet.Network;
@@ -139,6 +141,50 @@ public class SegmentedSteadyTests
         Assert.That(Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate), Is.EqualTo(flows));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void StaticFailureRestoresProfile(bool hadProfile)
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, 300));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(2, 0));
+        var sink = ConsumerModel.FromMassFlowRate(3, 1);
+        graph.AddNode(sink);
+        var pipe = new PipeModel(713, Horizontal(100, 20));
+        var hook = new HookArc(714, 100);
+        graph.AddArc(pipe, 1, 2);
+        graph.AddArc(hook, 2, 3);
+        var solver = new StaticSolver(new GraphInitializer(Properties), new HydraulicSolver(), new TransportSolver(Properties));
+        if (hadProfile)
+        {
+            solver.Solve(graph);
+            sink.SetBoundary(2);
+        }
+        var pressures = pipe.Pressures.ToArray();
+        var flows = pipe.HasProfile
+            ? Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate).ToArray()
+            : [];
+        var before = States(graph);
+        using var cts = new CancellationTokenSource();
+        hook.OnTransport = () =>
+        {
+            // The hydraulic pass has already stored a new profile when transport starts.
+            Assert.That(pipe.HasProfile, Is.True);
+            Assert.That(pipe.GetSegmentMassFlowRate(0), Is.EqualTo(hadProfile ? 2 : 1).Within(1e-8));
+            cts.Cancel();
+        };
+
+        Assert.Throws<OperationCanceledException>(() => solver.Solve(graph, null, cts.Token));
+
+        Assert.That(States(graph), Is.EqualTo(before));
+        Assert.That(pipe.HasProfile, Is.EqualTo(hadProfile));
+        Assert.That(pipe.Pressures, Is.EqualTo(pressures));
+        if (hadProfile)
+            Assert.That(Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate), Is.EqualTo(flows));
+        else
+            Assert.That(pipe.MassFlowRates, Is.Empty);
+    }
+
     private static PipeGeometry Horizontal(double length, double segmentLength) =>
         new(length, D, 0, segmentLength, [new ElevationPoint(0, 0), new ElevationPoint(length, 0)]);
 
@@ -159,5 +205,21 @@ public class SegmentedSteadyTests
         pipe.InletFlow = new Flow(Pin, 0, 300, Mix).Bind(Properties);
         pipe.OutletFlow = pipe.InletFlow;
         return (graph, pipe);
+    }
+
+    private sealed class HookArc(long id, double resistance) : IArcModel, IHydraulicSolver
+    {
+        public Action? OnTransport { get; set; }
+        public long Id => id;
+        public Flow InletFlow { get; set; }
+        public Flow OutletFlow { get; set; }
+        public ArcParameters SolveHydraulic() => new(
+            InletFlow.Pressure - OutletFlow.Pressure - resistance * InletFlow.MassFlowRate, 1, -1, -resistance);
+        public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
+        public double GetOutletTemperature(double inletTemperature)
+        {
+            OnTransport?.Invoke();
+            return inletTemperature;
+        }
     }
 }
