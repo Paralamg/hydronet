@@ -211,6 +211,35 @@ public class WavePipeTests
         Assert.Throws<InvalidOperationException>(() => pipe.CompleteStep(2e6, 310, 1.5e6, 290));
     }
 
+    [Test]
+    public void PressuresAndFlowsAreSnapshotsUnaffectedBySteps()
+    {
+        var (_, pipe) = Steady(Horizontal(10_000, 1000), 300, Oil, Wall);
+        pipe.FreezeProperties();
+        var pressures = pipe.Pressures;
+        var flows = pipe.MassFlowRates;
+        var pressuresBefore = pressures.ToArray();
+        var flowsBefore = flows.ToArray();
+
+        for (var step = 0; step < 3; step++)
+        {
+            pipe.PrepareStep(pipe.GetMaxTimeStep());
+            pipe.CompleteStep(2e6, 310, 1.5e6, 290);
+        }
+
+        Assert.That(pipe.Pressures, Is.Not.EqualTo(pressuresBefore));
+        Assert.That(pressures, Is.EqualTo(pressuresBefore));
+        Assert.That(flows, Is.EqualTo(flowsBefore));
+    }
+
+    [Test]
+    public void TooManySegmentsRejected()
+    {
+        var geometry = new PipeGeometry(1000, Diameter, Roughness, 1e-9,
+            [new ElevationPoint(0, 0), new ElevationPoint(1000, 0)]);
+        Assert.Throws<ArgumentException>(() => new PipeModel(1, geometry, PipeMode.Wave, Wall));
+    }
+
     /// <summary>
     /// Runs 200 steps with both ends closed by their unchanged steady pressures through the end arcs
     /// G_in = (p_in − C⁻)/R and G_out = (C⁺ − p_out)/R and checks that the profile does not move.

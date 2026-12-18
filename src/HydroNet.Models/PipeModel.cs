@@ -17,6 +17,9 @@ namespace HydroNet.Models;
 /// </remarks>
 public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization, ISegmentedArc, IWaveArc
 {
+    /// <summary>Максимально допустимое число сегментов сетки трубы.</summary>
+    public const int MaxSegmentCount = int.MaxValue / 4;
+
     private readonly double _diameter;
     private readonly double _area;
     private readonly double _length;
@@ -57,7 +60,7 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
     /// <param name="mode">Режим расчёта трубы.</param>
     /// <param name="wall">Параметры стенки; необязательны для сквозной модели.</param>
     /// <param name="resistanceMultiplier">Безразмерный множитель коэффициента сопротивления.</param>
-    /// <exception cref="ArgumentException">Параметры геометрии, стенки или режима недопустимы.</exception>
+    /// <exception cref="ArgumentException">Параметры геометрии, стенки или режима недопустимы, в том числе число сегментов превышает <see cref="MaxSegmentCount"/>.</exception>
     /// <remarks>Затраты O(N + K) на построение сетки и интерполяцию высот по K точкам профиля.</remarks>
     public PipeModel(long id, PipeGeometry geometry, PipeMode mode = PipeMode.QuasiSteady,
         PipeWall? wall = null, double resistanceMultiplier = 1.0)
@@ -96,7 +99,9 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
         _roughness = geometry.EquivalentRoughness;
         _resistanceMultiplier = resistanceMultiplier;
 
-        var count = Math.Max(1, (int)Math.Ceiling(_length / geometry.SegmentLength - 1e-12));
+        var rawCount = Math.Ceiling(_length / geometry.SegmentLength - 1e-12);
+        Guard.IsTrue(rawCount <= MaxSegmentCount, nameof(geometry));
+        var count = Math.Max(1, (int)rawCount);
         SegmentCount = count;
         _segmentLength = _length / count;
         _coordinates = new double[count + 1];
@@ -132,14 +137,18 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
     /// <summary>Высотные отметки N+1 точек сетки, м.</summary>
     public IReadOnlyList<double> Heights => _heights;
 
-    /// <summary>Давления в N+1 точках принятого слоя, Па. Пусто до первого <see cref="SetSteadyProfile"/>.</summary>
-    public IReadOnlyList<double> Pressures => _pressures;
+    /// <summary>
+    /// Давления в N+1 точках принятого слоя, Па. Пусто до первого <see cref="SetSteadyProfile"/>.
+    /// Возвращает копию, снятую в момент вызова (O(N)); последующие шаги её не меняют.
+    /// </summary>
+    public IReadOnlyList<double> Pressures => (double[])_pressures.Clone();
 
     /// <summary>
     /// Массовые расходы в N+1 точках принятого слоя, кг/с: на концах — расход соседнего сегмента,
     /// во внутренних точках — среднее соседних сегментов. Пусто до первого <see cref="SetSteadyProfile"/>.
+    /// Возвращает копию, снятую в момент вызова (O(N)); последующие шаги её не меняют.
     /// </summary>
-    public IReadOnlyList<double> MassFlowRates => _massFlowRates;
+    public IReadOnlyList<double> MassFlowRates => (double[])_massFlowRates.Clone();
 
     /// <inheritdoc/>
     public bool HasProfile => _hasProfile;
