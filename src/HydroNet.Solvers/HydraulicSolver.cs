@@ -3,6 +3,7 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
 using HydroNet.Numerics;
+using HydroNet.Solvers.Network;
 using MathNet.Numerics.LinearAlgebra;
 using MathNet.Numerics.LinearAlgebra.Double;
 
@@ -11,28 +12,28 @@ namespace HydroNet.Solvers;
 /// <summary>Решает стационарную гидравлическую задачу методом глобального градиента.</summary>
 public sealed class HydraulicSolver
 {
-    private Dictionary<Node, int> _nodeRows = new();
-    private Dictionary<Node, int> _knownFlowRows = new();
+    /// <summary>Строка узла среди узлов с заданным расходом или −1 для заданного давления, по индексу расчётного узла.</summary>
+    private int[] _knownFlowRows = [];
 
-    /// <summary>Узлы в порядке добавления в <see cref="Graph"/>.</summary>
-    private IReadOnlyList<Node> Nodes { get; set; } = [];
+    /// <summary>Расчётное представление текущего вызова.</summary>
+    private ComputationalNetwork? _network;
 
-    /// <summary>Дуги в порядке добавления в <see cref="Graph"/>.</summary>
-    private IReadOnlyList<Arc> Arcs { get; set; } = [];
+    /// <summary>Арки расчётного представления в порядке добавления.</summary>
+    private IReadOnlyList<Branch> Arcs { get; set; } = [];
 
-    /// <summary>Узлы с заданным расходом в порядке следования в <see cref="Nodes"/>.</summary>
-    private IReadOnlyList<Node> NodesWithKnownFlow { get; set; } = [];
+    /// <summary>Индексы расчётных узлов с заданным расходом в порядке возрастания.</summary>
+    private IReadOnlyList<int> NodesWithKnownFlow { get; set; } = [];
 
-    /// <summary>Число узлов.</summary>
-    private int NodesCount => Nodes.Count;
+    /// <summary>Число расчётных узлов.</summary>
+    private int NodesCount { get; set; }
 
-    /// <summary>Число дуг.</summary>
+    /// <summary>Число расчётных арок.</summary>
     private int ArcsCount => Arcs.Count;
 
     /// <summary>Число узлов с заданным расходом.</summary>
     private int NodesWithKnownFlowCount => NodesWithKnownFlow.Count;
 
-    /// <summary>Вектор абсолютных давлений в Па в порядке <see cref="Nodes"/>.</summary>
+    /// <summary>Вектор абсолютных давлений в Па в порядке расчётных узлов.</summary>
     private Vector<double> NodesPressure { get; set; } = new DenseVector(0);
 
     /// <summary>Вектор абсолютных давлений в Па в порядке <see cref="NodesWithKnownFlow"/>.</summary>
@@ -69,13 +70,19 @@ public sealed class HydraulicSolver
     /// При двух заданных давлениях и нулевой невязке поправка не нужна.
     /// Для сходимости проверяются невязки и поправки давлений и расходов.
     /// Каждая поправка по свободным давлениям требует LU-разложения узловой матрицы.
-    /// При отказе или отмене исходные расчётные состояния восстанавливаются.
-    /// Один экземпляр решателя предназначен для последовательных вызовов.
+    /// Труба <see cref="ISegmentedArc"/> из N сегментов решается как N арок с N − 1 внутренними узлами в той же
+    /// системе: размер узловой матрицы растёт на N − 1, а давления внутренних точек и расходы сегментов
+    /// сохраняются как стационарный профиль через <see cref="ISegmentedArc.SetSteadyProfile"/>.
+    /// Начальные значения внутренних точек берутся из прежнего профиля, если он задан.
+    /// Концам трубы записываются давления крайних точек и расход первого сегмента.
+    /// При отказе или отмене исходные расчётные состояния восстанавливаются, профиль не меняется.
+    /// Граф не меняет топологию. Один экземпляр решателя предназначен для последовательных вызовов.
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// Недопустимые допуски, модель дуги не поддерживает <see cref="IHydraulicSolver"/>, у дуги или узла нет модели,
-    /// в связной компоненте нет узла с заданным давлением, задан неконечный расход или неположительное давление,
-    /// на концах дуги разные температуры или составы, состав не привязан к модели среды или несовместим с её каталогом.
+    /// Недопустимые допуски, модель дуги не поддерживает ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>,
+    /// у дуги или узла нет модели, в связной компоненте нет узла с заданным давлением, задан неконечный расход
+    /// или неположительное давление, на концах дуги разные температуры или составы, состав не привязан к модели
+    /// среды или несовместим с её каталогом.
     /// </exception>
     /// <exception cref="InvalidOperationException">Не удалось вычислить допустимую поправку или достичь заданной точности.</exception>
     /// <exception cref="OperationCanceledException">Расчёт отменён через <paramref name="token"/>.</exception>
@@ -85,22 +92,42 @@ public sealed class HydraulicSolver
         options ??= new HydraulicOptions();
         ValidateOptions(options);
 
-        Initialize(graph);
-        CheckPressureBoundaries();
-        CloneConditionsFromGraph();
+        var network = ComputationalNetwork.BuildSteady(graph);
+        Solve(network, options, token);
+        network.WriteResults();
+    }
 
-        var original = GraphSnapshot.Capture(graph);
+    /// <summary>Решает МГГ над расчётным представлением и сохраняет давления, расходы арок и реакции в нём.</summary>
+    /// <param name="network">Расчётное представление; его граф не меняет топологию.</param>
+    /// <param name="options">Допуски и предел итераций.</param>
+    /// <param name="token">Токен отмены расчёта.</param>
+    /// <remarks>
+    /// Алгоритм тот же, что у <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>. Во время итераций
+    /// <see cref="ModelBranch"/> пишут состояния своих моделей. При ошибке или отмене состояния графа
+    /// восстанавливаются, а <paramref name="network"/> не меняется. Результат в граф пишет
+    /// <see cref="ComputationalNetwork.WriteResults"/>; все проверки конечности выполнены здесь.
+    /// </remarks>
+    internal void Solve(ComputationalNetwork network, HydraulicOptions options, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        ValidateOptions(options);
+
+        Initialize(network);
+        CheckPressureBoundaries();
+        CloneConditionsFromNetwork();
+
+        var original = GraphSnapshot.Capture(network.Graph);
 
         try
         {
-            UpdateArcConditions();
             SolveHydraulic(options, token);
             token.ThrowIfCancellationRequested();
-            UpdateNodeConditions();
+            var reactions = GetReactions();
+            CommitResults(reactions);
         }
         catch
         {
-            original.Restore(graph);
+            original.Restore(network.Graph);
             throw;
         }
     }
@@ -128,10 +155,13 @@ public sealed class HydraulicSolver
     /// Один вызов <see cref="IHydraulicSolver.SolveHydraulic"/> на дугу с равными расходами на концах и
     /// O(N + M) операций для N узлов и M дуг помимо проверки составов на концах дуг.
     /// Обход не прерывается на первой дуге с неравными расходами, поэтому невязка давления учитывает все дуги.
+    /// Труба <see cref="ISegmentedArc"/> проверяется по профилю: закон каждого сегмента, совпадение крайних
+    /// точек с концами трубы и баланс во внутренних точках, O(S) для S сегментов. Расход концов должен
+    /// совпадать с расходом первого сегмента. Многосегментная труба без профиля не проходит проверку.
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// Граф пуст, модель дуги не поддерживает <see cref="IHydraulicSolver"/>, у дуги или узла нет модели,
-    /// у узла неизвестный тип граничного условия, на концах дуги разные температуры или составы,
+    /// Граф пуст, модель дуги не поддерживает ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>,
+    /// у дуги или узла нет модели, у узла неизвестный тип граничного условия, на концах дуги разные температуры или составы,
     /// состав не привязан к модели среды или несовместим с её каталогом.
     /// </exception>
     public bool CheckResiduals(Graph graph, HydraulicOptions options)
@@ -156,10 +186,11 @@ public sealed class HydraulicSolver
         bool inconsistentMass = false;
         foreach (var arc in graph.Arcs)
         {
-            if (arc.Model is not IHydraulicSolver equation)
+            var segmented = arc.Model as ISegmentedArc;
+            if (segmented is null && arc.Model is not IHydraulicSolver)
                 throw new ArgumentException($"Модель дуги {arc.Id} не поддерживает стационарный расчёт.");
 
-            var inlet = arc.Model.InletFlow;
+            var inlet = arc.Model!.InletFlow;
             var outlet = arc.Model.OutletFlow;
             ValidateArcState(arc.Id, inlet, outlet);
             if (arc.Start.Model is null || arc.End.Model is null)
@@ -174,8 +205,25 @@ public sealed class HydraulicSolver
                 inconsistentMass = true;
                 continue;
             }
-            pressure = Math.Max(pressure, Math.Abs(equation.SolveHydraulic().Factor));
-            AddArcFlow(balances, rows, arc, inlet.MassFlowRate);
+
+            if (segmented is null)
+            {
+                pressure = Math.Max(pressure, Math.Abs(((IHydraulicSolver)arc.Model).SolveHydraulic().Factor));
+                AddArcFlow(balances, rows, arc, inlet.MassFlowRate);
+                continue;
+            }
+
+            var (segmentPressure, segmentMass, consistent) = MeasureSegments(segmented, inlet, outlet);
+            pressure = Math.Max(pressure, segmentPressure);
+            mass = Math.Max(mass, segmentMass);
+            inconsistentMass |= !consistent;
+            if (consistent && arc.Start != arc.End)
+            {
+                // Node balances see the flows of the first and the last segment, as in the nodal system.
+                var count = segmented.SegmentCount;
+                balances[rows[arc.Start]].Add(-(segmented.HasProfile ? segmented.GetSegmentMassFlowRate(0) : inlet.MassFlowRate));
+                balances[rows[arc.End]].Add(segmented.HasProfile ? segmented.GetSegmentMassFlowRate(count - 1) : inlet.MassFlowRate);
+            }
         }
 
         for (int i = 0; i < graph.Nodes.Count; i++)
@@ -193,67 +241,119 @@ public sealed class HydraulicSolver
         return new(pressure, inconsistentMass ? double.PositiveInfinity : mass);
     }
 
+    /// <summary>
+    /// Проверяет сегменты трубы по профилю: невязки законов, совпадение крайних точек с концами трубы
+    /// и баланс во внутренних точках.
+    /// </summary>
+    /// <returns>
+    /// Невязки давления, Па, и массы во внутренних точках, кг/с, и признак согласованности расходов концов
+    /// с расходами крайних сегментов. Без профиля труба из одного сегмента проверяется по концам,
+    /// а многосегментная даёт бесконечную невязку давления.
+    /// </returns>
+    private static (double Pressure, double Mass, bool Consistent) MeasureSegments(ISegmentedArc pipe, Flow inlet, Flow outlet)
+    {
+        var count = pipe.SegmentCount;
+        if (!pipe.HasProfile)
+        {
+            if (count != 1)
+                return (double.PositiveInfinity, 0, true);
+            return (Math.Abs(pipe.SolveSegment(0, inlet.Pressure, outlet.Pressure, inlet.MassFlowRate).Factor), 0, true);
+        }
+
+        double pressure = Math.Max(Math.Abs(pipe.GetPointPressure(0) - inlet.Pressure),
+            Math.Abs(pipe.GetPointPressure(count) - outlet.Pressure));
+        double mass = 0;
+        var consistent = pipe.GetSegmentMassFlowRate(0) == inlet.MassFlowRate;
+        for (var k = 0; k < count; k++)
+        {
+            var flow = pipe.GetSegmentMassFlowRate(k);
+            if (!double.IsFinite(flow))
+                consistent = false;
+            pressure = Math.Max(pressure, Math.Abs(pipe.SolveSegment(k, pipe.GetPointPressure(k),
+                pipe.GetPointPressure(k + 1), flow).Factor));
+            if (k > 0)
+                mass = Math.Max(mass, Math.Abs(pipe.GetSegmentMassFlowRate(k - 1) - flow));
+        }
+
+        return (pressure, mass, consistent);
+    }
+
     private void CheckPressureBoundaries()
     {
         Guard.IsGreaterThan(NodesCount, 0);
-        var neighbors = Nodes.ToDictionary(node => node, _ => new List<Node>());
+        var neighbors = new List<int>[NodesCount];
+        for (var i = 0; i < NodesCount; i++)
+            neighbors[i] = [];
         foreach (var arc in Arcs)
         {
             neighbors[arc.Start].Add(arc.End);
             neighbors[arc.End].Add(arc.Start);
         }
 
-        var visited = Nodes.Where(node => !_knownFlowRows.ContainsKey(node)).ToHashSet();
-        var pending = new Queue<Node>(visited);
+        var visited = new bool[NodesCount];
+        var pending = new Queue<int>();
+        for (var i = 0; i < NodesCount; i++)
+            if (_knownFlowRows[i] < 0)
+            {
+                visited[i] = true;
+                pending.Enqueue(i);
+            }
+
         while (pending.TryDequeue(out var node))
         {
             foreach (var neighbor in neighbors[node])
-                if (visited.Add(neighbor))
+                if (!visited[neighbor])
+                {
+                    visited[neighbor] = true;
                     pending.Enqueue(neighbor);
+                }
         }
 
-        var unanchored = Nodes.FirstOrDefault(node => !visited.Contains(node));
-        if (unanchored is not null)
-            throw new ArgumentException($"В компоненте узла {unanchored.Id} нет заданного давления.");
+        var unanchored = Array.IndexOf(visited, false);
+        if (unanchored >= 0)
+            throw new ArgumentException($"В компоненте узла {NodeLabel(unanchored)} нет заданного давления.");
     }
 
-    private void CloneConditionsFromGraph()
+    /// <summary>Идентификатор узла графа или «#индекс (дуга id)» для дополнительного расчётного узла.</summary>
+    private string NodeLabel(int index)
     {
+        if (_network!.GraphNode(index) is { } node)
+            return node.Id.ToString();
+        var owner = Arcs.FirstOrDefault(arc => arc.Start == index || arc.End == index);
+        return owner is null ? $"#{index}" : $"#{index} (дуга {owner.ArcId})";
+    }
+
+    private void CloneConditionsFromNetwork()
+    {
+        var network = _network!;
         for (var index = 0; index < NodesCount; index++)
         {
-            var node = Nodes[index];
-            var condition = node.Model!.Flow;
-            var pressure = condition.Pressure;
-            if (_knownFlowRows.TryGetValue(node, out var row))
+            var pressure = network.Pressure(index);
+            var row = _knownFlowRows[index];
+            if (row >= 0)
             {
-                pressure = node.Model.CalcFlow.Pressure;
-
-                if (!double.IsFinite(condition.MassFlowRate))
-                    throw new ArgumentException($"У узла {node.Id} задан неконечный расход.");
+                var flow = network.ExternalFlow(index);
+                if (!double.IsFinite(flow))
+                    throw new ArgumentException($"У узла {NodeLabel(index)} задан неконечный расход.");
 
                 NodePressureFromFlowRate[row] = pressure;
-                NodeFlowRateFromFlowRate[row] = condition.MassFlowRate;
+                NodeFlowRateFromFlowRate[row] = flow;
             }
 
             if (!double.IsFinite(pressure) || pressure <= 0)
-                throw new ArgumentException($"У узла {node.Id} требуется положительное конечное давление.");
+                throw new ArgumentException($"У узла {NodeLabel(index)} требуется положительное конечное давление.");
 
             NodesPressure[index] = pressure;
         }
 
+        foreach (var (id, model) in network.ModelArcs)
+            ValidateArcState(id, model.InletFlow, model.OutletFlow);
+
         for (var index = 0; index < ArcsCount; index++)
         {
-            var arc = Arcs[index];
-            if (arc.Model is not IHydraulicSolver)
-                throw new ArgumentException($"Модель дуги {arc.Id} не поддерживает стационарный расчёт.");
-
-            var inlet = arc.Model.InletFlow;
-            var outlet = arc.Model.OutletFlow;
-            ValidateArcState(arc.Id, inlet, outlet);
-
-            var flowRate = inlet.MassFlowRate;
+            var flowRate = network.BranchFlow(index);
             if (!double.IsFinite(flowRate))
-                throw new ArgumentException($"У дуги {arc.Id} задан неконечный начальный расход.");
+                throw new ArgumentException($"У дуги {Arcs[index].ArcId} задан неконечный начальный расход.");
 
             _arcFlowRates[index] = flowRate;
         }
@@ -337,7 +437,6 @@ public sealed class HydraulicSolver
 
             CorrectPressures(pressureCorrection);
             CorrectFlowRate(flowCorrection);
-            UpdateArcConditions();
         }
 
         throw new InvalidOperationException($"МГГ не достиг заданной точности. Лимит итераций: {options.MaxIterations}.");
@@ -348,14 +447,13 @@ public sealed class HydraulicSolver
         for (var index = 0; index < ArcsCount; index++)
         {
             var arc = Arcs[index];
-            var model = (IHydraulicSolver)arc.Model!;
-            var parameters = model.SolveHydraulic();
+            var parameters = arc.Solve(NodesPressure[arc.Start], NodesPressure[arc.End], _arcFlowRates[index]);
             if (!double.IsFinite(parameters.Factor) ||
                 !double.IsFinite(parameters.InletPressureDerivative) ||
                 !double.IsFinite(parameters.OutletPressureDerivative) ||
                 !double.IsFinite(parameters.FlowRateDerivative))
             {
-                throw new InvalidOperationException($"У дуги {arc.Id} неконечная невязка или производная.");
+                throw new InvalidOperationException($"У дуги {arc.ArcId} неконечная невязка или производная.");
             }
 
             _functions[index] = parameters.Factor;
@@ -371,7 +469,7 @@ public sealed class HydraulicSolver
         for (var index = 0; index < ArcsCount; index++)
         {
             var arc = Arcs[index];
-            var fixedPressures = !_knownFlowRows.ContainsKey(arc.Start) && !_knownFlowRows.ContainsKey(arc.End);
+            var fixedPressures = _knownFlowRows[arc.Start] < 0 && _knownFlowRows[arc.End] < 0;
             var residual = Math.Abs(_functions[index]);
             var slope = _flowRateDerivative[index];
             if (fixedPressures && residual == 0)
@@ -386,18 +484,17 @@ public sealed class HydraulicSolver
             {
                 // Масштаб округления давлений ограничивает точность гидростатического баланса.
                 // Полный допуск по давлению здесь скрыл бы реальные малые расходы.
-                var pressure = Math.Max(arc.Model!.InletFlow.Pressure, arc.Model.OutletFlow.Pressure);
-                var roundoff = Math.Max(double.Epsilon, Math.ScaleB(pressure, -53));
+                var (startPressure, endPressure) = (NodesPressure[arc.Start], NodesPressure[arc.End]);
+                var roundoff = Math.Max(double.Epsilon, Math.ScaleB(Math.Max(startPressure, endPressure), -53));
                 if (fixedPressures && residual <= Math.Min(options.PressureAccuracy, roundoff))
                     continue;
 
-                if (arc.Model is IZeroFlowLinearization model)
-                    slope = model.GetZeroFlowSlope(Math.Max(residual, roundoff));
+                slope = arc.ZeroFlowSlope(startPressure, endPressure, Math.Max(residual, roundoff)) ?? slope;
             }
 
             var inverseDerivative = 1.0 / slope;
             if (!double.IsFinite(inverseDerivative) || inverseDerivative == 0)
-                throw new InvalidOperationException($"У дуги {Arcs[index].Id} нельзя обратить производную по расходу.");
+                throw new InvalidOperationException($"У дуги {arc.ArcId} нельзя обратить производную по расходу.");
 
             inverseJacobian[index, index] = inverseDerivative;
         }
@@ -421,11 +518,19 @@ public sealed class HydraulicSolver
         sums[rows[arc.End]].Add(rate);
     }
 
+    private static void AddBranchFlow(CompensatedSum[] sums, Branch arc, double rate)
+    {
+        if (arc.Start == arc.End)
+            return;
+        sums[arc.Start].Add(-rate);
+        sums[arc.End].Add(rate);
+    }
+
     private CompensatedSum[] SumArcFlows()
     {
         var sums = new CompensatedSum[NodesCount];
         for (int i = 0; i < ArcsCount; i++)
-            AddArcFlow(sums, _nodeRows, Arcs[i], _arcFlowRates[i]);
+            AddBranchFlow(sums, Arcs[i], _arcFlowRates[i]);
         return sums;
     }
 
@@ -435,7 +540,7 @@ public sealed class HydraulicSolver
         var balance = new DenseVector(NodesWithKnownFlowCount);
         for (int row = 0; row < NodesWithKnownFlowCount; row++)
         {
-            var sum = sums[_nodeRows[NodesWithKnownFlow[row]]];
+            var sum = sums[NodesWithKnownFlow[row]];
             sum.Add(NodeFlowRateFromFlowRate[row]);
             balance[row] = sum.Value;
         }
@@ -460,9 +565,9 @@ public sealed class HydraulicSolver
             var node = NodesWithKnownFlow[row];
             var pressure = NodePressureFromFlowRate[row];
             if (!double.IsFinite(pressure) || pressure <= 0)
-                throw new InvalidOperationException($"Поправка дала недопустимое давление в узле {node.Id}.");
+                throw new InvalidOperationException($"Поправка дала недопустимое давление в узле {NodeLabel(node)}.");
 
-            NodesPressure[_nodeRows[node]] = pressure;
+            NodesPressure[node] = pressure;
         }
     }
 
@@ -487,78 +592,64 @@ public sealed class HydraulicSolver
         return true;
     }
 
-    private void UpdateNodeConditions()
+    /// <summary>Вычисляет реакции узлов с заданным давлением по расходам всех арок.</summary>
+    /// <returns>Внешний расход по индексу расчётного узла, кг/с; для узлов с заданным расходом не используется.</returns>
+    private double[] GetReactions()
     {
         var sums = SumArcFlows();
-
+        var reactions = new double[NodesCount];
         for (var index = 0; index < NodesCount; index++)
         {
-            var model = Nodes[index].Model!;
-            // Для заданного расхода невязка проверена отдельно, само задание не округляем до −BG.
-            var flow = model.BorderType == NodeBorderType.Pressure ? -sums[index].Value : model.Flow.MassFlowRate;
+            if (_knownFlowRows[index] >= 0)
+                continue;
+            var flow = -sums[index].Value;
             if (!double.IsFinite(flow))
                 throw new InvalidOperationException("Расчёт дал неконечный внешний расход.");
-            model.CalcFlow = model.CalcFlow with { Pressure = NodesPressure[index], MassFlowRate = flow };
+            reactions[index] = flow;
         }
+
+        return reactions;
     }
 
-    private void UpdateArcConditions()
+    /// <summary>Сохраняет давления, реакции и расходы арок в расчётном представлении.</summary>
+    /// <remarks>
+    /// Для заданного расхода невязка проверена отдельно, само задание не округляем до −BG.
+    /// </remarks>
+    private void CommitResults(double[] reactions)
     {
+        var network = _network!;
+        for (var index = 0; index < NodesCount; index++)
+        {
+            network.SetPressure(index, NodesPressure[index]);
+            if (_knownFlowRows[index] < 0)
+                network.SetExternalFlow(index, reactions[index]);
+        }
+
         for (var index = 0; index < ArcsCount; index++)
-        {
-            var arc = Arcs[index];
-            var flowRate = _arcFlowRates[index];
-            var model = arc.Model!;
-            model.InletFlow = model.InletFlow with
-            {
-                Pressure = NodesPressure[_nodeRows[arc.Start]], MassFlowRate = flowRate
-            };
-            model.OutletFlow = model.OutletFlow with
-            {
-                Pressure = NodesPressure[_nodeRows[arc.End]], MassFlowRate = flowRate
-            };
-        }
+            network.SetBranchFlow(index, _arcFlowRates[index]);
     }
 
-    /// <summary>Сохраняет порядок элементов графа, выделяет узлы с заданным расходом и создаёт рабочие векторы.</summary>
-    /// <param name="graph">Граф с расчётной моделью у каждого узла и каждой дуги.</param>
-    /// <remarks>Время и дополнительная память пропорциональны числу узлов и дуг.</remarks>
-    /// <exception cref="ArgumentException">Отсутствует модель или указан неизвестный тип граничного условия.</exception>
-    internal void Initialize(Graph graph)
+    /// <summary>Сохраняет порядок узлов и арок расчётного представления, выделяет узлы с заданным расходом и создаёт рабочие векторы.</summary>
+    /// <param name="network">Расчётное представление графа.</param>
+    /// <remarks>Время и дополнительная память пропорциональны числу расчётных узлов и арок.</remarks>
+    internal void Initialize(ComputationalNetwork network)
     {
-        Guard.IsNotNull(graph);
+        Guard.IsNotNull(network);
 
-        var nodes = graph.Nodes.ToArray();
-        var arcs = graph.Arcs.ToArray();
-        var nodesWithKnownFlow = new List<Node>();
-        for (var index = 0; index < nodes.Length; index++)
+        var nodesWithKnownFlow = new List<int>();
+        var knownFlowRows = new int[network.NodeCount];
+        for (var index = 0; index < network.NodeCount; index++)
         {
-            var node = nodes[index];
-            var model = node.Model ?? throw new ArgumentException($"У узла {node.Id} отсутствует расчётная модель.", nameof(graph));
-            switch (model.BorderType)
-            {
-                case NodeBorderType.MassFlowRate:
-                    nodesWithKnownFlow.Add(node);
-                    break;
-                case NodeBorderType.Pressure:
-                    break;
-                default:
-                    throw new ArgumentException($"У узла {node.Id} неизвестный тип граничного условия.", nameof(graph));
-            }
+            knownFlowRows[index] = network.IsPressureKnown(index) ? -1 : nodesWithKnownFlow.Count;
+            if (!network.IsPressureKnown(index))
+                nodesWithKnownFlow.Add(index);
         }
 
-        foreach (var arc in arcs)
-        {
-            if (arc.Model is null)
-                throw new ArgumentException($"У дуги {arc.Id} отсутствует расчётная модель.", nameof(graph));
-        }
-
-        Nodes = nodes;
-        Arcs = arcs;
+        _network = network;
+        NodesCount = network.NodeCount;
+        Arcs = network.Branches.ToArray();
         NodesWithKnownFlow = nodesWithKnownFlow;
-
-        _nodeRows = IndexNodes(Nodes);
-        _knownFlowRows = IndexNodes(NodesWithKnownFlow);
+        _knownFlowRows = knownFlowRows;
 
         NodesPressure = new DenseVector(NodesCount);
         NodePressureFromFlowRate = new DenseVector(NodesWithKnownFlowCount);
@@ -577,35 +668,35 @@ public sealed class HydraulicSolver
         _functionPressureEndDerivative = new SparseMatrix(ArcsCount, ArcsCount);
     }
 
-    /// <summary>Строит разреженную матрицу инцидентности с −1 в начале дуги и +1 в конце.</summary>
+    /// <summary>Строит разреженную матрицу инцидентности с −1 в начале арки и +1 в конце.</summary>
     /// <param name="fromFlowRate">Если задано <see langword="true"/>, включает только строки <see cref="NodesWithKnownFlow"/>.</param>
     /// <remarks>Петля даёт нулевой столбец. Матрица строится разностью двух разреженных матриц выбора концов.</remarks>
     internal Matrix<double> GetIncidenceMatrix(bool fromFlowRate = false) =>
         GetIncidenceMatrixEnd(fromFlowRate) - GetIncidenceMatrixStart(fromFlowRate);
 
-    /// <summary>Строит разреженную матрицу выбора начальных узлов с +1 в начале каждой дуги.</summary>
+    /// <summary>Строит разреженную матрицу выбора начальных узлов с +1 в начале каждой арки.</summary>
     /// <param name="fromFlowRate">Если задано <see langword="true"/>, включает только строки <see cref="NodesWithKnownFlow"/>.</param>
     internal SparseMatrix GetIncidenceMatrixStart(bool fromFlowRate = false) =>
         GetEndpointMatrix(fromFlowRate, useStart: true);
 
-    /// <summary>Строит разреженную матрицу выбора конечных узлов с +1 в конце каждой дуги.</summary>
+    /// <summary>Строит разреженную матрицу выбора конечных узлов с +1 в конце каждой арки.</summary>
     /// <param name="fromFlowRate">Если задано <see langword="true"/>, включает только строки <see cref="NodesWithKnownFlow"/>.</param>
     internal SparseMatrix GetIncidenceMatrixEnd(bool fromFlowRate = false) =>
         GetEndpointMatrix(fromFlowRate, useStart: false);
 
     private SparseMatrix GetEndpointMatrix(bool fromFlowRate, bool useStart)
     {
-        var rows = fromFlowRate ? _knownFlowRows : _nodeRows;
         var entries = new List<(int Row, int Column, double Value)>(ArcsCount);
         for (var column = 0; column < ArcsCount; column++)
         {
             var arc = Arcs[column];
             var node = useStart ? arc.Start : arc.End;
-            if (rows.TryGetValue(node, out var row))
+            var row = fromFlowRate ? _knownFlowRows[node] : node;
+            if (row >= 0)
                 entries.Add((row, column, 1.0));
         }
 
-        return SparseMatrix.OfIndexed(rows.Count, ArcsCount, entries);
+        return SparseMatrix.OfIndexed(fromFlowRate ? NodesWithKnownFlowCount : NodesCount, ArcsCount, entries);
     }
 
     private static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)

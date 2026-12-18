@@ -1,0 +1,163 @@
+using HydroNet.Abstractions.Models;
+using HydroNet.Fluids.Oil;
+using HydroNet.Models;
+using HydroNet.Network;
+using NUnit.Framework;
+
+namespace HydroNet.Solvers.Tests;
+
+public class SegmentedSteadyTests
+{
+    private const double Pin = 1e6, Nu = 1e-4, D = 0.1, Density = 850, Gravity = 9.81;
+    private static readonly OilPassport Oil = new(1, 1, Density, Pin, null,
+        new ViscosityData.Constant(Nu), 2000, 260, 100);
+    private static readonly OilPropertiesModel Properties = new([Oil]);
+    private static readonly OilMixture Mix = new([(Oil, 1)]);
+
+    /// <summary>Laminar pressure drop per metre for an incompressible oil, Pa·s/(kg·m).</summary>
+    private static double LaminarSlope => 128 * Nu / (Math.PI * Math.Pow(D, 4));
+
+    [TestCase(1)]
+    [TestCase(10)]
+    public void UniformPipeMatchesSingleSegment(int segments)
+    {
+        const double length = 100, g = 1;
+        var outlet = ConsumerModel.FromMassFlowRate(2, g);
+        var (graph, pipe) = Connect(outlet, Horizontal(length, length / segments));
+        var (reference, _) = Connect(ConsumerModel.FromMassFlowRate(2, g), Horizontal(length, length));
+
+        new HydraulicSolver().Solve(graph);
+        new HydraulicSolver().Solve(reference);
+
+        Assert.That(pipe.SegmentCount, Is.EqualTo(segments));
+        var expected = Pin - LaminarSlope * length * g;
+        Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(expected).Within(1e-3));
+        Assert.That(outlet.CalcFlow.Pressure,
+            Is.EqualTo(reference.Nodes[1].Model!.CalcFlow.Pressure).Within(1e-6));
+        Assert.That(pipe.HasProfile, Is.True);
+        for (var i = 0; i <= segments; i++)
+            Assert.That(pipe.Pressures[i], Is.EqualTo(Pin - LaminarSlope * pipe.Coordinates[i] * g).Within(1e-3));
+        for (var k = 0; k < segments; k++)
+            Assert.That(pipe.GetSegmentMassFlowRate(k), Is.EqualTo(g).Within(1e-8));
+        Assert.That(pipe.InletFlow.Pressure, Is.EqualTo(Pin));
+        Assert.That(pipe.OutletFlow.Pressure, Is.EqualTo(outlet.CalcFlow.Pressure));
+        Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(pipe.InletFlow.MassFlowRate));
+        Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(pipe.GetSegmentMassFlowRate(0)));
+        Assert.That(new HydraulicSolver().CheckResiduals(graph, new()), Is.True);
+    }
+
+    [Test]
+    public void InclinedPipeAtRest()
+    {
+        var outlet = ConsumerModel.FromMassFlowRate(2, 0);
+        var geometry = new PipeGeometry(1000, D, 0, 100, [new ElevationPoint(0, 0), new ElevationPoint(1000, 50)]);
+        var (graph, pipe) = Connect(outlet, geometry);
+
+        new HydraulicSolver().Solve(graph);
+
+        Assert.That(pipe.SegmentCount, Is.EqualTo(10));
+        for (var i = 0; i <= pipe.SegmentCount; i++)
+            Assert.That(pipe.Pressures[i], Is.EqualTo(Pin - Density * Gravity * pipe.Heights[i]).Within(1e-3));
+        for (var k = 0; k < pipe.SegmentCount; k++)
+            Assert.That(pipe.GetSegmentMassFlowRate(k), Is.Zero.Within(1e-8));
+        Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(Pin - Density * Gravity * 50).Within(1e-3));
+    }
+
+    [Test]
+    public void UnevenProfileSumsSegments()
+    {
+        const double g = 5;
+        var outlet = ConsumerModel.FromMassFlowRate(2, g);
+        var geometry = new PipeGeometry(1000, D, 0, 100,
+        [
+            new ElevationPoint(0, 0), new ElevationPoint(300, 20), new ElevationPoint(700, -10),
+            new ElevationPoint(1000, 5)
+        ]);
+        var (graph, pipe) = Connect(outlet, geometry);
+
+        new HydraulicSolver().Solve(graph);
+
+        var expected = Pin;
+        Assert.That(pipe.Pressures[0], Is.EqualTo(expected));
+        for (var k = 0; k < pipe.SegmentCount; k++)
+        {
+            var dx = pipe.Coordinates[k + 1] - pipe.Coordinates[k];
+            expected -= LaminarSlope * dx * g + Density * Gravity * (pipe.Heights[k + 1] - pipe.Heights[k]);
+            Assert.That(pipe.Pressures[k + 1], Is.EqualTo(expected).Within(1e-3), $"point {k + 1}");
+        }
+        Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(expected).Within(1e-3));
+
+        // Residuals are checked segment by segment against the stored profile.
+        var solver = new HydraulicSolver();
+        Assert.That(solver.CheckResiduals(graph, new()), Is.True);
+        var pressures = pipe.Pressures.ToArray();
+        var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate).ToArray();
+        var shifted = pressures.ToArray();
+        shifted[4] += 100;
+        pipe.SetSteadyProfile(shifted, flows);
+        Assert.That(HydraulicSolver.MeasureResiduals(graph).Pressure, Is.EqualTo(100).Within(1e-6));
+        var unequal = flows.ToArray();
+        unequal[3] += 1;
+        pipe.SetSteadyProfile(pressures, unequal);
+        Assert.That(HydraulicSolver.MeasureResiduals(graph).Mass, Is.EqualTo(1).Within(1e-6));
+        Assert.That(solver.CheckResiduals(graph, new()), Is.False);
+    }
+
+    [Test]
+    public void ReverseFlowProfile()
+    {
+        const double length = 1000, g = 5;
+        var supply = ProducerModel.FromMassFlowRate(2, g, Mix, 300, Pin);
+        var (graph, pipe) = Connect(supply, Horizontal(length, 100));
+
+        new HydraulicSolver().Solve(graph);
+
+        for (var k = 0; k < pipe.SegmentCount; k++)
+            Assert.That(pipe.GetSegmentMassFlowRate(k), Is.EqualTo(-g).Within(1e-8));
+        for (var i = 0; i <= pipe.SegmentCount; i++)
+            Assert.That(pipe.Pressures[i], Is.EqualTo(Pin + LaminarSlope * pipe.Coordinates[i] * g).Within(1e-3));
+        Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(-g).Within(1e-8));
+        Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(pipe.InletFlow.MassFlowRate));
+        Assert.That(graph.Nodes[0].Model!.CalcFlow.MassFlowRate, Is.EqualTo(-g).Within(1e-8));
+    }
+
+    [Test]
+    public void RestoreOnFailure()
+    {
+        var outlet = ConsumerModel.FromMassFlowRate(2, 1);
+        var (graph, pipe) = Connect(outlet, Horizontal(100, 10));
+        new HydraulicSolver().Solve(graph);
+        var pressures = pipe.Pressures.ToArray();
+        var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate).ToArray();
+        outlet.SetBoundary(1e5);
+        var before = States(graph);
+
+        Assert.Throws<InvalidOperationException>(() => new HydraulicSolver().Solve(graph));
+
+        Assert.That(States(graph), Is.EqualTo(before));
+        Assert.That(pipe.Pressures, Is.EqualTo(pressures));
+        Assert.That(Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate), Is.EqualTo(flows));
+    }
+
+    private static PipeGeometry Horizontal(double length, double segmentLength) =>
+        new(length, D, 0, segmentLength, [new ElevationPoint(0, 0), new ElevationPoint(length, 0)]);
+
+    private static Flow[] States(Graph graph) =>
+        [.. graph.Nodes.Select(n => n.Model!.CalcFlow),
+         .. graph.Arcs.SelectMany(a => new[] { a.Model!.InletFlow, a.Model.OutletFlow })];
+
+    private static (Graph, PipeModel) Connect(INodeModel outlet, PipeGeometry geometry)
+    {
+        var inlet = ProducerModel.FromPressure(1, Pin, Mix, 300);
+        var graph = new Graph();
+        graph.AddNode(inlet);
+        graph.AddNode(outlet);
+        var pipe = new PipeModel(713, geometry);
+        graph.AddArc(pipe, 1, 2);
+        inlet.CalcFlow = inlet.Flow.Bind(Properties);
+        outlet.CalcFlow = new Flow(Pin, outlet.Flow.MassFlowRate, 300, Mix).Bind(Properties);
+        pipe.InletFlow = new Flow(Pin, 0, 300, Mix).Bind(Properties);
+        pipe.OutletFlow = pipe.InletFlow;
+        return (graph, pipe);
+    }
+}

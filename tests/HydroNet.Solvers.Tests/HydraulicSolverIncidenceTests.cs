@@ -1,6 +1,8 @@
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
+using HydroNet.Solvers.Network;
 using MathNet.Numerics.LinearAlgebra.Double;
 using NUnit.Framework;
 
@@ -21,7 +23,7 @@ public class HydraulicSolverIncidenceTests
         graph.AddArc(new ArcModel(1), 30, 30);
 
         var solver = new HydraulicSolver();
-        solver.Initialize(graph);
+        solver.Initialize(ComputationalNetwork.BuildSteady(graph));
         var full = solver.GetIncidenceMatrix();
         var reduced = solver.GetIncidenceMatrix(fromFlowRate: true);
 
@@ -58,14 +60,14 @@ public class HydraulicSolverIncidenceTests
         var graph = new Graph();
         graph.AddNode(new NodeModel(1, NodeBorderType.MassFlowRate));
         var solver = new HydraulicSolver();
-        solver.Initialize(graph);
+        solver.Initialize(ComputationalNetwork.BuildSteady(graph));
         Assert.That(solver.GetIncidenceMatrix(true).RowCount, Is.EqualTo(1));
         Assert.That(solver.GetIncidenceMatrix(true).ColumnCount, Is.Zero);
 
         var pressureGraph = new Graph();
         pressureGraph.AddNode(new NodeModel(2, NodeBorderType.Pressure));
         pressureGraph.AddArc(new ArcModel(3), 2, 2);
-        solver.Initialize(pressureGraph);
+        solver.Initialize(ComputationalNetwork.BuildSteady(pressureGraph));
         Assert.That(solver.GetIncidenceMatrix(true).RowCount, Is.Zero);
         Assert.That(solver.GetIncidenceMatrix(true).ColumnCount, Is.EqualTo(1));
         Assert.That(solver.GetIncidenceMatrix()[0, 0], Is.Zero);
@@ -77,12 +79,12 @@ public class HydraulicSolverIncidenceTests
         var graph = new Graph();
         graph.AddNode(1);
         var solver = new HydraulicSolver();
-        Assert.That(() => solver.Initialize(graph), Throws.ArgumentException.With.Message.Contains("1"));
+        Assert.That(() => solver.Initialize(ComputationalNetwork.BuildSteady(graph)), Throws.ArgumentException.With.Message.Contains("1"));
 
         graph.RemoveNode(1);
         graph.AddNode(new NodeModel(2, NodeBorderType.Pressure));
         graph.AddArc(17, 2, 2);
-        Assert.That(() => solver.Initialize(graph), Throws.ArgumentException.With.Message.Contains("17"));
+        Assert.That(() => solver.Initialize(ComputationalNetwork.BuildSteady(graph)), Throws.ArgumentException.With.Message.Contains("17"));
     }
 
     private sealed class NodeModel(long id, NodeBorderType borderType) : INodeModel
@@ -94,8 +96,9 @@ public class HydraulicSolverIncidenceTests
         public Flow CalcFlow { get; set; }
     }
 
-    private sealed class ArcModel(long id) : IArcModel
+    private sealed class ArcModel(long id) : IArcModel, IHydraulicSolver
     {
+        public ArcParameters SolveHydraulic() => default;
         public long Id { get; } = id;
         public double GetOutletTemperature(double inletTemperature) => inletTemperature;
         public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
