@@ -13,7 +13,7 @@ public class TransientNetworkTests
     /// <summary>Producer at 5 MPa — wave pipe 10 km — junction — pump — consumer, as in the solver tests.</summary>
     private sealed record Line(Graph Graph, PipeModel Pipe, PumpModel Pump, ProducerModel Producer, ConsumerModel Consumer);
 
-    private static Line PumpLine(double demand)
+    private static Line PumpLine(double demand, double segment = 1000)
     {
         var graph = new Graph();
         var producer = ProducerModel.FromPressure(1, Pin, Mix, Temperature);
@@ -21,7 +21,7 @@ public class TransientNetworkTests
         graph.AddNode(ConsumerModel.FromMassFlowRate(2, 0));
         var consumer = ConsumerModel.FromMassFlowRate(3, demand);
         graph.AddNode(consumer);
-        var pipe = WavePipe(10, new PipeGeometry(10_000, Diameter, Roughness, 1000,
+        var pipe = WavePipe(10, new PipeGeometry(10_000, Diameter, Roughness, segment,
             [new ElevationPoint(0, 0), new ElevationPoint(4000, 30), new ElevationPoint(10_000, 10)]));
         var pump = new PumpModel(20, [200.0, -0.01, -2e-5]);
         graph.AddArc(pipe, 1, 2);
@@ -68,19 +68,24 @@ public class TransientNetworkTests
         return sum;
     }
 
-    [Test]
-    public void WavePipeMassBalance()
-    {
-        var line = PumpLine(300);
-        var solver = Start(line.Graph);
-        var dt = SafeStep(solver);
-        var speeds = SegmentSpeeds(line.Pipe, Diameter, Wall);
-        var steps = 3 * line.Pipe.SegmentCount;
+    private sealed record Balance(double Stored, double PipeIntegral, double NetworkIntegral, double Defect, double Settling);
 
+    /// <summary>
+    /// Raises the demand of the pump line from 300 to 390 kg/s and runs for <paramref name="time"/> seconds with
+    /// step Δt = <paramref name="fraction"/>·(0.999 of the Courant limit). The pipe accounts its stored mass
+    /// as <paramref name="storageScale"/>·Σ S·Δx·p̄_k/c_k².
+    /// </summary>
+    private static Balance RunBalance(double time, double fraction, double storageScale = 1, double segment = 1000)
+    {
+        var line = PumpLine(300, segment);
+        var solver = Start(line.Graph);
+        var dt = SafeStep(solver) * fraction;
+        var speeds = SegmentSpeeds(line.Pipe, Diameter, Wall);
+        var steps = (int)Math.Round(time / dt);
         var storage0 = Storage(line.Pipe, speeds);
         var pipeInflow = line.Pipe.InletFlow.MassFlowRate - line.Pipe.OutletFlow.MassFlowRate;
         var networkInflow = line.Producer.CalcFlow.MassFlowRate + line.Consumer.CalcFlow.MassFlowRate;
-        double pipeIntegral = 0, networkIntegral = 0, scale = 0;
+        double pipeIntegral = 0, networkIntegral = 0;
         line.Consumer.SetBoundary(390);
         for (var step = 0; step < steps; step++)
         {
@@ -89,21 +94,41 @@ public class TransientNetworkTests
             var networkNow = line.Producer.CalcFlow.MassFlowRate + line.Consumer.CalcFlow.MassFlowRate;
             pipeIntegral += dt * 0.5 * (pipeInflow + pipeNow);
             networkIntegral += dt * 0.5 * (networkInflow + networkNow);
-            scale += dt * 0.5 * (Math.Abs(pipeInflow) + Math.Abs(pipeNow));
             (pipeInflow, networkInflow) = (pipeNow, networkNow);
         }
 
-        var stored = Storage(line.Pipe, speeds) - storage0;
-        // Each step the interpolation at CFL defect δ = 1 − cΔt/Δx leaves a share δ of the moved mass behind
-        // the front, so the stored mass differs from the boundary integral by about δ·∫|G_in − G_out|dt.
-        var defect = 1 - dt * speeds.Min() / (line.Pipe.Coordinates[1] - line.Pipe.Coordinates[0]);
-        var tolerance = 2 * defect * scale;
-        TestContext.Out.WriteLine($"pipe: ΔM = {stored:G8} kg, ∫(Gin−Gout)dt = {pipeIntegral:G8} kg, ∫|Gin−Gout|dt = {scale:G6} kg");
-        TestContext.Out.WriteLine($"network: ∫ΣG_ext dt = {networkIntegral:G8} kg; CFL defect {defect:E3}, tolerance {tolerance:G4} kg");
-        Assert.That(scale, Is.GreaterThan(1000), "the scenario must move mass");
-        Assert.That(stored, Is.EqualTo(pipeIntegral).Within(tolerance));
-        // The pump and the junction store nothing, so the whole network follows the boundary supplies.
-        Assert.That(stored, Is.EqualTo(networkIntegral).Within(tolerance));
+        var defect = 1 - SafeStep(solver) * fraction * speeds.Min() / (line.Pipe.Coordinates[1] - line.Pipe.Coordinates[0]);
+        return new Balance(storageScale * (Storage(line.Pipe, speeds) - storage0), pipeIntegral, networkIntegral, defect,
+            Math.Abs(pipeInflow));
+    }
+
+    // Tests the stored-mass functional Σ S·Δx·p̄_k/c_k² against the boundary integral ∫(G_in − G_out)dt in a
+    // transient that settles (the last Gin − Gout is below 1e-3 kg/s), so that ΔM is the whole net transfer of
+    // 258 kg and not a difference of oscillating waves. The scheme is not exactly conservative: the mismatch is
+    // the first-order error of the boundary jump in time (trapezoids over a front that is applied at the end of a
+    // step) and of the profile in space. It is therefore checked by refinement with Δt = 0.999·Δx/c: halving Δx
+    // must halve the mismatch (measured ratios 2.12, 2.06, 2.03, 2.02), and the finest grid must leave less than
+    // 0.5 % of ΔM. A systematic error of the storage term does not shrink under refinement.
+    [Test]
+    public void WavePipeMassBalance()
+    {
+        var mismatch = new List<double>();
+        foreach (var segment in new[] { 1000.0, 500, 250, 125 })
+        {
+            var r = RunBalance(300, 1, segment: segment);
+            mismatch.Add(r.Stored - r.PipeIntegral);
+            TestContext.Out.WriteLine($"Δx = {segment}: ΔM = {r.Stored:G8} kg, ∫(Gin−Gout)dt = {r.PipeIntegral:G8} kg, " +
+                $"mismatch {mismatch[^1]:G4} kg ({Math.Abs(mismatch[^1] / r.Stored):P3}), network ∫ΣG_ext dt = {r.NetworkIntegral:G8} kg, " +
+                $"last |Gin−Gout| {r.Settling:G3} kg/s");
+            Assert.That(r.Settling, Is.LessThan(1e-3), "the pipe has settled");
+            Assert.That(Math.Abs(r.Stored), Is.GreaterThan(250), "the scenario transfers mass");
+            // The pump and the junction store nothing, so the network supplies equal the pipe's boundary flows.
+            Assert.That(r.NetworkIntegral, Is.EqualTo(r.PipeIntegral).Within(1e-6 * Math.Abs(r.Stored)));
+            if (mismatch.Count > 1)
+                Assert.That(mismatch[^2] / mismatch[^1], Is.InRange(1.8, 2.2), $"first-order convergence at Δx = {segment}");
+        }
+
+        Assert.That(Math.Abs(mismatch[^1]), Is.LessThan(0.005 * 258));
     }
 
     /// <summary>Pipe, wall and wave pipe with the same relative wall thickness, so that c does not depend on D.</summary>
@@ -162,13 +187,16 @@ public class TransientNetworkTests
         // The front is applied at the end of step 1 and reaches the junction (point n) after n + 1 steps.
         // The reflection returns to point n − j after n + 1 + j steps and, bounced off the fixed-pressure inlet,
         // again after 3n + 1 − j; the transmitted wave bounces off the fixed outlet flow and returns to point j
-        // after 3n + 1 − j. Between these moments both plateaus are uniform; each step of CFL defect δ
-        // leaves a share δ of a jump behind, which bounds the smearing over the window.
+        // after 3n + 1 − j. Between these moments both plateaus are uniform and a constant state is preserved
+        // exactly; only the front is smeared, and at CFL defect δ ≈ 1e-3 the share of a jump that lags k cells
+        // behind it is about δ^k, i.e. 1e-9 at the 3 cells used here. The tolerance of 1e-4 of the jump
+        // leaves room for the junction and still rejects a 1 % error of an impedance (it moves T by ≥ 4e-3).
         const int offset = 3;
-        var first0 = n + offset + 2;
+        // The fronts arrive at step n + 1 + offset; sampling starts 3 steps (cells) later.
+        var first0 = n + offset + 4;
         var last = 3 * n - offset;
-        var smear = 2 * last * defect;
-        TestContext.Out.WriteLine($"plateau window steps {first0}..{last}, tolerance {smear:E3} of the jump");
+        const double smear = 1e-4;
+        TestContext.Out.WriteLine($"plateau window steps {first0}..{last}, tolerance {smear:E1} of the jump");
         for (var step = first0; step <= last; step++)
         {
             var upstream = history[step].Upstream[n - offset] - p0.Upstream[n - offset];
