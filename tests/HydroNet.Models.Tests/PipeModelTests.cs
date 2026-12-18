@@ -1,4 +1,6 @@
 using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Solvers;
+using HydroNet.Fluids.Oil;
 using HydroNet.Network;
 using HydroNet.Solvers;
 using NUnit.Framework;
@@ -137,6 +139,174 @@ public class PipeModelTests
 
         var pressureDrop = producer.CalcFlow.Pressure - consumer.CalcFlow.Pressure;
         Assert.That(pressureDrop, Is.EqualTo(expectedDrop).Within(pressureTolerance));
+    }
+
+    private static readonly OilPassport SegLight = new(1, 1, 800, 1e6, 1e9,
+        new ViscosityData.Constant(1e-5), 2000, 260, 100);
+    private static readonly OilPassport SegHeavy = new(2, 1, 900, 1e6, 2e9,
+        new ViscosityData.Constant(8e-5), 2000, 260, 100);
+    private static readonly OilPropertiesModel SegProperties = new([SegLight, SegHeavy]);
+    private static readonly OilMixture SegMix = new([(SegLight, 8d / 17), (SegHeavy, 9d / 17)]);
+
+    private static PipeModel CreateSegmented(double segmentLength, double length = 1000,
+        IReadOnlyList<ElevationPoint>? elevations = null, double multiplier = 1.15)
+    {
+        var geometry = new PipeGeometry(length, 0.1, 0.0001, segmentLength,
+            elevations ?? [new(0, 0), new(length, 12)]);
+        var pipe = new PipeModel(1, geometry, PipeMode.QuasiSteady, null, multiplier);
+        var flow = new Flow(1e6, 0, 293.15, SegMix).Bind(SegProperties);
+        pipe.InletFlow = flow;
+        pipe.OutletFlow = flow;
+        return pipe;
+    }
+
+    [TestCase(100.0, 10, 100.0)]
+    [TestCase(300.0, 4, 250.0)]
+    [TestCase(2000.0, 1, 1000.0)]
+    [TestCase(1000.0, 1, 1000.0)]
+    public void SegmentCountEdges(double requested, int count, double step)
+    {
+        var pipe = CreateSegmented(requested);
+
+        Assert.That(pipe.SegmentCount, Is.EqualTo(count));
+        Assert.That(pipe.Coordinates, Has.Count.EqualTo(count + 1));
+        Assert.That(pipe.Coordinates[1] - pipe.Coordinates[0], Is.EqualTo(step).Within(1e-9));
+        Assert.That(pipe.Coordinates[^1], Is.EqualTo(1000).Within(1e-9));
+    }
+
+    [Test]
+    public void HeightsInterpolated()
+    {
+        var pipe = CreateSegmented(250, 1000, [new(0, 0), new(500, 10), new(1000, -10)]);
+
+        Assert.That(pipe.Heights, Has.Count.EqualTo(5));
+        Assert.That(pipe.Heights, Is.EqualTo(new[] { 0.0, 5, 10, 0, -10 }).Within(1e-12));
+    }
+
+    [TestCase(1.0)]
+    [TestCase(-3.0)]
+    [TestCase(0.0)]
+    public void SegmentLawMatchesPipeLaw(double g)
+    {
+        var pipe = CreateSegmented(250, 1000, [new(0, 0), new(500, 10), new(1000, -10)]);
+        var state = SegProperties.CreateState(SegMix, 1.1e6, 293.15);
+
+        var actual = pipe.SolveSegment(1, 1.2e6, 1.0e6, g);
+
+        var expected = MassFlowLaws.Pipe(0.2e6, g, state, 0.1, 250, 0.0001, 5, 1.15);
+        Assert.That(actual, Is.EqualTo(expected));
+    }
+
+    [TestCase(2.25)]
+    [TestCase(-2.25)]
+    [TestCase(22.5)]
+    public void SegmentTangents(double g)
+    {
+        var pipe = CreateSegmented(250);
+        const double pin = 1.2e6, pout = 0.8e6;
+        var actual = pipe.SolveSegment(2, pin, pout, g);
+        double Step(double x) => 1e-5 * Math.Max(1, Math.Abs(x));
+        double Diff(Func<double, double> f, double x) => (f(x + Step(x)) - f(x - Step(x))) / (2 * Step(x));
+
+        var dG = Diff(x => pipe.SolveSegment(2, pin, pout, x).Factor, g);
+        var dIn = Diff(x => pipe.SolveSegment(2, x, pout, g).Factor, pin);
+        var dOut = Diff(x => pipe.SolveSegment(2, pin, x, g).Factor, pout);
+
+        Assert.That(actual.FlowRateDerivative, Is.EqualTo(dG).Within(Step(dG)));
+        Assert.That(actual.InletPressureDerivative, Is.EqualTo(dIn).Within(Step(dIn)));
+        Assert.That(actual.OutletPressureDerivative, Is.EqualTo(dOut).Within(Step(dOut)));
+    }
+
+    [Test]
+    public void SingleSegmentMatchesLegacyLaw()
+    {
+        var pipe = CreateSegmented(5000, 1000);
+        pipe.InletFlow = pipe.InletFlow with { Pressure = 1.2e6, MassFlowRate = 5 };
+        pipe.OutletFlow = pipe.OutletFlow with { Pressure = 0.9e6, MassFlowRate = 5 };
+
+        Assert.That(pipe.SolveSegment(0, 1.2e6, 0.9e6, 5), Is.EqualTo(pipe.SolveHydraulic()));
+        Assert.That(((IZeroFlowLinearization)pipe).GetZeroFlowSlope(1e5),
+            Is.EqualTo(pipe.GetSegmentZeroFlowSlope(0, 1.2e6, 0.9e6, 1e5)));
+    }
+
+    [Test]
+    public void MultiSegmentPipeRejectsWholePipeSolve()
+    {
+        var pipe = CreateSegmented(250);
+
+        Assert.Throws<InvalidOperationException>(() => pipe.SolveHydraulic());
+        Assert.Throws<InvalidOperationException>(() => ((IZeroFlowLinearization)pipe).GetZeroFlowSlope(1e5));
+    }
+
+    [Test]
+    public void LegacyConstructorUnchanged()
+    {
+        var pipe = CreatePipe(1);
+
+        Assert.That(pipe.SegmentCount, Is.EqualTo(1));
+        Assert.That(pipe.Mode, Is.EqualTo(PipeMode.QuasiSteady));
+        Assert.That(pipe.Wall, Is.Null);
+        Assert.That(pipe.Heights, Is.EqualTo(new[] { 0.0, 12 }));
+        Assert.That(pipe.HasProfile, Is.False);
+        Assert.That(pipe.Pressures, Is.Empty);
+        Assert.That(pipe.MassFlowRates, Is.Empty);
+    }
+
+    [Test]
+    public void SteadyProfileStored()
+    {
+        var pipe = CreateSegmented(250);
+
+        pipe.SetSteadyProfile([5e6, 4e6, 3e6, 2e6, 1e6], [10, 20, 40, 30]);
+
+        Assert.That(pipe.HasProfile, Is.True);
+        Assert.That(pipe.Pressures, Is.EqualTo(new[] { 5e6, 4e6, 3e6, 2e6, 1e6 }));
+        Assert.That(pipe.MassFlowRates, Is.EqualTo(new[] { 10.0, 15, 30, 35, 30 }));
+        Assert.That(pipe.GetPointPressure(2), Is.EqualTo(3e6));
+        Assert.That(pipe.GetSegmentMassFlowRate(2), Is.EqualTo(40));
+    }
+
+    [Test]
+    public void SteadyProfileValidated()
+    {
+        var pipe = CreateSegmented(500);
+
+        Assert.Throws<InvalidOperationException>(() => pipe.GetPointPressure(0));
+        Assert.Catch<ArgumentException>(() => pipe.SetSteadyProfile([5e6, 4e6], [1, 2]));
+        Assert.Catch<ArgumentException>(() => pipe.SetSteadyProfile([5e6, 4e6, 3e6], [1]));
+        Assert.Catch<ArgumentException>(() => pipe.SetSteadyProfile([5e6, double.NaN, 3e6], [1, 2]));
+        Assert.Catch<ArgumentException>(() => pipe.SetSteadyProfile([5e6, 0, 3e6], [1, 2]));
+        Assert.Catch<ArgumentException>(() => pipe.SetSteadyProfile([5e6, 4e6, 3e6], [1, double.PositiveInfinity]));
+        Assert.That(pipe.HasProfile, Is.False);
+    }
+
+    [Test]
+    public void InvalidGeometry()
+    {
+        PipeModel Make(double dx, params ElevationPoint[] points) =>
+            new PipeModel(1, new PipeGeometry(1000, 0.1, 0.0001, dx, points));
+
+        Assert.Catch<ArgumentException>(() => Make(100, new(1, 0), new(1000, 0)));
+        Assert.Catch<ArgumentException>(() => Make(100, new(0, 0), new(900, 0)));
+        Assert.Catch<ArgumentException>(() => Make(100, new(0, 0), new(500, 0), new(500, 1), new(1000, 0)));
+        Assert.Catch<ArgumentException>(() => Make(100, new(0, 0), new(600, 0), new(500, 1), new(1000, 0)));
+        Assert.Catch<ArgumentException>(() => Make(0, new(0, 0), new(1000, 0)));
+        Assert.Catch<ArgumentException>(() => Make(-5, new(0, 0), new(1000, 0)));
+        Assert.Catch<ArgumentException>(() => Make(100, new ElevationPoint(0, 0)));
+        Assert.Catch<ArgumentException>(() => Make(100, new(0, 0), new(1000, double.NaN)));
+        Assert.DoesNotThrow(() => Make(100, new(0, 0), new(1000, 0)));
+    }
+
+    [Test]
+    public void InvalidWall()
+    {
+        var geometry = new PipeGeometry(1000, 0.1, 0.0001, 100, [new(0, 0), new(1000, 0)]);
+
+        Assert.Catch<ArgumentException>(() => new PipeModel(1, geometry, PipeMode.Wave, new PipeWall(0, 2e11, 0.3)));
+        Assert.Catch<ArgumentException>(() => new PipeModel(1, geometry, PipeMode.Wave, new PipeWall(0.01, 0, 0.3)));
+        Assert.Catch<ArgumentException>(() => new PipeModel(1, geometry, PipeMode.Wave, new PipeWall(0.01, 2e11, 0.6)));
+        Assert.Catch<ArgumentException>(() => new PipeModel(1, geometry, (PipeMode)0));
+        Assert.DoesNotThrow(() => new PipeModel(1, geometry, PipeMode.Wave, new PipeWall(0.01, 2e11, 0.3)));
     }
 
     private static double FlowAt(double reynolds) =>
