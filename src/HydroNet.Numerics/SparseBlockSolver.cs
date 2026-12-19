@@ -13,7 +13,8 @@ namespace HydroNet.Numerics;
 /// Шаблон CSR задаётся один раз; меняются только значения. Блок из одного уравнения решается делением, больший
 /// блок — разреженным LU (CSparse.NET, упорядочение минимальной степени по A + Aᵀ, частичный выбор ведущего
 /// элемента). Упорядочение и символьный анализ блока выполняются при первом решении и затем переиспользуются
-/// (<see cref="SparseLU.Refactorize"/>). Блоки независимы и при большом их числе решаются параллельно. Решение
+/// (<see cref="SparseLU.Refactorize"/>). Блоки независимы; параллельно решаются, только если факторизуемых
+/// блоков много (не меньше 64 блоков и 4096 строк в блоках больше одного уравнения). Решение
 /// каждого блока проверяется на конечность и относительную обратную ошибку η = ‖Ax − b‖∞ / (‖A‖∞‖x‖∞ + ‖b‖∞)
 /// не больше 10⁻¹², как в <see cref="LuFactors"/>. Память — O(nnz) для шаблона и заполнения факторов блоков.
 /// Экземпляр не потокобезопасен.
@@ -21,11 +22,12 @@ namespace HydroNet.Numerics;
 public sealed class SparseBlockSolver
 {
     private const double MaxBackwardError = 1e-12;
-    private const int ParallelBlocks = 64;
+    private const int ParallelBlocks = 64, ParallelRows = 4096;
 
     private readonly int[] _rowPointers;
     private readonly int[] _columns;
     private readonly Block[] _blocks;
+    private readonly bool _parallel;
 
     /// <summary>Строит разбиение шаблона на блоки.</summary>
     /// <param name="order">Порядок системы n ≥ 0.</param>
@@ -74,6 +76,8 @@ public sealed class SparseBlockSolver
         }
 
         LargestBlock = _blocks.Length == 0 ? 0 : _blocks.Max(b => b.Size);
+        // Scalar blocks cost a division each: threads pay off only for many factorized blocks (measured, part 7).
+        _parallel = _blocks.Length >= ParallelBlocks && _blocks.Where(b => b.Size > 1).Sum(b => b.Size) >= ParallelRows;
     }
 
     /// <summary>Порядок системы.</summary>
@@ -107,7 +111,7 @@ public sealed class SparseBlockSolver
                 throw new InvalidOperationException("Правая часть содержит NaN или бесконечность.");
 
         var solution = new double[Order];
-        if (_blocks.Length >= ParallelBlocks)
+        if (_parallel)
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, _blocks.Length),
                 range =>
                 {

@@ -78,11 +78,11 @@ public class SparseBlockSolverTests
         Assert.That(() => scalar.Solve([double.NaN], [1]), Throws.InvalidOperationException);
     }
 
-    /// <summary>Many independent 2×2 blocks take the parallel path and give the same solution.</summary>
+    /// <summary>Many independent 2×2 blocks (5000 factorized rows) take the parallel path.</summary>
     [Test]
     public void ParallelBlocksMatchSequentialFormula()
     {
-        const int pairs = 500;
+        const int pairs = 2500;
         var n = 2 * pairs;
         var rows = new int[n + 1];
         var columns = new int[2 * n];
