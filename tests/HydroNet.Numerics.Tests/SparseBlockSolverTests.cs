@@ -78,6 +78,27 @@ public class SparseBlockSolverTests
         Assert.That(() => scalar.Solve([double.NaN], [1]), Throws.InvalidOperationException);
     }
 
+    [Test]
+    public void SolvesIntoGivenArrayAndRejectsEmptyScalarRow()
+    {
+        var a = new double[,] { { 4, 1, 0, 0 }, { 2, 5, 0, 0 }, { 0, 0, 3, 0 }, { 0, 0, 0, -2 } };
+        var (rows, columns, values) = Csr(a);
+        var solver = new SparseBlockSolver(4, rows, columns);
+        double[] b = [5, 7, 6, 4];
+        var x = new double[4];
+
+        solver.Solve(values, b, x);
+
+        Assert.That(x, Is.EqualTo(solver.Solve(values, b)));
+        Assert.That(x, Is.EqualTo(new[] { 1.0, 1, 2, -2 }).Within(1e-14));
+        Assert.That(solver.BlockCount, Is.EqualTo(3));
+        Assert.That(() => solver.Solve(values, b, b), Throws.ArgumentException);
+
+        // Row 1 has no stored entry: its scalar block is singular.
+        var empty = new SparseBlockSolver(2, [0, 1, 1], [0]);
+        Assert.That(() => empty.Solve([1], [1, 1]), Throws.InvalidOperationException);
+    }
+
     /// <summary>Many independent 2×2 blocks (5000 factorized rows) take the parallel path.</summary>
     [Test]
     public void ParallelBlocksMatchSequentialFormula()

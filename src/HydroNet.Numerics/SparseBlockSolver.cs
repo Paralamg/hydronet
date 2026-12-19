@@ -10,8 +10,8 @@ namespace HydroNet.Numerics;
 /// связности шаблона — и факторизуя каждый блок отдельно.
 /// </summary>
 /// <remarks>
-/// Шаблон CSR задаётся один раз; меняются только значения. Блок из одного уравнения решается делением, больший
-/// блок — разреженным LU (CSparse.NET, упорядочение минимальной степени по A + Aᵀ, частичный выбор ведущего
+/// Шаблон CSR задаётся один раз; меняются только значения. Блоки из одного уравнения хранятся плоскими массивами
+/// и решаются делением первыми, за O(1) каждый и без отдельных объектов; больший блок — разреженным LU (CSparse.NET, упорядочение минимальной степени по A + Aᵀ, частичный выбор ведущего
 /// элемента). Упорядочение и символьный анализ блока выполняются при первом решении и затем переиспользуются
 /// (<see cref="SparseLU.Refactorize"/>). Блоки независимы; параллельно решаются, только если факторизуемых
 /// блоков много (не меньше 64 блоков и 4096 строк в блоках больше одного уравнения). Решение
@@ -27,6 +27,8 @@ public sealed class SparseBlockSolver
     private readonly int[] _rowPointers;
     private readonly int[] _columns;
     private readonly Block[] _blocks;
+    private readonly int[] _scalarRows;
+    private readonly int[] _scalarEntries;
     private readonly bool _parallel;
 
     /// <summary>Строит разбиение шаблона на блоки.</summary>
@@ -64,27 +66,39 @@ public sealed class SparseBlockSolver
             list.Add(i);
         }
 
-        _blocks = new Block[members.Count];
-        var index = 0;
+        // Scalar blocks are kept flat: a row whose block is itself holds at most its diagonal in the pattern.
+        var blocks = new List<Block>();
+        var (scalarRows, scalarEntries) = (new List<int>(), new List<int>());
         var local = new int[order];
         foreach (var rows in members.Values.OrderBy(list => list[0]))
         {
+            if (rows.Count == 1)
+            {
+                var row = rows[0];
+                scalarRows.Add(row);
+                scalarEntries.Add(rowPointers[row + 1] > rowPointers[row] ? rowPointers[row] : -1);
+                continue;
+            }
+
             for (var j = 0; j < rows.Count; j++)
                 local[rows[j]] = j;
-
-            _blocks[index++] = new Block(rows.ToArray(), local, rowPointers, columns);
+            blocks.Add(new Block(rows.ToArray(), local, rowPointers, columns));
         }
 
-        LargestBlock = _blocks.Length == 0 ? 0 : _blocks.Max(b => b.Size);
+        _blocks = [.. blocks];
+        _scalarRows = [.. scalarRows];
+        _scalarEntries = [.. scalarEntries];
+        BlockCount = _blocks.Length + _scalarRows.Length;
+        LargestBlock = _blocks.Length > 0 ? _blocks.Max(b => b.Size) : _scalarRows.Length > 0 ? 1 : 0;
         // Scalar blocks cost a division each: threads pay off only for many factorized blocks (measured, part 7).
-        _parallel = _blocks.Length >= ParallelBlocks && _blocks.Where(b => b.Size > 1).Sum(b => b.Size) >= ParallelRows;
+        _parallel = BlockCount >= ParallelBlocks && _blocks.Sum(b => b.Size) >= ParallelRows;
     }
 
     /// <summary>Порядок системы.</summary>
     public int Order { get; }
 
     /// <summary>Число независимых блоков.</summary>
-    public int BlockCount => _blocks.Length;
+    public int BlockCount { get; }
 
     /// <summary>Порядок наибольшего блока.</summary>
     public int LargestBlock { get; }
@@ -99,10 +113,31 @@ public sealed class SparseBlockSolver
     /// <remarks>Затраты — сумма численных факторизаций и решений блоков; блок из одного уравнения — O(1).</remarks>
     public double[] Solve(double[] values, double[] rightSide)
     {
+        var solution = new double[Order];
+        Solve(values, rightSide, solution);
+        return solution;
+    }
+
+    /// <summary>Решает систему с текущими значениями шаблона в заданный массив, не выделяя память.</summary>
+    /// <param name="values">Значения элементов в порядке шаблона CSR конструктора.</param>
+    /// <param name="rightSide">Правая часть b длины <see cref="Order"/>.</param>
+    /// <param name="solution">Массив решения x длины <see cref="Order"/>; не совпадает с <paramref name="rightSide"/>.</param>
+    /// <exception cref="InvalidOperationException">
+    /// Блок численно вырожден, входные данные или решение неконечны либо обратная ошибка превышает 10⁻¹².
+    /// </exception>
+    /// <remarks>
+    /// Затраты те же, что у <see cref="Solve(double[], double[])"/>. При исключении содержимое
+    /// <paramref name="solution"/> не определено.
+    /// </remarks>
+    public void Solve(double[] values, double[] rightSide, double[] solution)
+    {
         Guard.IsNotNull(values);
         Guard.IsNotNull(rightSide);
+        Guard.IsNotNull(solution);
         Guard.IsEqualTo(values.Length, _columns.Length);
         Guard.IsEqualTo(rightSide.Length, Order);
+        Guard.IsEqualTo(solution.Length, Order);
+        Guard.IsFalse(ReferenceEquals(solution, rightSide), nameof(solution));
         foreach (var value in values)
             if (!double.IsFinite(value))
                 throw new InvalidOperationException("Матрица содержит NaN или бесконечность.");
@@ -110,7 +145,7 @@ public sealed class SparseBlockSolver
             if (!double.IsFinite(value))
                 throw new InvalidOperationException("Правая часть содержит NaN или бесконечность.");
 
-        var solution = new double[Order];
+        SolveScalars(values, rightSide, solution);
         if (_parallel)
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, _blocks.Length),
                 range =>
@@ -121,8 +156,29 @@ public sealed class SparseBlockSolver
         else
             foreach (var block in _blocks)
                 block.Solve(values, rightSide, solution);
+    }
 
-        return solution;
+    /// <summary>Блоки из одного уравнения: x = b/a с той же проверкой, что у <see cref="Block"/>.</summary>
+    private void SolveScalars(double[] values, double[] rightSide, double[] solution)
+    {
+        for (var i = 0; i < _scalarRows.Length; i++)
+        {
+            var row = _scalarRows[i];
+            var entry = _scalarEntries[i];
+            var pivot = entry < 0 ? 0 : values[entry];
+            if (pivot == 0)
+                throw new InvalidOperationException("Матрица коэффициентов численно вырождена.");
+            var b = rightSide[row];
+            var x = b / pivot;
+            if (!double.IsFinite(x))
+                throw new InvalidOperationException("Решение линейной системы содержит NaN или бесконечность.");
+
+            var scale = Math.Abs(pivot) * Math.Abs(x) + Math.Abs(b);
+            var error = scale == 0 ? 0 : Math.Abs(pivot * x - b) / scale;
+            if (!double.IsFinite(error) || error > MaxBackwardError)
+                throw new InvalidOperationException("Недопустимая обратная ошибка решения линейной системы.");
+            solution[row] = x;
+        }
     }
 
     private static int Find(int[] parent, int i)
@@ -139,7 +195,7 @@ public sealed class SparseBlockSolver
             parent[Math.Max(ra, rb)] = Math.Min(ra, rb);
     }
 
-    /// <summary>Блок: его строки, локальная матрица CSC и отображение элементов шаблона на неё.</summary>
+    /// <summary>Блок из двух и более уравнений: его строки, локальная матрица CSC и отображение элементов шаблона на неё.</summary>
     private sealed class Block
     {
         private readonly int[] _rows;
@@ -150,7 +206,7 @@ public sealed class SparseBlockSolver
         private readonly double[] _values;
         private readonly double[] _rightSide;
         private readonly double[] _solution;
-        private readonly SparseMatrix? _matrix;
+        private readonly SparseMatrix _matrix;
         private SparseLU? _factors;
 
         public Block(int[] rows, int[] local, int[] rowPointers, int[] columns)
@@ -176,12 +232,6 @@ public sealed class SparseBlockSolver
                 }
 
                 _rowPointers[i + 1] = position;
-            }
-
-            if (n == 1)
-            {
-                _columnSources = _rowSources;
-                return;
             }
 
             // Local CSC for CSparse, built once: entries are counted per column and placed in row order.
@@ -213,10 +263,7 @@ public sealed class SparseBlockSolver
             for (var i = 0; i < _rows.Length; i++)
                 _rightSide[i] = rightSide[_rows[i]];
 
-            if (_matrix is null)
-                SolveScalar();
-            else
-                SolveSparse();
+            SolveSparse();
 
             foreach (var value in _solution)
                 if (!double.IsFinite(value))
@@ -226,22 +273,14 @@ public sealed class SparseBlockSolver
                 solution[_rows[i]] = _solution[i];
         }
 
-        private void SolveScalar()
-        {
-            var pivot = _values.Length == 0 ? 0 : _values[0];
-            if (pivot == 0)
-                throw new InvalidOperationException("Матрица коэффициентов численно вырождена.");
-            _solution[0] = _rightSide[0] / pivot;
-        }
-
         private void SolveSparse()
         {
             try
             {
                 if (_factors is null)
-                    _factors = SparseLU.Create(_matrix!, ColumnOrdering.MinimumDegreeAtPlusA, 1.0);
+                    _factors = SparseLU.Create(_matrix, ColumnOrdering.MinimumDegreeAtPlusA, 1.0);
                 else
-                    _factors.Refactorize(_matrix!, 1.0);
+                    _factors.Refactorize(_matrix, 1.0);
             }
             catch (Exception error)
             {

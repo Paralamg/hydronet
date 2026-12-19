@@ -39,6 +39,9 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
     private bool _isFrozen;
     private bool _isPrepared;
 
+    /// <summary>Шаг Куранта принятого слоя, с; NaN — ещё не вычислен для текущего слоя.</summary>
+    private double _maxTimeStep = double.NaN;
+
     /// <summary>Создаёт секцию трубы из одного сегмента с законом сопротивления Исаева и переходом Данлопа.</summary>
     /// <param name="id">Идентификатор дуги.</param>
     /// <param name="length">Длина секции, м.</param>
@@ -337,6 +340,7 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
         _workFlows = new double[SegmentCount + 1];
         _isFrozen = true;
         _isPrepared = false;
+        _maxTimeStep = double.NaN;
     }
 
     private void RequireFrozen()
@@ -346,10 +350,21 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
     }
 
     /// <inheritdoc/>
-    /// <remarks>min_k Δx/(c_k + max|u|) по концам сегмента k, u = G/(ρ_k·S) по принятому слою. Затраты O(N).</remarks>
+    /// <remarks>
+    /// min_k Δx/(c_k + max|u|) по концам сегмента k, u = G/(ρ_k·S) по принятому слою. Затраты O(N) при первом
+    /// вызове для слоя, затем O(1): значение хранится до смены слоя (<see cref="CompleteStep"/>,
+    /// <see cref="FreezeProperties"/>).
+    /// </remarks>
     public double GetMaxTimeStep()
     {
         RequireFrozen();
+        if (double.IsNaN(_maxTimeStep))
+            _maxTimeStep = ComputeMaxTimeStep();
+        return _maxTimeStep;
+    }
+
+    private double ComputeMaxTimeStep()
+    {
         var limit = double.PositiveInfinity;
         for (var k = 0; k < SegmentCount; k++)
         {
@@ -449,6 +464,7 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
         _workFlows[SegmentCount] = outletMassFlowRate;
         (_pressures, _workPressures) = (_workPressures, _pressures);
         (_massFlowRates, _workFlows) = (_workFlows, _massFlowRates);
+        _maxTimeStep = double.NaN;
         InletFlow = InletFlow with { Pressure = inletPressure, MassFlowRate = inletMassFlowRate };
         OutletFlow = OutletFlow with { Pressure = outletPressure, MassFlowRate = outletMassFlowRate };
         _isPrepared = false;

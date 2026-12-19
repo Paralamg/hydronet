@@ -23,6 +23,7 @@ internal sealed class ComputationalNetwork
     private readonly List<double> _branchFlows = [];
     private readonly List<double> _branchOutletFlows = [];
     private readonly List<(long Id, IArcModel Model)> _modelArcs = [];
+    private readonly List<ModelBranch> _modelBranches = [];
     private readonly List<SegmentedPipe> _pipes = [];
     private readonly List<SegmentedTwoPort> _steadyPipes = [];
 
@@ -105,7 +106,44 @@ internal sealed class ComputationalNetwork
         _branchFlows.Add(inletFlow);
         _branchOutletFlows.Add(outletFlow);
         if (branch is ModelBranch model)
+        {
             _modelArcs.Add((model.ArcId, model.Model));
+            _modelBranches.Add(model);
+        }
+    }
+
+    /// <summary>
+    /// Снимает состояния концов моделей арок <see cref="ModelBranch"/> — единственных состояний графа, которые
+    /// меняет узловой решатель во время итераций.
+    /// </summary>
+    /// <returns>Состояния в порядке арок; пустой массив, если таких арок нет.</returns>
+    /// <remarks>
+    /// Значения хранятся как есть; копия привязки без кеша свойств создаётся только при откате
+    /// (<see cref="RestoreModelArcStates"/>), поэтому успешный расчёт на снимок памяти почти не тратит.
+    /// Затраты O(K) для K арок с законом модели.
+    /// </remarks>
+    internal (Flow Inlet, Flow Outlet)[] CaptureModelArcStates()
+    {
+        if (_modelBranches.Count == 0)
+            return [];
+        var states = new (Flow, Flow)[_modelBranches.Count];
+        for (var i = 0; i < states.Length; i++)
+            states[i] = (_modelBranches[i].Model.InletFlow, _modelBranches[i].Model.OutletFlow);
+        return states;
+    }
+
+    /// <summary>
+    /// Возвращает моделям арок <see cref="ModelBranch"/> состояния <see cref="CaptureModelArcStates"/> копиями
+    /// <see cref="Flow.Copy"/> с пустым кешем свойств.
+    /// </summary>
+    internal void RestoreModelArcStates((Flow Inlet, Flow Outlet)[] states)
+    {
+        for (var i = 0; i < states.Length; i++)
+        {
+            var model = _modelBranches[i].Model;
+            model.InletFlow = states[i].Inlet.Copy();
+            model.OutletFlow = states[i].Outlet.Copy();
+        }
     }
 
     /// <summary>Перечитывает заданные значения узлов графа из их моделей.</summary>
@@ -121,7 +159,6 @@ internal sealed class ComputationalNetwork
     public void RefreshBoundaries()
     {
         var count = Graph.Nodes.Count;
-        var models = new INodeModel[count];
         for (var i = 0; i < count; i++)
         {
             var node = _graphNodes[i]!;
@@ -136,15 +173,15 @@ internal sealed class ComputationalNetwork
             if (known != _known[i])
                 throw new InvalidOperationException(
                     $"У узла {node.Id} изменился тип граничного условия; он задаётся при построении и не меняется.");
-            models[i] = model;
         }
 
         for (var i = 0; i < count; i++)
         {
+            var flow = _graphNodes[i]!.Model!.Flow;
             if (_known[i])
-                _pressures[i] = models[i].Flow.Pressure;
+                _pressures[i] = flow.Pressure;
             else
-                _externalFlows[i] = models[i].Flow.MassFlowRate;
+                _externalFlows[i] = flow.MassFlowRate;
         }
     }
 

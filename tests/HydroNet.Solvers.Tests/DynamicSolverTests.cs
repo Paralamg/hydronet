@@ -472,6 +472,26 @@ public class DynamicSolverTests
         Assert.That(Bits(retried.Graph, first), Is.EqualTo(Bits(clean.Graph, second)));
     }
 
+    [Test]
+    public void StepsReuseNodalStructureUntilAnotherNetwork()
+    {
+        var line = PumpLine(300);
+        var hydraulic = new HydraulicSolver();
+        var solver = new DynamicSolver(hydraulic);
+        solver.Initialize(line.Graph);
+        var dt = solver.GetMaxTimeStep();
+
+        solver.Step(dt, Tight);
+        var system = hydraulic.System;
+        line.Consumer.SetBoundary(390);
+        Assert.Throws<InvalidOperationException>(() => solver.Step(dt, new HydraulicOptions { MaxIterations = 1 }));
+        solver.Step(dt, Tight);
+        Assert.That(hydraulic.System, Is.SameAs(system), "one template for every step of one network");
+
+        hydraulic.Solve(line.Graph, Tight);
+        Assert.That(hydraulic.System, Is.Not.SameAs(system), "a steady solve builds its own network");
+    }
+
     private sealed record Line(Graph Graph, PipeModel Pipe, PumpModel Pump, ConsumerModel Consumer);
 
     /// <summary>Producer at 5 MPa — wave pipe 10 km — junction — pump — consumer with the given demand.</summary>

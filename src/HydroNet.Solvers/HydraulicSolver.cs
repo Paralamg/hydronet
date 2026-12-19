@@ -4,8 +4,6 @@ using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
 using HydroNet.Numerics;
 using HydroNet.Solvers.Network;
-using MathNet.Numerics.LinearAlgebra;
-using MathNet.Numerics.LinearAlgebra.Double;
 
 namespace HydroNet.Solvers;
 
@@ -18,29 +16,35 @@ public sealed class HydraulicSolver
     /// <summary>Расчётное представление текущего вызова.</summary>
     private ComputationalNetwork? _network;
 
+    /// <summary>
+    /// Представление, для которого шаблон, разложение и рабочие массивы построены и проверены (связь узлов со
+    /// заданным давлением); повторный расчёт того же представления их переиспользует.
+    /// </summary>
+    private ComputationalNetwork? _prepared;
+
     /// <summary>Арки расчётного представления в порядке добавления.</summary>
-    private IReadOnlyList<Branch> Arcs { get; set; } = [];
+    private Branch[] Arcs { get; set; } = [];
 
     /// <summary>Индексы расчётных узлов с заданным расходом в порядке возрастания.</summary>
-    private IReadOnlyList<int> NodesWithKnownFlow { get; set; } = [];
+    private int[] NodesWithKnownFlow { get; set; } = [];
 
     /// <summary>Число расчётных узлов.</summary>
     private int NodesCount { get; set; }
 
     /// <summary>Число расчётных арок.</summary>
-    private int ArcsCount => Arcs.Count;
+    private int ArcsCount => Arcs.Length;
 
     /// <summary>Число узлов с заданным расходом.</summary>
-    private int NodesWithKnownFlowCount => NodesWithKnownFlow.Count;
+    private int NodesWithKnownFlowCount => NodesWithKnownFlow.Length;
 
     /// <summary>Вектор абсолютных давлений в Па в порядке расчётных узлов.</summary>
-    private Vector<double> NodesPressure { get; set; } = new DenseVector(0);
+    private double[] NodesPressure { get; set; } = [];
 
     /// <summary>Вектор абсолютных давлений в Па в порядке <see cref="NodesWithKnownFlow"/>.</summary>
-    private Vector<double> NodePressureFromFlowRate { get; set; } = new DenseVector(0);
+    private double[] NodePressureFromFlowRate { get; set; } = [];
 
     /// <summary>Вектор заданных массовых расходов в кг/с в порядке <see cref="NodesWithKnownFlow"/>. Подача в сеть положительна.</summary>
-    private Vector<double> NodeFlowRateFromFlowRate { get; set; } = new DenseVector(0);
+    private double[] NodeFlowRateFromFlowRate { get; set; } = [];
 
     /// <summary>Узловая система с шаблоном, построенным в <see cref="Initialize"/>.</summary>
     private NodalSystem? _system;
@@ -59,6 +63,15 @@ public sealed class HydraulicSolver
 
     /// <summary>Линеаризации концевых расходов всех арок текущей итерации.</summary>
     private PortLinearization[] _ports = [];
+
+    /// <summary>Рабочие массивы итерации, созданные в <see cref="Initialize"/>: итерации МГГ памяти не выделяют.</summary>
+    private double[] _balance = [], _rightSide = [], _pressureCorrection = [], _inletCorrection = [], _outletCorrection = [];
+
+    /// <summary>Компенсированные суммы расходов по расчётным узлам; обнуляются перед каждым использованием.</summary>
+    private CompensatedSum[] _sums = [];
+
+    /// <summary>Реакции узлов последнего расчёта по индексу расчётного узла.</summary>
+    private double[] _reactions = [];
 
     /// <summary>
     /// Решает стационарную гидравлическую задачу методом глобального градиента и записывает результат в модели графа.
@@ -110,7 +123,7 @@ public sealed class HydraulicSolver
         ValidateOptions(options);
 
         var network = ComputationalNetwork.BuildSteady(graph);
-        Solve(network, options, token);
+        Solve(network, options, token, restoreWholeGraph: true);
         network.WriteResults();
     }
 
@@ -118,25 +131,45 @@ public sealed class HydraulicSolver
     /// <param name="network">Расчётное представление; его граф не меняет топологию.</param>
     /// <param name="options">Допуски и предел итераций.</param>
     /// <param name="token">Токен отмены расчёта.</param>
+    /// <param name="restoreWholeGraph">
+    /// При ошибке после проверки входных данных вернуть все состояния графа копиями с пустым кешем свойств, как
+    /// обещает <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>; иначе — только состояния моделей
+    /// <see cref="ModelBranch"/>, которые меняют итерации (достаточно для шага по времени, O(K) вместо O(N + M)).
+    /// </param>
     /// <remarks>
     /// Алгоритм тот же, что у <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>. Во время итераций
-    /// <see cref="ModelBranch"/> пишут состояния своих моделей. При ошибке или отмене состояния графа
-    /// восстанавливаются, а <paramref name="network"/> не меняется. Результат в граф пишет
+    /// <see cref="ModelBranch"/> пишут состояния своих моделей; остальные состояния графа здесь не меняются. При
+    /// ошибке или отмене состояния восстанавливаются (см. <paramref name="restoreWholeGraph"/>), а
+    /// <paramref name="network"/> не меняется.
+    /// Шаблон узловой матрицы, анализ блочного решателя и рабочие массивы строятся при первом расчёте
+    /// представления и переиспользуются при повторных: итерации памяти не выделяют. Результат в граф пишет
     /// <see cref="ComputationalNetwork.WriteResults"/>; все проверки конечности выполнены здесь.
     /// </remarks>
-    internal void Solve(ComputationalNetwork network, HydraulicOptions options, CancellationToken token)
+    internal void Solve(ComputationalNetwork network, HydraulicOptions options, CancellationToken token,
+        bool restoreWholeGraph = false)
     {
         token.ThrowIfCancellationRequested();
         ValidateOptions(options);
 
-        Initialize(network);
+        // The structure depends only on the topology and the boundary types, which a network keeps for its whole
+        // life (RefreshBoundaries rejects a changed type), so repeated steps reuse the template and the analysis.
+        if (!ReferenceEquals(_prepared, network))
+        {
+            _prepared = null;
+            Initialize(network);
+            CheckPressureBoundaries();
+            _prepared = network;
+        }
+
         foreach (var branch in Arcs)
             if (branch is TwoPortBranch { Element: SegmentedTwoPort pipe })
                 pipe.FlowRateAccuracy = options.FlowRateAccuracy;
-        CheckPressureBoundaries();
         CloneConditionsFromNetwork();
 
-        var original = GraphSnapshot.Capture(network.Graph);
+        // Only ModelBranch arcs write graph states during iterations; nodes, profiles and two-ports are written
+        // after a successful solve (WriteResults, CompleteStep).
+        var whole = restoreWholeGraph ? GraphSnapshot.Capture(network.Graph) : null;
+        var original = whole is null ? network.CaptureModelArcStates() : [];
 
         try
         {
@@ -147,7 +180,10 @@ public sealed class HydraulicSolver
         }
         catch
         {
-            original.Restore(network.Graph);
+            if (whole is null)
+                network.RestoreModelArcStates(original);
+            else
+                whole.Restore(network.Graph);
             throw;
         }
     }
@@ -425,8 +461,7 @@ public sealed class HydraulicSolver
     private void SolveHydraulic(HydraulicOptions options, CancellationToken token)
     {
         var smallStep = false;
-        var inletCorrection = new double[ArcsCount];
-        var outletCorrection = new double[ArcsCount];
+        var (inletCorrection, outletCorrection) = (_inletCorrection, _outletCorrection);
         for (var iteration = 0; ; iteration++)
         {
             token.ThrowIfCancellationRequested();
@@ -434,16 +469,14 @@ public sealed class HydraulicSolver
             EvaluateBranches();
             var flowRateBalance = GetFlowRateBalance();
             var balanced = ResidualsWithinTolerance(options, flowRateBalance);
-            if (balanced && (smallStep || (ResidualsAreZero() && flowRateBalance.All(r => r == 0))))
+            if (balanced && (smallStep || (ResidualsAreZero() && Array.TrueForAll(flowRateBalance, r => r == 0))))
                 return;
 
             if (iteration == options.MaxIterations && !balanced)
                 break;
 
             LinearizeLaws(options);
-            var pressureCorrection = NodesWithKnownFlowCount == 0
-                ? new DenseVector(0)
-                : SolveNodalSystem();
+            var pressureCorrection = SolveNodalSystem();
 
             GetFlowCorrections(pressureCorrection, inletCorrection, outletCorrection);
             smallStep = CorrectionsWithinTolerance(pressureCorrection, NodePressureFromFlowRate,
@@ -569,27 +602,33 @@ public sealed class HydraulicSolver
     }
 
     /// <summary>Собирает узловую систему J·δp = −r по линеаризациям арок и решает её.</summary>
-    private Vector<double> SolveNodalSystem()
+    /// <returns>Поправки свободных давлений в рабочем массиве решателя, действительные до следующей итерации.</returns>
+    private double[] SolveNodalSystem()
     {
+        if (NodesWithKnownFlowCount == 0)
+            return _pressureCorrection;
+
         var system = _system!;
-        system.Reset(NodeFlowRateFromFlowRate.AsArray() ?? NodeFlowRateFromFlowRate.ToArray());
+        system.Reset(NodeFlowRateFromFlowRate);
         for (var index = 0; index < ArcsCount; index++)
             system.Stamp(index, _ports[index]);
 
-        var rightSide = new double[system.RowCount];
+        var rightSide = _rightSide;
+        var residual = system.Residual;
         for (var row = 0; row < system.RowCount; row++)
-            rightSide[row] = -system.Residual[row];
-        return DenseVector.OfArray(_linearSolver!.Solve(system.Values, rightSide));
+            rightSide[row] = -residual[row];
+        _linearSolver!.Solve(system.Values, rightSide, _pressureCorrection);
+        return _pressureCorrection;
     }
 
-    private double EndCorrection(Vector<double> pressureCorrection, int node)
+    private double EndCorrection(double[] pressureCorrection, int node)
     {
         var row = _knownFlowRows[node];
         return row < 0 ? 0 : pressureCorrection[row];
     }
 
     /// <summary>Поправки концевых расходов: новый расход ĝ + Y·δp минус текущий.</summary>
-    private void GetFlowCorrections(Vector<double> pressureCorrection, double[] inletCorrection, double[] outletCorrection)
+    private void GetFlowCorrections(double[] pressureCorrection, double[] inletCorrection, double[] outletCorrection)
     {
         for (var index = 0; index < ArcsCount; index++)
         {
@@ -610,9 +649,11 @@ public sealed class HydraulicSolver
         sums[rows[arc.End]].Add(rate);
     }
 
+    /// <returns>Суммы в рабочем массиве решателя, действительные до следующего вызова.</returns>
     private CompensatedSum[] SumArcFlows()
     {
-        var sums = new CompensatedSum[NodesCount];
+        var sums = _sums;
+        Array.Clear(sums);
         for (int i = 0; i < ArcsCount; i++)
         {
             var arc = Arcs[i];
@@ -632,10 +673,11 @@ public sealed class HydraulicSolver
         return sums;
     }
 
-    private Vector<double> GetFlowRateBalance()
+    /// <returns>Небаланс в рабочем массиве решателя, действительный до следующей итерации.</returns>
+    private double[] GetFlowRateBalance()
     {
         var sums = SumArcFlows();
-        var balance = new DenseVector(NodesWithKnownFlowCount);
+        var balance = _balance;
         for (int row = 0; row < NodesWithKnownFlowCount; row++)
         {
             var sum = sums[NodesWithKnownFlow[row]];
@@ -645,13 +687,12 @@ public sealed class HydraulicSolver
         return balance;
     }
 
-    private void CorrectPressures(Vector<double> pressureCorrection)
+    private void CorrectPressures(double[] pressureCorrection)
     {
-        NodePressureFromFlowRate += pressureCorrection;
         for (var row = 0; row < NodesWithKnownFlowCount; row++)
         {
             var node = NodesWithKnownFlow[row];
-            var pressure = NodePressureFromFlowRate[row];
+            var pressure = NodePressureFromFlowRate[row] += pressureCorrection[row];
             if (!double.IsFinite(pressure) || pressure <= 0)
                 throw new InvalidOperationException($"Поправка дала недопустимое давление в узле {NodeLabel(node)}.");
 
@@ -660,7 +701,7 @@ public sealed class HydraulicSolver
     }
 
     /// <summary>Применяет поправки концевых расходов и передаёт поправки давлений концов элементам.</summary>
-    private void CorrectFlowRates(Vector<double> pressureCorrection, double[] inletCorrection, double[] outletCorrection)
+    private void CorrectFlowRates(double[] pressureCorrection, double[] inletCorrection, double[] outletCorrection)
     {
         for (var index = 0; index < ArcsCount; index++)
         {
@@ -680,13 +721,17 @@ public sealed class HydraulicSolver
                     EndCorrection(pressureCorrection, port.End));
     }
 
-    private bool ResidualsWithinTolerance(HydraulicOptions options, Vector<double> flowRateBalance)
+    private bool ResidualsWithinTolerance(HydraulicOptions options, double[] flowRateBalance)
     {
         for (var index = 0; index < ArcsCount; index++)
             if (Residual(index) > options.PressureAccuracy || MassResidual(index) > options.FlowRateAccuracy)
                 return false;
 
-        return flowRateBalance.All(balance => Math.Abs(balance) <= options.FlowRateAccuracy);
+        foreach (var balance in flowRateBalance)
+            if (Math.Abs(balance) > options.FlowRateAccuracy)
+                return false;
+
+        return true;
     }
 
     private bool ResidualsAreZero()
@@ -706,10 +751,10 @@ public sealed class HydraulicSolver
     private double Residual(int index) =>
         Arcs[index] is TwoPortBranch ? _ports[index].LocalResidual : Math.Abs(_laws[index].Factor);
 
-    private static bool CorrectionsWithinTolerance(IList<double> corrections, IList<double> values,
+    private static bool CorrectionsWithinTolerance(double[] corrections, double[] values,
         double absolute, double relative)
     {
-        for (var i = 0; i < corrections.Count; i++)
+        for (var i = 0; i < corrections.Length; i++)
             if (!double.IsFinite(corrections[i]) || Math.Abs(corrections[i]) > absolute + relative * Math.Abs(values[i]))
                 return false;
 
@@ -721,7 +766,7 @@ public sealed class HydraulicSolver
     private double[] GetReactions()
     {
         var sums = SumArcFlows();
-        var reactions = new double[NodesCount];
+        var reactions = _reactions;
         for (var index = 0; index < NodesCount; index++)
         {
             if (_knownFlowRows[index] >= 0)
@@ -772,12 +817,19 @@ public sealed class HydraulicSolver
         _network = network;
         NodesCount = network.NodeCount;
         Arcs = network.Branches.ToArray();
-        NodesWithKnownFlow = nodesWithKnownFlow;
+        NodesWithKnownFlow = [.. nodesWithKnownFlow];
         _knownFlowRows = knownFlowRows;
 
-        NodesPressure = new DenseVector(NodesCount);
-        NodePressureFromFlowRate = new DenseVector(NodesWithKnownFlowCount);
-        NodeFlowRateFromFlowRate = new DenseVector(NodesWithKnownFlowCount);
+        NodesPressure = new double[NodesCount];
+        NodePressureFromFlowRate = new double[NodesWithKnownFlowCount];
+        NodeFlowRateFromFlowRate = new double[NodesWithKnownFlowCount];
+        _balance = new double[NodesWithKnownFlowCount];
+        _rightSide = new double[NodesWithKnownFlowCount];
+        _pressureCorrection = new double[NodesWithKnownFlowCount];
+        _inletCorrection = new double[ArcsCount];
+        _outletCorrection = new double[ArcsCount];
+        _sums = new CompensatedSum[NodesCount];
+        _reactions = new double[NodesCount];
 
         _system = new NodalSystem(knownFlowRows, NodesWithKnownFlowCount, Arcs);
         _linearSolver = new SparseBlockSolver(_system.RowCount, _system.RowPointers, _system.Columns);
