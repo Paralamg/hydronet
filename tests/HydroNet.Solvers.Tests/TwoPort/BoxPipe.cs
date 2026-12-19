@@ -19,7 +19,7 @@ namespace HydroNet.Solvers.Tests.TwoPort;
 /// local Jacobian regular for any flow when Δt is finite. The model also has the steady law
 /// F = p_вх − p_вых − L·f(G)/S for the initial steady solve. Dense LU, O(S³): research code only.
 /// </remarks>
-internal sealed class BoxPipe : IArcModel, IHydraulicSolver, ITwoPortArc
+internal sealed class BoxPipe : IArcModel, IHydraulicSolver, ITwoPortArc, IRestorableArc
 {
     private readonly int _segments;
     private readonly double _length, _dx, _area, _diameter, _speed, _density, _lambda, _theta;
@@ -134,8 +134,22 @@ internal sealed class BoxPipe : IArcModel, IHydraulicSolver, ITwoPortArc
 
     public bool HasDecoupledEnds => false;
 
+    /// <summary>Test hook run at the start of every <see cref="BeginStep"/> with the 1-based call number.</summary>
+    public Action<int>? OnBeginStep
+    {
+        get;
+        set
+        {
+            field = value;
+            _beginSteps = 0;
+        }
+    }
+
+    private int _beginSteps;
+
     public void BeginStep(double timeStep)
     {
+        OnBeginStep?.Invoke(++_beginSteps);
         _timeStep = timeStep;
         Array.Copy(_pressures, _workPressures, _pressures.Length);
         Array.Copy(_flows, _workFlows, _flows.Length);
@@ -191,6 +205,15 @@ internal sealed class BoxPipe : IArcModel, IHydraulicSolver, ITwoPortArc
         _workFlows[_segments] = l.OutletFlow + l.OutletByInlet * a + l.OutletByOutlet * b;
         _workPressures[0] += a;
         _workPressures[_segments] += b;
+    }
+
+    public object SaveAcceptedState() => ((double[])_pressures.Clone(), (double[])_flows.Clone());
+
+    public void RestoreAcceptedState(object state)
+    {
+        var (pressures, flows) = ((double[], double[]))state;
+        Array.Copy(pressures, _pressures, _pressures.Length);
+        Array.Copy(flows, _flows, _flows.Length);
     }
 
     public void CompleteStep()

@@ -43,6 +43,8 @@ public sealed class DynamicSolver
     private WaveTwoPort[] _waves = [];
     private ITwoPortArc[] _ports = [];
     private WaveGrid[] _grids = [];
+    private IRestorableArc[] _restorables = [];
+    private double _waveSpeedTolerance;
     private int _nodeCount;
     private int _arcCount;
 
@@ -85,7 +87,8 @@ public sealed class DynamicSolver
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// Граф пуст, время неконечно, опции недопустимы, у узла или дуги нет модели, тип граничного условия неизвестен
-    /// или модель дуги не поддерживает ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>.
+    /// или модель дуги не поддерживает ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>, или
+    /// <see cref="ITwoPortArc"/>-модель дуги не реализует <see cref="IRestorableArc"/>.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// У волновой дуги нет профиля, состава или допустимой волновой модели.
@@ -177,7 +180,13 @@ public sealed class DynamicSolver
                 port = adapter;
             }
             else if (calculation is ITwoPortArc element)
+            {
+                if (element is not IRestorableArc)
+                    throw new ArgumentException(
+                        $"Двухполюсник дуги {arc.Id} не реализует IRestorableArc: шаг пользователя нельзя откатить.",
+                        nameof(graph));
                 port = element;
+            }
 
             if (port is not null)
             {
@@ -199,6 +208,9 @@ public sealed class DynamicSolver
         _waves = [.. waves];
         _ports = [.. ports];
         _grids = [.. grids];
+        _restorables = [.. ports.OfType<IRestorableArc>()];
+        _waveSpeedTolerance = options.WaveSpeedTolerance;
+        WaveSpeedWarnings = [];
         _nodeCount = graph.Nodes.Count;
         _arcCount = graph.Arcs.Count;
         TimeStep = timeStep;
@@ -217,8 +229,11 @@ public sealed class DynamicSolver
     /// постоянны на всех внутренних шагах: быстрые события (закрытие крана, останов насоса) нужно проходить мелким
     /// шагом пользователя. Внутренний шаг: <see cref="ITwoPortArc.BeginStep"/> всех двухполюсников (у волновых
     /// дуг — <see cref="IWaveArc.PrepareStep"/>); МГГ по представлению шага; <see cref="ITwoPortArc.CompleteStep"/>,
-    /// запись узлов графа и остальных дуг. После последнего <see cref="Time"/> += T. Затраты — m раз подготовка
-    /// O(S) и итерации МГГ.
+    /// запись узлов графа и остальных дуг. После последнего <see cref="Time"/> += T и пересчитывается
+    /// <see cref="WaveSpeedWarnings"/>. Шаг атомарен: при исключении или отмене на любом внутреннем шаге принятые
+    /// слои волновых труб, состояния двухполюсников (<see cref="IRestorableArc"/>), состояние сети, узлы и дуги графа
+    /// и <see cref="Time"/> возвращаются к началу шага. Затраты — m раз подготовка O(S) и итерации МГГ плюс снимок
+    /// состояния O(N + M + S).
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен, неположителен или не кратен <see cref="TimeStep"/>.</exception>
     /// <exception cref="ArgumentException">Недопустимые допуски или граничные значения, отклонённые МГГ.</exception>
@@ -247,22 +262,49 @@ public sealed class DynamicSolver
         options ??= new HydraulicOptions();
         HydraulicSolver.ValidateOptions(options);
         token.ThrowIfCancellationRequested();
-        network.RefreshBoundaries();
-        for (var i = 0; i < count; i++)
+
+        // The user step is atomic: everything that survives an inner step is saved here and restored on any failure.
+        var graph = GraphSnapshot.Capture(_graph!);
+        var state = network.CaptureState();
+        foreach (var wave in _waves)
+            wave.Wave.SaveLayer();
+        var saved = _restorables.Select(arc => arc.SaveAcceptedState()).ToArray();
+        try
         {
-            token.ThrowIfCancellationRequested();
-            foreach (var port in _ports)
-                port.BeginStep(inner);
-            _hydraulic.Solve(network, options, token);
-            // No end-value validation here: the nodal solver has already committed into the graph, so a throw would
-            // leave partial state. It guarantees what CompleteStep requires: pressures of graph nodes (known or free)
-            // are finite and positive (CheckPressureBoundaries / CorrectPressures), flows are finite (CorrectFlowRates).
-            foreach (var port in _ports)
-                port.CompleteStep();
-            network.WriteResults();
+            network.RefreshBoundaries();
+            for (var i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                foreach (var port in _ports)
+                    port.BeginStep(inner);
+                _hydraulic.Solve(network, options, token);
+                foreach (var port in _ports)
+                    port.CompleteStep();
+                network.WriteResults();
+            }
         }
+        catch
+        {
+            foreach (var wave in _waves)
+                wave.Wave.RestoreLayer();
+            for (var i = 0; i < _restorables.Length; i++)
+                _restorables[i].RestoreAcceptedState(saved[i]);
+            network.RestoreState(state);
+            graph.Restore(_graph!);
+            throw;
+        }
+
         Time += timeStep;
+        WaveSpeedWarnings = [.. _waves.Zip(_grids)
+            .Select(pair => new WaveSpeedWarning(pair.Second.ArcId, pair.Second.WaveSpeed, pair.First.Wave.CurrentWaveSpeed()))
+            .Where(w => Math.Abs(w.CurrentWaveSpeed - w.FrozenWaveSpeed) > _waveSpeedTolerance * w.FrozenWaveSpeed)];
     }
+
+    /// <summary>
+    /// Трубы, у которых после последнего шага скорость волны при среднем давлении принятого слоя отличается от
+    /// замороженной больше <see cref="WaveOptions.WaveSpeedTolerance"/>; пусто до первого шага.
+    /// </summary>
+    public IReadOnlyList<WaveSpeedWarning> WaveSpeedWarnings { get; private set; } = [];
 
     private void Reset()
     {
@@ -271,6 +313,8 @@ public sealed class DynamicSolver
         _waves = [];
         _ports = [];
         _grids = [];
+        _restorables = [];
+        WaveSpeedWarnings = [];
     }
 
     private void RequireInitialized()

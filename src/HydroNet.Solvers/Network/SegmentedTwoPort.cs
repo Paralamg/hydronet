@@ -34,6 +34,15 @@ internal sealed class SegmentedTwoPort : ITwoPortArc
     private readonly double[] _pressures, _flows, _alpha, _beta, _gamma, _offsets;
     private PortLinearization _last;
 
+    /// <summary>Копия профиля, который переживает шаг: давления точек и расходы сегментов.</summary>
+    internal (double[] Pressures, double[] Flows) SaveState() => ((double[])_pressures.Clone(), (double[])_flows.Clone());
+
+    internal void RestoreState((double[] Pressures, double[] Flows) state)
+    {
+        Array.Copy(state.Pressures, _pressures, _pressures.Length);
+        Array.Copy(state.Flows, _flows, _flows.Length);
+    }
+
     /// <summary>Создаёт двухполюсник по профилю трубы или по начальному приближению.</summary>
     /// <param name="arcId">Идентификатор дуги.</param>
     /// <param name="model">Модель дуги.</param>

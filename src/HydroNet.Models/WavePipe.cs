@@ -53,10 +53,47 @@ internal sealed class WavePipe : IWaveArc
     /// <summary>Координаты точек сетки от начала трубы, м; массив не копируется.</summary>
     internal double[] Coordinates => _coordinates;
     internal int SteadySegmentCount => _cells + (HasBox ? 1 : 0);
+
+    private double[]? _savedPressures;
+    private double[]? _savedFlows;
+
+    public void SaveLayer()
+    {
+        RequireBuilt();
+        _savedPressures = (double[])_pressures.Clone();
+        _savedFlows = (double[])_massFlowRates.Clone();
+    }
+
+    public void RestoreLayer()
+    {
+        if (_savedPressures is null || _savedFlows is null)
+            throw new InvalidOperationException("Слой волновой трубы не сохранён.");
+        Array.Copy(_savedPressures, _pressures, _pressures.Length);
+        Array.Copy(_savedFlows, _massFlowRates, _massFlowRates.Length);
+        _isPrepared = false;
+    }
+
+    public double CurrentWaveSpeed()
+    {
+        RequireBuilt();
+        return WaveSpeed.Compute(CreateState(_pressures.Average()), _diameter, _pipe.Wall);
+    }
+
+    private void RequireBuilt()
+    {
+        if (!_isBuilt)
+            throw new InvalidOperationException("Волновая труба не построена.");
+    }
     internal bool IsBuilt => _isBuilt;
 
-    public ISegmentedArc SteadyView =>
-        _isBuilt ? new WaveSteadyView(this) : throw new InvalidOperationException("Волновая труба не построена.");
+    public ISegmentedArc SteadyView
+    {
+        get
+        {
+            RequireBuilt();
+            return new WaveSteadyView(this);
+        }
+    }
 
     /// <summary>Стационарный закон сегмента сетки с замороженными свойствами: ячейка МХ или сегмент Прейсмана.</summary>
     internal ArcParameters SteadySegmentLaw(int segment, double dp, double flow) =>

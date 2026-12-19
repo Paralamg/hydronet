@@ -85,6 +85,22 @@ public interface IWaveArc
     /// <exception cref="InvalidOperationException">Труба не построена.</exception>
     ISegmentedArc SteadyView { get; }
 
+    /// <summary>Запоминает копию принятого слоя (давления и расходы точек сетки).</summary>
+    /// <exception cref="InvalidOperationException">Труба не построена.</exception>
+    void SaveLayer();
+
+    /// <summary>
+    /// Возвращает принятый слой к копии последнего <see cref="SaveLayer"/>; подготовленный шаг отменяется.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Слой не сохранён.</exception>
+    void RestoreLayer();
+
+    /// <summary>
+    /// Скорость волны при среднем давлении принятого слоя, м/с; для сравнения с замороженной c сетки.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Труба не построена.</exception>
+    double CurrentWaveSpeed();
+
     /// <summary>Делает построенную трубу источником профиля описания.</summary>
     /// <exception cref="InvalidOperationException">Труба не построена.</exception>
     void Activate();

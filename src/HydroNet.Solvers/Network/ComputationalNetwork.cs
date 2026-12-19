@@ -122,6 +122,32 @@ internal sealed class ComputationalNetwork
     /// (<see cref="RestoreModelArcStates"/>), поэтому успешный расчёт на снимок памяти почти не тратит.
     /// Затраты O(K) для K арок с законом модели.
     /// </remarks>
+    /// <summary>
+    /// Состояние сети, которое переживает шаг и служит начальным приближением следующего: давления и внешние расходы
+    /// узлов, расходы ветвей и профили стационарных двухполюсников.
+    /// </summary>
+    internal sealed record State(double[] Pressures, double[] ExternalFlows, double[] BranchFlows,
+        double[] BranchOutletFlows, (double[] Pressures, double[] Flows)[] SteadyPipes);
+
+    internal State CaptureState() => new([.. _pressures], [.. _externalFlows], [.. _branchFlows],
+        [.. _branchOutletFlows], [.. _steadyPipes.Select(pipe => pipe.SaveState())]);
+
+    internal void RestoreState(State state)
+    {
+        Restore(_pressures, state.Pressures);
+        Restore(_externalFlows, state.ExternalFlows);
+        Restore(_branchFlows, state.BranchFlows);
+        Restore(_branchOutletFlows, state.BranchOutletFlows);
+        for (var i = 0; i < _steadyPipes.Count; i++)
+            _steadyPipes[i].RestoreState(state.SteadyPipes[i]);
+
+        static void Restore(List<double> target, double[] values)
+        {
+            for (var i = 0; i < values.Length; i++)
+                target[i] = values[i];
+        }
+    }
+
     internal (Flow Inlet, Flow Outlet)[] CaptureModelArcStates()
     {
         if (_modelBranches.Count == 0)

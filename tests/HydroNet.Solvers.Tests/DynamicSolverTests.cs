@@ -383,6 +383,33 @@ public class DynamicSolverTests
     }
 
     [Test]
+    public void WaveSpeedWarningRaisedAboveTolerance()
+    {
+        foreach (var (tolerance, expected) in new[] { (1e-6, 1), (0.5, 0) })
+        {
+            var (graph, longPipe, _, consumer) = MixedWaveLine();
+            var solver = new DynamicSolver(new HydraulicSolver());
+            solver.Initialize(graph, MixedOptions with { WaveSpeedTolerance = tolerance });
+            Assert.That(solver.WaveSpeedWarnings, Is.Empty, "no warnings before the first step");
+
+            // Stopping the demand sends a pressure rise up the long pipe; c = 1/√(ρ(1/K + D/(Eδ))) falls slightly as ρ
+            // grows with the pressure at a constant bulk modulus.
+            consumer.SetBoundary(0);
+            solver.Step(5, Tight);
+
+            var warnings = solver.WaveSpeedWarnings.Where(w => w.ArcId == longPipe.Id).ToArray();
+            Assert.That(warnings, Has.Length.EqualTo(expected), $"tolerance {tolerance}");
+            if (expected == 0)
+                continue;
+            var warning = warnings[0];
+            var grid = solver.Grids.Single(g => g.ArcId == longPipe.Id);
+            Assert.That(warning.FrozenWaveSpeed, Is.EqualTo(grid.WaveSpeed));
+            Assert.That(Math.Abs(warning.CurrentWaveSpeed - warning.FrozenWaveSpeed),
+                Is.GreaterThan(tolerance * warning.FrozenWaveSpeed));
+        }
+    }
+
+    [Test]
     public void StepWithoutFreePressures()
     {
         var graph = new Graph();
@@ -887,7 +914,7 @@ public class DynamicSolverTests
     }
 
     /// <summary>Bit patterns of all pressures and flows (including CalcFlow, InletFlow/OutletFlow, profiles) and time.</summary>
-    private static long[] Bits(Graph graph, DynamicSolver solver)
+    internal static long[] Bits(Graph graph, DynamicSolver solver)
     {
         var values = Values(graph);
         return [.. values.Pressures.Concat(values.Flows).Append(solver.Time).Select(BitConverter.DoubleToInt64Bits)];

@@ -298,6 +298,54 @@ public class BoxPipeTests
         }
     }
 
+    /// <summary>
+    /// A user step of five inner steps fails in the third: the time, the graph, the wave profile and the box layer are
+    /// as before the step, and the next step equals bitwise the same step of a run without the failure.
+    /// </summary>
+    [Test]
+    public void StepRollsBackWhenAnInnerStepFails()
+    {
+        var (graph, wave, box, valve) = MixedLine(boxSegments: 3);
+        var (clean, _, _, cleanValve) = MixedLine(boxSegments: 3);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var reference = new DynamicSolver(new HydraulicSolver());
+        var dt = solver.InitializeOnGeometryGrid(graph);
+        reference.InitializeOnGeometryGrid(clean);
+        valve.ResistanceCoefficient = cleanValve.ResistanceCoefficient = 4000;
+        solver.Step(dt, Tight);
+        reference.Step(dt, Tight);
+        var before = Bits(graph, solver);
+        var profile = wave.Pressures.ToArray();
+        var layer = box.Pressures.ToArray();
+
+        box.OnBeginStep = call => { if (call == 3) throw new InvalidOperationException("inner step 3 fails"); };
+        Assert.Throws<InvalidOperationException>(() => solver.Step(5 * dt, Tight));
+        box.OnBeginStep = null;
+
+        Assert.That(Bits(graph, solver), Is.EqualTo(before));
+        Assert.That(wave.Pressures, Is.EqualTo(profile));
+        Assert.That(box.Pressures, Is.EqualTo(layer));
+        solver.Step(5 * dt, Tight);
+        reference.Step(5 * dt, Tight);
+        Assert.That(Bits(graph, solver), Is.EqualTo(Bits(clean, reference)));
+    }
+
+    [Test]
+    public void CancellationRollsBackUserStep()
+    {
+        var (graph, _, box, valve) = MixedLine(boxSegments: 3);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var dt = solver.InitializeOnGeometryGrid(graph);
+        valve.ResistanceCoefficient = 4000;
+        var before = Bits(graph, solver);
+        using var cancellation = new CancellationTokenSource();
+        box.OnBeginStep = call => { if (call == 2) cancellation.Cancel(); };
+
+        Assert.Throws<OperationCanceledException>(() => solver.Step(5 * dt, Tight, cancellation.Token));
+
+        Assert.That(Bits(graph, solver), Is.EqualTo(before));
+    }
+
     internal static (Graph Graph, PipeModel Wave, BoxPipe Box, ValveModel Valve) MixedLine(int boxSegments)
     {
         var graph = new Graph();
