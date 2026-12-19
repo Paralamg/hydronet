@@ -207,6 +207,38 @@ public class BoxPipeTests
         Assert.That(rise, Is.EqualTo(joukowsky).Within(0.01 * joukowsky));
     }
 
+    /// <summary>
+    /// Wave pipes decouple their ends: in a tree of wave pipes every free node is its own 1×1 block of the nodal
+    /// matrix, while a box pipe couples its ends. The block structure is what a block-aware linear solver can use.
+    /// </summary>
+    [Test]
+    public void WavePipesSplitTheNodalMatrixIntoBlocks()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(0, Pin, Mix, Temperature));
+        for (var i = 1; i <= 7; i++)
+            graph.AddNode(ConsumerModel.FromMassFlowRate(i, 2));
+        for (var i = 1; i <= 7; i++)
+            graph.AddArc(WavePipe(100 + i, Horizontal(2000, 500)), (i - 1) / 2, i);
+        Bind(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+
+        var nodal = new HydraulicSolver();
+        var solver = new DynamicSolver(nodal);
+        solver.Initialize(graph);
+        solver.Step(0.99 * solver.GetMaxTimeStep(), Tight);
+        Assert.That(nodal.System!.RowCount, Is.EqualTo(7), "no extra nodes for wave ends");
+        Assert.That(nodal.System.NonZeroCount, Is.EqualTo(7), "diagonal: seven independent blocks");
+
+        var (mixed, _, _, _) = MixedLine(boxSegments: 2);
+        var coupled = new HydraulicSolver();
+        var mixedSolver = new DynamicSolver(coupled);
+        mixedSolver.Initialize(mixed);
+        mixedSolver.Step(0.99 * mixedSolver.GetMaxTimeStep(), Tight);
+        Assert.That(coupled.System!.RowCount, Is.EqualTo(2));
+        Assert.That(coupled.System.NonZeroCount, Is.EqualTo(4), "the box pipe couples its two free ends");
+    }
+
     /// <summary>Producer — MOC pipe — box pipe — valve — pressure consumer, solved to a steady state.</summary>
     internal static (Graph Graph, PipeModel Wave, BoxPipe Box, ValveModel Valve) MixedLine(int boxSegments)
     {
