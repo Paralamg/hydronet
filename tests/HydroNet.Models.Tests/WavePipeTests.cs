@@ -226,14 +226,17 @@ public class WavePipeTests
     {
         // Smooth outlet closure 300 → 0 kg/s over 5 s on a 5 km pipe; outlet pressure at 10 s against 640 segments.
         // The Courant limit includes |u|, so c·Δt/Δx < 1 and the foot interpolation adds a first-order error that
-        // dominates below ≈ 125 m regardless of the friction scheme (stage 4.1, part 7, § 7.7). On the coarse grids
-        // friction dominates: halving Δx cuts the error 6.4 times with the trapezoid and 3.0 times at the foot.
+        // dominates below ≈ 125 m regardless of the friction scheme (stage 4.1, part 7, § 7.7). Measured errors on 10,
+        // 20, 40 and 80 segments: 8509, 3377, 528 and 252 Pa. Single halvings are noisy (2.5, 6.4, then 2.1 at the
+        // interpolation floor), so the check spans two halvings on the friction-dominated grids: 16.1 against 16 for
+        // second order and 4 for first.
         var reference = OutletPressureAfterClosure(640, 10, 5);
-        var errors = new[] { 20, 40 }.Select(n => Math.Abs(OutletPressureAfterClosure(n, 10, 5) - reference))
+        var errors = new[] { 10, 20, 40, 80 }.Select(n => Math.Abs(OutletPressureAfterClosure(n, 10, 5) - reference))
             .ToArray();
         TestContext.Out.WriteLine($"errors, Pa: {string.Join(", ", errors)}");
 
-        Assert.That(errors[0] / errors[1], Is.GreaterThanOrEqualTo(4));
+        Assert.That(errors[0] / errors[2], Is.GreaterThanOrEqualTo(12));
+        Assert.That(errors[3], Is.LessThan(errors[2]), "the error keeps falling below 125 m");
     }
 
     [Test]

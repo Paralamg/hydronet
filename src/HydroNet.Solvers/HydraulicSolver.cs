@@ -804,6 +804,8 @@ public sealed class HydraulicSolver
     internal void Initialize(ComputationalNetwork network)
     {
         Guard.IsNotNull(network);
+        // Any direct call replaces the prepared structure: a later Solve of the previous network must rebuild it.
+        _prepared = null;
 
         var nodesWithKnownFlow = new List<int>();
         var knownFlowRows = new int[network.NodeCount];
