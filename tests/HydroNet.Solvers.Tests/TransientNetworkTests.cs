@@ -55,8 +55,8 @@ public class TransientNetworkTests
         var area = Math.PI * diameter * diameter / 4;
         var length = pipe.Coordinates[segment + 1] - pipe.Coordinates[segment];
         var (p0, p1) = (pipe.Pressures[segment], pipe.Pressures[segment + 1]);
-        var slope = (pipe.SolveSegment(segment, p0, p1, flow + epsilon).Factor -
-                     pipe.SolveSegment(segment, p0, p1, flow - epsilon).Factor) / (2 * epsilon);
+        var slope = (pipe.Steady().SolveSegment(segment, p0, p1, flow + epsilon).Factor -
+                     pipe.Steady().SolveSegment(segment, p0, p1, flow - epsilon).Factor) / (2 * epsilon);
         return speed / area * (1 - 0.5 * dt * area / length * slope);
     }
 
@@ -389,8 +389,8 @@ public class TransientNetworkTests
             // Every segment carries the instantaneous demand and satisfies its steady law at the solved pressures.
             for (var k = 0; k < quasi.SegmentCount; k++)
             {
-                Assert.That(quasi.GetSegmentMassFlowRate(k), Is.EqualTo(demand).Within(1e-9), $"flow of segment {k}, step {step}");
-                var residual = quasi.SolveSegment(k, quasi.Pressures[k], quasi.Pressures[k + 1], demand).Factor;
+                Assert.That(quasi.Steady().GetSegmentMassFlowRate(k), Is.EqualTo(demand).Within(1e-9), $"flow of segment {k}, step {step}");
+                var residual = quasi.Steady().SolveSegment(k, quasi.Pressures[k], quasi.Pressures[k + 1], demand).Factor;
                 Assert.That(Math.Abs(residual), Is.LessThan(1e-4), $"law residual of segment {k}, step {step}");
             }
 
@@ -480,7 +480,7 @@ public class TransientNetworkTests
         twin.InletFlow = mixed.Second.InletFlow;
         twin.OutletFlow = mixed.Second.OutletFlow;
         twin.SetSteadyProfile(mixed.Second.Pressures.ToArray(),
-            Enumerable.Range(0, twin.SegmentCount).Select(mixed.Second.GetSegmentMassFlowRate).ToArray());
+            Enumerable.Range(0, twin.SegmentCount).Select(mixed.Second.Steady().GetSegmentMassFlowRate).ToArray());
         var twinWave = twin.NewWave();
         twinWave.FreezeProperties();
         var closures = twinWave.PrepareStep(dt);

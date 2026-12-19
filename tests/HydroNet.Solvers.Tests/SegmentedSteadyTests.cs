@@ -40,11 +40,11 @@ public class SegmentedSteadyTests
         for (var i = 0; i <= segments; i++)
             Assert.That(pipe.Pressures[i], Is.EqualTo(Pin - LaminarSlope * pipe.Coordinates[i] * g).Within(1e-3));
         for (var k = 0; k < segments; k++)
-            Assert.That(pipe.GetSegmentMassFlowRate(k), Is.EqualTo(g).Within(1e-8));
+            Assert.That(pipe.Steady().GetSegmentMassFlowRate(k), Is.EqualTo(g).Within(1e-8));
         Assert.That(pipe.InletFlow.Pressure, Is.EqualTo(Pin));
         Assert.That(pipe.OutletFlow.Pressure, Is.EqualTo(outlet.CalcFlow.Pressure));
         Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(pipe.InletFlow.MassFlowRate));
-        Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(pipe.GetSegmentMassFlowRate(0)));
+        Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(pipe.Steady().GetSegmentMassFlowRate(0)));
         Assert.That(new HydraulicSolver().CheckResiduals(graph, new()), Is.True);
     }
 
@@ -61,7 +61,7 @@ public class SegmentedSteadyTests
         for (var i = 0; i <= pipe.SegmentCount; i++)
             Assert.That(pipe.Pressures[i], Is.EqualTo(Pin - Density * Gravity * pipe.Heights[i]).Within(1e-3));
         for (var k = 0; k < pipe.SegmentCount; k++)
-            Assert.That(pipe.GetSegmentMassFlowRate(k), Is.Zero.Within(1e-8));
+            Assert.That(pipe.Steady().GetSegmentMassFlowRate(k), Is.Zero.Within(1e-8));
         Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(Pin - Density * Gravity * 50).Within(1e-3));
     }
 
@@ -93,7 +93,7 @@ public class SegmentedSteadyTests
         var solver = new HydraulicSolver();
         Assert.That(solver.CheckResiduals(graph, new()), Is.True);
         var pressures = pipe.Pressures.ToArray();
-        var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate).ToArray();
+        var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.Steady().GetSegmentMassFlowRate).ToArray();
         var shifted = pressures.ToArray();
         shifted[4] += 100;
         pipe.SetSteadyProfile(shifted, flows);
@@ -115,7 +115,7 @@ public class SegmentedSteadyTests
         new HydraulicSolver().Solve(graph);
 
         for (var k = 0; k < pipe.SegmentCount; k++)
-            Assert.That(pipe.GetSegmentMassFlowRate(k), Is.EqualTo(-g).Within(1e-8));
+            Assert.That(pipe.Steady().GetSegmentMassFlowRate(k), Is.EqualTo(-g).Within(1e-8));
         for (var i = 0; i <= pipe.SegmentCount; i++)
             Assert.That(pipe.Pressures[i], Is.EqualTo(Pin + LaminarSlope * pipe.Coordinates[i] * g).Within(1e-3));
         Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(-g).Within(1e-8));
@@ -130,7 +130,7 @@ public class SegmentedSteadyTests
         var (graph, pipe) = Connect(outlet, Horizontal(100, 10));
         new HydraulicSolver().Solve(graph);
         var pressures = pipe.Pressures.ToArray();
-        var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate).ToArray();
+        var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.Steady().GetSegmentMassFlowRate).ToArray();
         outlet.SetBoundary(1e5);
         var before = States(graph);
 
@@ -138,7 +138,7 @@ public class SegmentedSteadyTests
 
         Assert.That(States(graph), Is.EqualTo(before));
         Assert.That(pipe.Pressures, Is.EqualTo(pressures));
-        Assert.That(Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate), Is.EqualTo(flows));
+        Assert.That(Enumerable.Range(0, pipe.SegmentCount).Select(pipe.Steady().GetSegmentMassFlowRate), Is.EqualTo(flows));
     }
 
     [TestCase(false)]
@@ -162,7 +162,7 @@ public class SegmentedSteadyTests
         }
         var pressures = pipe.Pressures.ToArray();
         var flows = pipe.HasProfile
-            ? Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate).ToArray()
+            ? Enumerable.Range(0, pipe.SegmentCount).Select(pipe.Steady().GetSegmentMassFlowRate).ToArray()
             : [];
         var before = States(graph);
         using var cts = new CancellationTokenSource();
@@ -170,7 +170,7 @@ public class SegmentedSteadyTests
         {
             // The hydraulic pass has already stored a new profile when transport starts.
             Assert.That(pipe.HasProfile, Is.True);
-            Assert.That(pipe.GetSegmentMassFlowRate(0), Is.EqualTo(hadProfile ? 2 : 1).Within(1e-8));
+            Assert.That(pipe.Steady().GetSegmentMassFlowRate(0), Is.EqualTo(hadProfile ? 2 : 1).Within(1e-8));
             cts.Cancel();
         };
 
@@ -180,7 +180,7 @@ public class SegmentedSteadyTests
         Assert.That(pipe.HasProfile, Is.EqualTo(hadProfile));
         Assert.That(pipe.Pressures, Is.EqualTo(pressures));
         if (hadProfile)
-            Assert.That(Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate), Is.EqualTo(flows));
+            Assert.That(Enumerable.Range(0, pipe.SegmentCount).Select(pipe.Steady().GetSegmentMassFlowRate), Is.EqualTo(flows));
         else
             Assert.That(pipe.MassFlowRates, Is.Empty);
     }

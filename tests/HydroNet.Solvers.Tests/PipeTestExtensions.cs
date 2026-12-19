@@ -11,4 +11,8 @@ internal static class PipeTestExtensions
 
     /// <summary>A new wave calculation pipe; it takes over the description profile once frozen.</summary>
     public static IWaveArc NewWave(this PipeModel pipe) => (IWaveArc)pipe.CreateCalculation(CalculationKind.Wave);
+
+    /// <summary>The law of a single-segment pipe at the description's end states, as the former whole-pipe law.</summary>
+    public static ArcParameters SolveSingleSegment(this PipeModel pipe) =>
+        pipe.Steady().SolveSegment(0, pipe.InletFlow.Pressure, pipe.OutletFlow.Pressure, pipe.InletFlow.MassFlowRate);
 }

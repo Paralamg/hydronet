@@ -238,7 +238,7 @@ public class DynamicSolverTests
         solver.Step(5, Tight);
 
         Assert.That(solver.Time, Is.EqualTo(5));
-        Assert.That(pipe.GetSegmentMassFlowRate(9), Is.EqualTo(150).Within(1e-9));
+        Assert.That(pipe.Steady().GetSegmentMassFlowRate(9), Is.EqualTo(150).Within(1e-9));
         Assert.That(pipe.Pressures[^1], Is.LessThan(pressures[^1]));
         Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(pipe.Pressures[^1]));
     }
@@ -590,7 +590,7 @@ public class DynamicSolverTests
         var twin = new PipeModel(pipe.Id, Horizontal(10_000, 1000), PipeMode.Wave, Wall);
         twin.InletFlow = pipe.InletFlow;
         twin.OutletFlow = pipe.OutletFlow;
-        var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate).ToArray();
+        var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.Steady().GetSegmentMassFlowRate).ToArray();
         twin.SetSteadyProfile(pipe.Pressures.ToArray(), flows);
         var wave = twin.NewWave();
         wave.FreezeProperties();

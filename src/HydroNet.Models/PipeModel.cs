@@ -15,7 +15,7 @@ namespace HydroNet.Models;
 /// слой этой волновой трубы (<see cref="HasWaveProfile"/>), пока новый стационарный профиль или его очистка не
 /// вернут описанию собственный профиль.
 /// </remarks>
-public sealed class PipeModel : IPipeArc, IHydraulicSolver, IZeroFlowLinearization, ISegmentedArc
+public sealed class PipeModel : IPipeArc
 {
     /// <summary>Максимально допустимое число сегментов сетки трубы.</summary>
     public const int MaxSegmentCount = int.MaxValue / 4;
@@ -159,25 +159,11 @@ public sealed class PipeModel : IPipeArc, IHydraulicSolver, IZeroFlowLinearizati
     /// <inheritdoc/>
     public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
 
-    private IFluidState MeanState => InletFlow.StateAt(InletFlow.Pressure * 0.5 + OutletFlow.Pressure * 0.5);
-
     private IFluidState SegmentState(double inletPressure, double outletPressure) =>
         InletFlow.StateAt(inletPressure * 0.5 + outletPressure * 0.5);
 
-    private void RequireSingleSegment()
-    {
-        if (SegmentCount != 1)
-            throw new InvalidOperationException("Закон всей трубы доступен только при одном сегменте; используйте ISegmentedArc.");
-    }
-
-    double IZeroFlowLinearization.GetZeroFlowSlope(double pressureScale)
-    {
-        RequireSingleSegment();
-        return ZeroFlowSlope(MeanState, pressureScale);
-    }
-
-    /// <inheritdoc/>
-    public double GetSegmentZeroFlowSlope(int segment, double inletPressure, double outletPressure, double pressureScale)
+    /// <inheritdoc cref="ISegmentedArc.GetSegmentZeroFlowSlope"/>
+    internal double GetSegmentZeroFlowSlope(int segment, double inletPressure, double outletPressure, double pressureScale)
     {
         Guard.IsInRange(segment, 0, SegmentCount);
         return ZeroFlowSlope(SegmentState(inletPressure, outletPressure), pressureScale);
@@ -191,22 +177,9 @@ public sealed class PipeModel : IPipeArc, IHydraulicSolver, IZeroFlowLinearizati
         return -factor * velocity / (_area * state.Density);
     }
 
-    /// <summary>Вычисляет невязку перепада давления и аналитические производные для трубы из одного сегмента.</summary>
-    /// <remarks>
-    /// Расход берётся из <see cref="InletFlow"/>. Стационарный решатель задаёт одинаковые расходы
-    /// на обоих концах. При нулевом расходе производная по расходу равна нулю.
-    /// В точке |Re| = 1 используется производная со стороны больших |Re|.
-    /// </remarks>
-    /// <exception cref="InvalidOperationException">В трубе больше одного сегмента.</exception>
-    public ArcParameters SolveHydraulic()
-    {
-        RequireSingleSegment();
-        return SolveSegment(0, InletFlow.Pressure, OutletFlow.Pressure, InletFlow.MassFlowRate);
-    }
-
-    /// <inheritdoc/>
+    /// <inheritdoc cref="ISegmentedArc.SolveSegment"/>
     /// <remarks>Свойства среды берутся при среднем давлении концов сегмента. Затраты O(1).</remarks>
-    public ArcParameters SolveSegment(int segment, double inletPressure, double outletPressure, double massFlowRate)
+    internal ArcParameters SolveSegment(int segment, double inletPressure, double outletPressure, double massFlowRate)
     {
         Guard.IsInRange(segment, 0, SegmentCount);
         return MassFlowLaws.Pipe(inletPressure - outletPressure, massFlowRate,
@@ -214,17 +187,17 @@ public sealed class PipeModel : IPipeArc, IHydraulicSolver, IZeroFlowLinearizati
             _heights[segment + 1] - _heights[segment], _resistanceMultiplier);
     }
 
-    /// <inheritdoc/>
-    public double GetPointPressure(int point)
+    /// <inheritdoc cref="ISegmentedArc.GetPointPressure"/>
+    internal double GetPointPressure(int point)
     {
         Guard.IsInRange(point, 0, SegmentCount + 1);
         RequireProfile();
         return ProfilePressures[point];
     }
 
-    /// <inheritdoc/>
-    /// <remarks>У замороженной волновой трубы — среднее расходов концов сегмента в принятом слое.</remarks>
-    public double GetSegmentMassFlowRate(int segment)
+    /// <inheritdoc cref="ISegmentedArc.GetSegmentMassFlowRate"/>
+    /// <remarks>Если профиль — принятый слой волновой трубы, среднее расходов концов сегмента в этом слое.</remarks>
+    internal double GetSegmentMassFlowRate(int segment)
     {
         Guard.IsInRange(segment, 0, SegmentCount);
         RequireProfile();
@@ -239,8 +212,8 @@ public sealed class PipeModel : IPipeArc, IHydraulicSolver, IZeroFlowLinearizati
             throw new InvalidOperationException("Профиль трубы не задан.");
     }
 
-    /// <inheritdoc/>
-    /// <remarks>Снимает заморозку волновой трубы: новый стационарный профиль — новое начальное состояние.</remarks>
+    /// <inheritdoc cref="ISegmentedArc.SetSteadyProfile"/>
+    /// <remarks>Волновая труба, принятый слой которой был профилем, перестаёт быть замороженной: новый стационарный профиль — новое начальное состояние.</remarks>
     /// <exception cref="ArgumentException">Неверное число значений, нечисловые значения или неположительное давление.</exception>
     public void SetSteadyProfile(IReadOnlyList<double> pointPressures, IReadOnlyList<double> segmentMassFlowRates)
     {
@@ -266,8 +239,8 @@ public sealed class PipeModel : IPipeArc, IHydraulicSolver, IZeroFlowLinearizati
         WaveSource = null;
     }
 
-    /// <inheritdoc/>
-    /// <remarks>Очищает <see cref="Pressures"/> и <see cref="MassFlowRates"/> и снимает заморозку волновой трубы.</remarks>
+    /// <inheritdoc cref="ISegmentedArc.ClearProfile"/>
+    /// <remarks>Очищает <see cref="Pressures"/> и <see cref="MassFlowRates"/>; волновая труба, принятый слой которой был профилем, перестаёт быть замороженной.</remarks>
     public void ClearProfile()
     {
         _pressures = [];
