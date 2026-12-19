@@ -137,30 +137,3 @@ internal sealed class SegmentBranch(int start, int end, long arcId, ISegmentedAr
     public override double? ZeroFlowSlope(double startPressure, double endPressure, double pressureScale) =>
         Pipe.GetSegmentZeroFlowSlope(Segment, startPressure, endPressure, pressureScale);
 }
-
-/// <summary>Линейная арка F = p_нач − p_кон − R·G.</summary>
-internal sealed class LinearBranch : LawBranch
-{
-    /// <summary>Создаёт линейную арку.</summary>
-    /// <param name="start">Индекс начального расчётного узла.</param>
-    /// <param name="end">Индекс конечного расчётного узла.</param>
-    /// <param name="arcId">Идентификатор дуги графа, которой принадлежит арка.</param>
-    /// <param name="resistance">Положительное конечное сопротивление R, Па·с/кг.</param>
-    public LinearBranch(int start, int end, long arcId, double resistance) : base(start, end, arcId) =>
-        Resistance = resistance;
-
-    /// <summary>Сопротивление R, Па·с/кг, положительное и конечное: производная по расходу не равна нулю.</summary>
-    public double Resistance
-    {
-        get;
-        set
-        {
-            Guard.IsTrue(double.IsFinite(value) && value > 0, nameof(value));
-            field = value;
-        }
-    }
-
-    /// <inheritdoc/>
-    public override ArcParameters Solve(double startPressure, double endPressure, double massFlowRate) =>
-        new(startPressure - endPressure - Resistance * massFlowRate, 1, -1, -Resistance);
-}

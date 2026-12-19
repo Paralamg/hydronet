@@ -11,9 +11,10 @@ namespace HydroNet.Solvers;
 /// </summary>
 /// <remarks>
 /// Волновая дуга (<see cref="IWaveArc"/> с <see cref="IWaveArc.IsWave"/>) на шаге считается методом
-/// характеристик и видна узловому решателю как две линейные арки A → A′ и B′ → B с сопротивлением c/S к
-/// дополнительным узлам A′ и B′, давления которых — инварианты C⁻₀ и C⁺_N. Труба <see cref="ISegmentedArc"/>
-/// без волнового режима решается своими сегментами, остальные дуги — своим стационарным законом. Расчётное
+/// характеристик и видна узловому решателю как двухполюсник с развязанными концами: G_вх = (p_вх − C⁻₀)/R_вх,
+/// G_вых = (C⁺_N − p_вых)/R_вых, R = c/S. Другие элементы <see cref="ITwoPortArc"/> входят в систему своей
+/// линеаризацией концов. Труба <see cref="ISegmentedArc"/> без волнового режима решается своими сегментами,
+/// остальные дуги — своим стационарным законом. Расчётное
 /// представление строится один раз в <see cref="Initialize"/>; между шагами можно менять заданные значения
 /// узлов, сопротивление клапана и частоту насоса, но не тип границы и не топологию. Состав и температура не
 /// пересчитываются. Давления абсолютные, Па; массовый расход, кг/с, положителен от начала дуги к концу.
@@ -34,7 +35,8 @@ public sealed class DynamicSolver
     private readonly HydraulicSolver _hydraulic;
     private Graph? _graph;
     private ComputationalNetwork? _network;
-    private WaveEnds[] _waves = [];
+    private WaveTwoPort[] _waves = [];
+    private ITwoPortArc[] _ports = [];
     private int _nodeCount;
     private int _arcCount;
 
@@ -79,17 +81,30 @@ public sealed class DynamicSolver
         Reset();
 
         var network = ComputationalNetwork.Create(graph);
-        var waves = new List<WaveEnds>();
+        var waves = new List<WaveTwoPort>();
+        var ports = new List<ITwoPortArc>();
         foreach (var arc in graph.Arcs)
         {
             var model = arc.Model!;
             var start = network.GraphNodeIndex(arc.Start);
             var end = network.GraphNodeIndex(arc.End);
+            ITwoPortArc? port = null;
             if (model is IWaveArc { IsWave: true } wave)
             {
                 if (model is ISegmentedArc { HasProfile: false })
                     throw new InvalidOperationException($"У волновой дуги {arc.Id} нет стационарного профиля.");
-                waves.Add(AddWaveArc(network, arc.Id, model, wave, start, end));
+                var adapter = new WaveTwoPort(model, wave);
+                waves.Add(adapter);
+                port = adapter;
+            }
+            else if (model is ITwoPortArc element)
+                port = element;
+
+            if (port is not null)
+            {
+                network.AddBranch(new TwoPortBranch(start, end, arc.Id, port),
+                    model.InletFlow.MassFlowRate, model.OutletFlow.MassFlowRate);
+                ports.Add(port);
             }
             else if (model is ISegmentedArc pipe)
                 network.AddSegments(arc.Id, model, pipe, start, end);
@@ -99,11 +114,12 @@ public sealed class DynamicSolver
 
         // The network is complete and valid before any pipe changes state.
         foreach (var wave in waves)
-            wave.Pipe.FreezeProperties();
+            wave.Wave.FreezeProperties();
 
         _graph = graph;
         _network = network;
         _waves = [.. waves];
+        _ports = [.. ports];
         _nodeCount = graph.Nodes.Count;
         _arcCount = graph.Arcs.Count;
         Time = time;
@@ -121,7 +137,7 @@ public sealed class DynamicSolver
         RequireInitialized();
         var limit = double.PositiveInfinity;
         foreach (var wave in _waves)
-            limit = Math.Min(limit, wave.Pipe.GetMaxTimeStep());
+            limit = Math.Min(limit, wave.Wave.GetMaxTimeStep());
         return limit;
     }
 
@@ -130,11 +146,11 @@ public sealed class DynamicSolver
     /// <param name="options">Допуски МГГ. Если не заданы, используются <see cref="HydraulicOptions"/> по умолчанию.</param>
     /// <param name="token">Токен отмены шага.</param>
     /// <remarks>
-    /// Порядок: проверка шага и перечитывание границ узлов; <see cref="IWaveArc.PrepareStep"/> всех волновых
-    /// дуг; МГГ по представлению шага; <see cref="IWaveArc.CompleteStep"/>,
-    /// запись узлов графа и неволновых дуг и <see cref="Time"/> += Δt. Исключение узлового решателя оставляет время,
-    /// давления, расходы и профили принятого слоя прежними: он сам восстанавливает граф, а принятые слои
-    /// волновых дуг меняются только в <see cref="IWaveArc.CompleteStep"/>. После успешного МГГ исключений нет:
+    /// Порядок: проверка шага и перечитывание границ узлов; <see cref="ITwoPortArc.BeginStep"/> всех
+    /// двухполюсников (у волновых дуг — <see cref="IWaveArc.PrepareStep"/>); МГГ по представлению шага;
+    /// <see cref="ITwoPortArc.CompleteStep"/>, запись узлов графа и остальных дуг и <see cref="Time"/> += Δt.
+    /// Исключение узлового решателя оставляет время, давления, расходы и профили принятого слоя прежними: он сам
+    /// восстанавливает граф, а принятые слои двухполюсников меняются только в <see cref="ITwoPortArc.CompleteStep"/>. После успешного МГГ исключений нет:
     /// допустимость значений на концах волновых дуг гарантирует узловой решатель. Затраты — подготовка
     /// O(S) и итерации МГГ, каждая с LU-разложением узловой матрицы.
     /// </remarks>
@@ -158,25 +174,16 @@ public sealed class DynamicSolver
         token.ThrowIfCancellationRequested();
         network.RefreshBoundaries();
 
-        foreach (var wave in _waves)
-        {
-            var closures = wave.Pipe.PrepareStep(timeStep);
-            network.SetKnownPressure(wave.InletNode, closures.InletInvariant);
-            wave.Inlet.Resistance = closures.InletResistance;
-            network.SetKnownPressure(wave.OutletNode, closures.OutletInvariant);
-            wave.Outlet.Resistance = closures.OutletResistance;
-        }
+        foreach (var port in _ports)
+            port.BeginStep(timeStep);
 
         _hydraulic.Solve(network, options, token);
 
         // No end-value validation here: the nodal solver has already committed into the graph, so a throw would
         // leave partial state. It guarantees what CompleteStep requires: pressures of graph nodes (known or free)
-        // are finite and positive (CheckPressureBoundaries / CorrectPressures), flows are finite (CorrectFlowRate).
-        foreach (var wave in _waves)
-        {
-            var (inletPressure, inletFlow, outletPressure, outletFlow) = wave.Ends(network);
-            wave.Pipe.CompleteStep(inletPressure, inletFlow, outletPressure, outletFlow);
-        }
+        // are finite and positive (CheckPressureBoundaries / CorrectPressures), flows are finite (CorrectFlowRates).
+        foreach (var port in _ports)
+            port.CompleteStep();
 
         network.WriteResults();
         Time += timeStep;
@@ -187,6 +194,7 @@ public sealed class DynamicSolver
         _graph = null;
         _network = null;
         _waves = [];
+        _ports = [];
     }
 
     private void RequireInitialized()
@@ -196,33 +204,5 @@ public sealed class DynamicSolver
         if (_graph.Nodes.Count != _nodeCount || _graph.Arcs.Count != _arcCount)
             throw new InvalidOperationException(
                 "Число узлов или дуг графа изменилось после Initialize; инициализируйте решатель заново.");
-    }
-
-    private static WaveEnds AddWaveArc(ComputationalNetwork network, long arcId, IArcModel model, IWaveArc pipe,
-        int start, int end)
-    {
-        // Invariants and resistances come from PrepareStep before every solve; these are placeholders.
-        var inletNode = network.AddPressureNode(network.Pressure(start));
-        var outletNode = network.AddPressureNode(network.Pressure(end));
-        var inlet = new LinearBranch(start, inletNode, arcId, PlaceholderResistance);
-        var outlet = new LinearBranch(outletNode, end, arcId, PlaceholderResistance);
-        var inletBranch = network.Branches.Count;
-        network.AddBranch(inlet, model.InletFlow.MassFlowRate);
-        network.AddBranch(outlet, model.OutletFlow.MassFlowRate);
-        return new WaveEnds(arcId, pipe, start, end, inletNode, outletNode, inlet, outlet, inletBranch, inletBranch + 1);
-    }
-
-    private const double PlaceholderResistance = 1;
-
-    /// <summary>Концевые арки и узлы волновой дуги в представлении шага.</summary>
-    private sealed record WaveEnds(
-        long ArcId, IWaveArc Pipe, int StartNode, int EndNode, int InletNode, int OutletNode,
-        LinearBranch Inlet, LinearBranch Outlet, int InletBranch, int OutletBranch)
-    {
-        /// <summary>Давления узлов A и B и расходы концевых арок из решения МГГ.</summary>
-        public (double InletPressure, double InletFlow, double OutletPressure, double OutletFlow) Ends(
-            ComputationalNetwork network) =>
-            (network.Pressure(StartNode), network.BranchFlow(InletBranch),
-                network.Pressure(EndNode), network.BranchFlow(OutletBranch));
     }
 }

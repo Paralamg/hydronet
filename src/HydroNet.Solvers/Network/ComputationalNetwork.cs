@@ -69,20 +69,6 @@ internal sealed class ComputationalNetwork
     /// <param name="b">Индекс арки.</param>
     public double BranchOutletFlow(int b) => _branchOutletFlows[b];
 
-    /// <summary>Меняет заданное давление узла.</summary>
-    /// <param name="i">Индекс узла с заданным давлением.</param>
-    /// <param name="pressure">
-    /// Давление, Па: для узла графа положительное конечное абсолютное, для дополнительного узла любое
-    /// конечное (см. <see cref="AddPressureNode"/>).
-    /// </param>
-    public void SetKnownPressure(int i, double pressure)
-    {
-        Guard.IsInRange(i, 0, NodeCount);
-        Guard.IsTrue(_known[i], nameof(i));
-        Guard.IsTrue(double.IsFinite(pressure) && (_graphNodes[i] is null || pressure > 0), nameof(pressure));
-        _pressures[i] = pressure;
-    }
-
     /// <summary>Возвращает индекс расчётного узла для узла графа.</summary>
     /// <param name="node">Узел графа.</param>
     /// <exception cref="ArgumentException">Узел не принадлежит графу.</exception>
@@ -92,21 +78,6 @@ internal sealed class ComputationalNetwork
         return _graphIndices.TryGetValue(node, out var index)
             ? index
             : throw new ArgumentException($"Узел {node.Id} не принадлежит графу.", nameof(node));
-    }
-
-    /// <summary>Добавляет дополнительный узел с заданным давлением.</summary>
-    /// <param name="pressure">Конечное давление узла, Па.</param>
-    /// <returns>Индекс нового узла.</returns>
-    /// <remarks>
-    /// Дополнительный узел не принадлежит физической точке: его давление может быть, например, инвариантом
-    /// характеристики C⁻ = p − (c/S)·G, который бывает отрицательным. Поэтому требуется только конечность.
-    /// Такой узел допустимо соединять только арками, чьи законы не вычисляют свойства среды по давлению
-    /// (<see cref="LinearBranch"/>).
-    /// </remarks>
-    public int AddPressureNode(double pressure)
-    {
-        Guard.IsTrue(double.IsFinite(pressure), nameof(pressure));
-        return AddNode(null, known: true, pressure, 0);
     }
 
     /// <summary>Добавляет арку. Начальный расход — из <see cref="IArcModel.InletFlow"/> для <see cref="ModelBranch"/>, иначе ноль.</summary>
@@ -307,7 +278,8 @@ internal sealed class ComputationalNetwork
     /// Узлы графа получают давление и внешний расход в <see cref="INodeModel.CalcFlow"/>, модели
     /// <see cref="ModelBranch"/> — давления концов и расход, трубы <see cref="ISegmentedArc"/> — профиль через
     /// <see cref="ISegmentedArc.SetSteadyProfile"/> и концевые состояния: давления крайних точек и расход
-    /// первого сегмента на обоих концах. Дополнительные узлы и <see cref="LinearBranch"/> никуда не пишутся.
+    /// первого сегмента на обоих концах. Внутренние узлы труб и <see cref="TwoPortBranch"/> никуда не пишутся:
+    /// двухполюсник пишет концы своей модели сам в <see cref="ITwoPortArc.CompleteStep"/>.
     /// Значения проверены решателем, поэтому метод не бросает исключений. Затраты O(N + M + S).
     /// </remarks>
     public void WriteResults()

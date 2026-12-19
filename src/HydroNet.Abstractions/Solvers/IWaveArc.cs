@@ -1,17 +1,13 @@
 namespace HydroNet.Abstractions.Solvers;
 
 /// <summary>Замыкания концов волновой дуги на шаг по времени: инварианты характеристик и линейные сопротивления.</summary>
-/// <param name="InletInvariant">
-/// Инвариант C⁻₀ на входе, Па: давление узла A′, к которому ведёт входная арка A → A′.
-/// </param>
-/// <param name="InletResistance">Сопротивление входной арки R = c₀/S, Па·с/кг.</param>
-/// <param name="OutletInvariant">
-/// Инвариант C⁺_N на выходе, Па: давление узла B′, от которого ведёт выходная арка B′ → B.
-/// </param>
-/// <param name="OutletResistance">Сопротивление выходной арки R = c_{N−1}/S, Па·с/кг.</param>
+/// <param name="InletInvariant">Инвариант C⁻₀ на входе, Па.</param>
+/// <param name="InletResistance">Волновое сопротивление входа R = c₀/S, Па·с/кг.</param>
+/// <param name="OutletInvariant">Инвариант C⁺_N на выходе, Па.</param>
+/// <param name="OutletResistance">Волновое сопротивление выхода R = c_{N−1}/S, Па·с/кг.</param>
 /// <remarks>
-/// Законы концевых арок: p_вх − C⁻₀ = R_вх·G_вх и C⁺_N − p_вых = R_вых·G_вых, где массовые расходы G, кг/с,
-/// положительны от начала дуги к концу.
+/// Замыкания концов: p_вх − C⁻₀ = R_вх·G_вх и C⁺_N − p_вых = R_вых·G_вых, где массовые расходы G, кг/с,
+/// положительны от начала дуги к концу. Узловой решатель видит их как двухполюсник с развязанными концами.
 /// </remarks>
 public readonly record struct WaveClosures(
     double InletInvariant,

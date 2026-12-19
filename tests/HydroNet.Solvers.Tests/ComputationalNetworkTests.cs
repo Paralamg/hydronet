@@ -1,4 +1,5 @@
 using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Solvers;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models;
 using HydroNet.Network;
@@ -59,31 +60,64 @@ public class ComputationalNetworkTests
         Assert.That(network.GraphNodeIndex(graph.Nodes[2]), Is.EqualTo(2));
     }
 
+    /// <summary>
+    /// A coupled two-port G = (p_вх − p_вых)/R between a supply node and a pressure node of the graph: the network
+    /// gets no extra nodes, and one Newton step gives the exact linear solution.
+    /// </summary>
     [Test]
-    public void LinearBranchToPressureNode()
+    public void TwoPortBranchBetweenGraphNodes()
     {
         const double g = 3, resistance = 250, boundary = 2e5;
         var graph = new Graph();
         var supply = ProducerModel.FromMassFlowRate(1, g, Mix, 300, Pin);
         graph.AddNode(supply);
+        graph.AddNode(ConsumerModel.FromPressure(2, boundary));
         supply.CalcFlow = supply.Flow;
         var network = ComputationalNetwork.Create(graph);
-        var fixedNode = network.AddPressureNode(boundary);
-        network.AddBranch(new LinearBranch(0, fixedNode, 99, resistance));
+        var element = new LinearTwoPort(resistance);
+        network.AddBranch(new TwoPortBranch(0, 1, 99, element), 0, 0);
 
         new HydraulicSolver().Solve(network, new HydraulicOptions { MaxIterations = 1 }, CancellationToken.None);
 
+        Assert.That(network.NodeCount, Is.EqualTo(2));
         Assert.That(network.Pressure(0), Is.EqualTo(boundary + resistance * g).Within(1e-6));
         Assert.That(network.BranchFlow(0), Is.EqualTo(g).Within(1e-9));
-        Assert.That(network.ExternalFlow(fixedNode), Is.EqualTo(-g).Within(1e-9));
+        Assert.That(network.BranchOutletFlow(0), Is.EqualTo(g).Within(1e-9));
+        Assert.That(network.ExternalFlow(1), Is.EqualTo(-g).Within(1e-9));
+        Assert.That(element.Flow, Is.EqualTo(network.BranchFlow(0)), "the element holds the flow the solver balanced");
         Assert.That(supply.CalcFlow.Pressure, Is.EqualTo(Pin));
 
         network.WriteResults();
 
         Assert.That(supply.CalcFlow.Pressure, Is.EqualTo(boundary + resistance * g).Within(1e-6));
         Assert.That(supply.CalcFlow.MassFlowRate, Is.EqualTo(g));
-        Assert.That(graph.Nodes, Has.Count.EqualTo(1));
+        Assert.That(graph.Nodes, Has.Count.EqualTo(2));
         Assert.That(graph.Arcs, Is.Empty);
+    }
+
+    /// <summary>Linear two-port with one flow and coupled ends; it tracks its flow through Correct.</summary>
+    private sealed class LinearTwoPort(double resistance) : ITwoPortArc
+    {
+        private PortLinearization _last;
+
+        public double Flow { get; private set; }
+        public bool HasDecoupledEnds => false;
+        public void BeginStep(double timeStep) { }
+
+        public PortLinearization Linearize(double inletPressure, double outletPressure)
+        {
+            var flow = (inletPressure - outletPressure) / resistance;
+            var y = 1 / resistance;
+            _last = new PortLinearization(flow, flow, y, -y, y, -y,
+                Math.Abs(inletPressure - outletPressure - resistance * Flow));
+            return _last;
+        }
+
+        public void Correct(double inletPressureCorrection, double outletPressureCorrection) =>
+            Flow = _last.InletFlow + _last.InletByInlet * inletPressureCorrection +
+                   _last.InletByOutlet * outletPressureCorrection;
+
+        public void CompleteStep() { }
     }
 
     [Test]

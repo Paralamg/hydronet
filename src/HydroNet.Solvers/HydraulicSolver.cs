@@ -355,9 +355,7 @@ public sealed class HydraulicSolver
                 NodeFlowRateFromFlowRate[row] = flow;
             }
 
-            // An extra fixed-pressure node carries an invariant, not a physical pressure, and may be non-positive.
-            var physical = row >= 0 || network.GraphNode(index) is not null;
-            if (!double.IsFinite(pressure) || (physical && pressure <= 0))
+            if (!double.IsFinite(pressure) || pressure <= 0)
                 throw new ArgumentException($"У узла {NodeLabel(index)} требуется положительное конечное давление.");
 
             NodesPressure[index] = pressure;
