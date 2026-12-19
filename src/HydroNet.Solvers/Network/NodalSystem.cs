@@ -22,6 +22,7 @@ internal sealed class NodalSystem
     private readonly int[] _rowPointers;
     private readonly int[] _columns;
     private readonly double[] _values;
+    private readonly double[] _magnitudes;
     private readonly double[] _residual;
     private readonly Slots[] _slots;
 
@@ -62,6 +63,7 @@ internal sealed class NodalSystem
         for (var row = 0; row < rows; row++)
             _rowPointers[row + 1] += _rowPointers[row];
         _values = new double[unique.Length];
+        _magnitudes = new double[unique.Length];
         _residual = new double[rows];
 
         _slots = new Slots[branches.Count];
@@ -97,6 +99,12 @@ internal sealed class NodalSystem
     /// <summary>Значения элементов после <see cref="Stamp"/>; массив принадлежит системе.</summary>
     public double[] Values => _values;
 
+    /// <summary>
+    /// Суммы модулей вкладов арок в каждый элемент после <see cref="Stamp"/>; по ним решатель узнаёт взаимное
+    /// уничтожение вкладов. Массив принадлежит системе.
+    /// </summary>
+    public double[] Magnitudes => _magnitudes;
+
     /// <summary>Небаланс r свободных узлов при прогнозах расходов после <see cref="Stamp"/>, кг/с.</summary>
     public ReadOnlySpan<double> Residual => _residual;
 
@@ -106,6 +114,7 @@ internal sealed class NodalSystem
     {
         Guard.IsEqualTo(supplies.Length, RowCount);
         Array.Clear(_values);
+        Array.Clear(_magnitudes);
         supplies.CopyTo(_residual);
     }
 
@@ -119,7 +128,9 @@ internal sealed class NodalSystem
         {
             // A loop leaves and enters the same node: combine the ends first, so that an arc with one flow adds an
             // exact zero.
-            _values[slots.StartStart] += (l.OutletByInlet - l.InletByInlet) + (l.OutletByOutlet - l.InletByOutlet);
+            var net = (l.OutletByInlet - l.InletByInlet) + (l.OutletByOutlet - l.InletByOutlet);
+            _values[slots.StartStart] += net;
+            _magnitudes[slots.StartStart] += Math.Abs(net);
             _residual[slots.StartRow] += l.OutletFlow - l.InletFlow;
             return;
         }
@@ -127,16 +138,24 @@ internal sealed class NodalSystem
         if (slots.StartStart >= 0)
         {
             _values[slots.StartStart] -= l.InletByInlet;
+            _magnitudes[slots.StartStart] += Math.Abs(l.InletByInlet);
             if (slots.StartEnd >= 0)
+            {
                 _values[slots.StartEnd] -= l.InletByOutlet;
+                _magnitudes[slots.StartEnd] += Math.Abs(l.InletByOutlet);
+            }
             _residual[slots.StartRow] -= l.InletFlow;
         }
 
         if (slots.EndEnd >= 0)
         {
             _values[slots.EndEnd] += l.OutletByOutlet;
+            _magnitudes[slots.EndEnd] += Math.Abs(l.OutletByOutlet);
             if (slots.EndStart >= 0)
+            {
                 _values[slots.EndStart] += l.OutletByInlet;
+                _magnitudes[slots.EndStart] += Math.Abs(l.OutletByInlet);
+            }
             _residual[slots.EndRow] += l.OutletFlow;
         }
     }

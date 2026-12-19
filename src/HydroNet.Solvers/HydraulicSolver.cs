@@ -617,7 +617,7 @@ public sealed class HydraulicSolver
         var residual = system.Residual;
         for (var row = 0; row < system.RowCount; row++)
             rightSide[row] = -residual[row];
-        _linearSolver!.Solve(system.Values, rightSide, _pressureCorrection);
+        _linearSolver!.Solve(system.Values, rightSide, _pressureCorrection, system.Magnitudes);
         return _pressureCorrection;
     }
 

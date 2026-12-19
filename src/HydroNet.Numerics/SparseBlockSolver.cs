@@ -16,12 +16,18 @@ namespace HydroNet.Numerics;
 /// (<see cref="SparseLU.Refactorize"/>). Блоки независимы; параллельно решаются, только если факторизуемых
 /// блоков много (не меньше 64 блоков и 4096 строк в блоках больше одного уравнения). Решение
 /// каждого блока проверяется на конечность и относительную обратную ошибку η = ‖Ax − b‖∞ / (‖A‖∞‖x‖∞ + ‖b‖∞)
-/// не больше 10⁻¹², как в <see cref="LuFactors"/>. Память — O(nnz) для шаблона и заполнения факторов блоков.
+/// не больше 10⁻¹², как в <see cref="LuFactors"/>. Почти вырожденный блок отвергается: блок из одного уравнения —
+/// если |a| не больше 10⁻¹² суммы модулей вкладов в a (взаимное уничтожение вкладов при сборке, когда эти суммы
+/// переданы), больший — если оценка числа обусловленности κ₁(D⁻¹A) после выравнивания строк (D — суммы модулей
+/// строк) больше 10¹². Оценка ‖(D⁻¹A)⁻¹‖₁ — метод Хагера–Хайэма: несколько решений с готовыми факторами A и Aᵀ на
+/// каждую численную факторизацию. Память — O(nnz) для шаблона и заполнения факторов блоков.
 /// Экземпляр не потокобезопасен.
 /// </remarks>
 public sealed class SparseBlockSolver
 {
     private const double MaxBackwardError = 1e-12;
+    private const double MinCancellationRatio = 1e-12, MaxConditionNumber = 1e12;
+    private const string SingularMessage = "Матрица коэффициентов численно вырождена.";
     private const int ParallelBlocks = 64, ParallelRows = 4096;
 
     private readonly int[] _rowPointers;
@@ -122,19 +128,26 @@ public sealed class SparseBlockSolver
     /// <param name="values">Значения элементов в порядке шаблона CSR конструктора.</param>
     /// <param name="rightSide">Правая часть b длины <see cref="Order"/>.</param>
     /// <param name="solution">Массив решения x длины <see cref="Order"/>; не совпадает с <paramref name="rightSide"/>.</param>
+    /// <param name="magnitudes">
+    /// Необязательные суммы модулей вкладов, из которых собраны значения, в порядке шаблона; по ним блок из одного
+    /// уравнения проверяется на взаимное уничтожение вкладов. Без них вырожденным считается только нулевой элемент.
+    /// </param>
     /// <exception cref="InvalidOperationException">
-    /// Блок численно вырожден, входные данные или решение неконечны либо обратная ошибка превышает 10⁻¹².
+    /// Блок численно вырожден или почти вырожден, входные данные или решение неконечны либо обратная ошибка
+    /// превышает 10⁻¹².
     /// </exception>
     /// <remarks>
-    /// Затраты те же, что у <see cref="Solve(double[], double[])"/>. При исключении содержимое
-    /// <paramref name="solution"/> не определено.
+    /// Затраты те же, что у <see cref="Solve(double[], double[])"/>, плюс оценка обусловленности факторизуемых
+    /// блоков. При исключении содержимое <paramref name="solution"/> не определено.
     /// </remarks>
-    public void Solve(double[] values, double[] rightSide, double[] solution)
+    public void Solve(double[] values, double[] rightSide, double[] solution, double[]? magnitudes = null)
     {
         Guard.IsNotNull(values);
         Guard.IsNotNull(rightSide);
         Guard.IsNotNull(solution);
         Guard.IsEqualTo(values.Length, _columns.Length);
+        if (magnitudes is not null)
+            Guard.IsEqualTo(magnitudes.Length, _columns.Length);
         Guard.IsEqualTo(rightSide.Length, Order);
         Guard.IsEqualTo(solution.Length, Order);
         Guard.IsFalse(ReferenceEquals(solution, rightSide), nameof(solution));
@@ -145,7 +158,7 @@ public sealed class SparseBlockSolver
             if (!double.IsFinite(value))
                 throw new InvalidOperationException("Правая часть содержит NaN или бесконечность.");
 
-        SolveScalars(values, rightSide, solution);
+        SolveScalars(values, rightSide, solution, magnitudes);
         if (_parallel)
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, _blocks.Length),
                 range =>
@@ -159,15 +172,15 @@ public sealed class SparseBlockSolver
     }
 
     /// <summary>Блоки из одного уравнения: x = b/a с той же проверкой, что у <see cref="Block"/>.</summary>
-    private void SolveScalars(double[] values, double[] rightSide, double[] solution)
+    private void SolveScalars(double[] values, double[] rightSide, double[] solution, double[]? magnitudes)
     {
         for (var i = 0; i < _scalarRows.Length; i++)
         {
             var row = _scalarRows[i];
             var entry = _scalarEntries[i];
             var pivot = entry < 0 ? 0 : values[entry];
-            if (pivot == 0)
-                throw new InvalidOperationException("Матрица коэффициентов численно вырождена.");
+            if (pivot == 0 || magnitudes is not null && Math.Abs(pivot) <= MinCancellationRatio * magnitudes[entry])
+                throw new InvalidOperationException(SingularMessage);
             var b = rightSide[row];
             var x = b / pivot;
             if (!double.IsFinite(x))
@@ -207,6 +220,7 @@ public sealed class SparseBlockSolver
         private readonly double[] _rightSide;
         private readonly double[] _solution;
         private readonly SparseMatrix _matrix;
+        private readonly double[] _rowScales, _x, _y, _z, _w;
         private SparseLU? _factors;
 
         public Block(int[] rows, int[] local, int[] rowPointers, int[] columns)
@@ -252,6 +266,7 @@ public sealed class SparseBlockSolver
                 }
 
             _matrix = new SparseMatrix(n, n, _values, rowIndices, columnPointers);
+            (_rowScales, _x, _y, _z, _w) = (new double[n], new double[n], new double[n], new double[n], new double[n]);
         }
 
         public int Size => _rows.Length;
@@ -264,6 +279,7 @@ public sealed class SparseBlockSolver
                 _rightSide[i] = rightSide[_rows[i]];
 
             SolveSparse();
+            CheckCondition(values);
 
             foreach (var value in _solution)
                 if (!double.IsFinite(value))
@@ -285,10 +301,105 @@ public sealed class SparseBlockSolver
             catch (Exception error)
             {
                 _factors = null;
-                throw new InvalidOperationException("Матрица коэффициентов численно вырождена.", error);
+                throw new InvalidOperationException(SingularMessage, error);
             }
 
             _factors.Solve(_rightSide, _solution);
+        }
+
+        /// <summary>
+        /// Отвергает блок, если κ₁(B) = ‖B‖₁·‖B⁻¹‖₁ для B = D⁻¹A больше 10¹²; D — суммы модулей строк A, поэтому
+        /// ‖B‖∞ = 1, а плохо масштабированные, но хорошо обусловленные строки (разные единицы проводимости дуг) не
+        /// отвергаются. ‖B⁻¹‖₁ оценивается снизу методом Хагера–Хайэма (Higham 1988, алгоритм 4.1 с
+        /// дополнительным вектором): B⁻¹v = A⁻¹(Dv), B⁻ᵀv = D·A⁻ᵀv. Не больше пяти пар решений с готовыми факторами.
+        /// </summary>
+        private void CheckCondition(double[] values)
+        {
+            var n = _rows.Length;
+            for (var i = 0; i < n; i++)
+            {
+                double sum = 0;
+                for (var k = _rowPointers[i]; k < _rowPointers[i + 1]; k++)
+                    sum += Math.Abs(values[_rowSources[k]]);
+                if (sum == 0)
+                    throw new InvalidOperationException(SingularMessage);
+                _rowScales[i] = sum;
+            }
+
+            // ‖B‖₁: column sums of |a_ij|/d_i.
+            var normB = 0.0;
+            Array.Clear(_z);
+            for (var i = 0; i < n; i++)
+                for (var k = _rowPointers[i]; k < _rowPointers[i + 1]; k++)
+                    _z[_columns[k]] += Math.Abs(values[_rowSources[k]]) / _rowScales[i];
+            foreach (var sum in _z)
+                normB = Math.Max(normB, sum);
+
+            var estimate = EstimateInverseNorm();
+            var condition = normB * estimate;
+            if (!double.IsFinite(condition) || condition > MaxConditionNumber)
+                throw new InvalidOperationException(SingularMessage);
+        }
+
+        /// <summary>Нижняя оценка ‖B⁻¹‖₁, B = D⁻¹A, по факторам A.</summary>
+        private double EstimateInverseNorm()
+        {
+            var n = _rows.Length;
+            Array.Fill(_x, 1.0 / n);
+            var estimate = 0.0;
+            var previous = -1;
+            for (var iteration = 0; iteration < 5; iteration++)
+            {
+                ApplyInverse(_x, _y);
+                var norm = 0.0;
+                foreach (var value in _y)
+                    norm += Math.Abs(value);
+                if (iteration > 0 && norm <= estimate)
+                    break;
+                estimate = norm;
+
+                for (var i = 0; i < n; i++)
+                    _z[i] = _y[i] >= 0 ? 1 : -1;
+                ApplyInverseTranspose(_z, _y);
+                var (best, product) = (0, 0.0);
+                for (var i = 0; i < n; i++)
+                {
+                    product += _y[i] * _x[i];
+                    if (Math.Abs(_y[i]) > Math.Abs(_y[best]))
+                        best = i;
+                }
+
+                if (iteration > 0 && (Math.Abs(_y[best]) <= product || best == previous))
+                    break;
+                Array.Clear(_x);
+                _x[best] = 1;
+                previous = best;
+            }
+
+            // Higham's extra vector guards against the estimator's known failure cases.
+            for (var i = 0; i < n; i++)
+                _x[i] = (i % 2 == 0 ? 1 : -1) * (1 + (n == 1 ? 0 : (double)i / (n - 1)));
+            ApplyInverse(_x, _y);
+            var alternative = 0.0;
+            foreach (var value in _y)
+                alternative += Math.Abs(value);
+            return Math.Max(estimate, 2 * alternative / (3 * n));
+        }
+
+        /// <summary>y = B⁻¹v = A⁻¹(Dv).</summary>
+        private void ApplyInverse(double[] v, double[] y)
+        {
+            for (var i = 0; i < v.Length; i++)
+                _w[i] = _rowScales[i] * v[i];
+            _factors!.Solve(_w, y);
+        }
+
+        /// <summary>y = B⁻ᵀv = (AᵀD⁻¹)⁻¹v = D·A⁻ᵀv.</summary>
+        private void ApplyInverseTranspose(double[] v, double[] y)
+        {
+            _factors!.SolveTranspose(v, y);
+            for (var i = 0; i < y.Length; i++)
+                y[i] *= _rowScales[i];
         }
 
         /// <summary>η = ‖Ax − b‖∞ / (‖A‖∞‖x‖∞ + ‖b‖∞) по строкам блока.</summary>

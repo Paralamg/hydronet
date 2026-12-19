@@ -78,6 +78,48 @@ public class SparseBlockSolverTests
         Assert.That(() => scalar.Solve([double.NaN], [1]), Throws.InvalidOperationException);
     }
 
+    /// <summary>
+    /// A one-node block whose diagonal is a near-total cancellation of the stamped contributions is rejected; the
+    /// same small diagonal without cancellation is solved.
+    /// </summary>
+    [Test]
+    public void RejectsScalarBlockWithCancelledDiagonal()
+    {
+        var solver = new SparseBlockSolver(1, [0, 1], [0]);
+        var solution = new double[1];
+
+        Assert.That(() => solver.Solve([1e-14], [1], solution, [2.0]), Throws.InvalidOperationException
+            .With.Message.EqualTo("Матрица коэффициентов численно вырождена."));
+        solver.Solve([1e-14], [1], solution, [1e-14]);
+        Assert.That(solution[0], Is.EqualTo(1e14).Within(1e-2));
+        solver.Solve([1e-14], [1], solution);
+        Assert.That(solution[0], Is.EqualTo(1e14).Within(1e-2), "without magnitudes only an exact zero is singular");
+    }
+
+    /// <summary>
+    /// A 3×3 block with condition number ≈ 10¹⁴ factorizes with a small backward error, yet its solution is
+    /// meaningless: the condition estimate rejects it. A well-conditioned block whose rows differ in scale by 10¹²
+    /// is accepted: the estimate is taken after row equilibration.
+    /// </summary>
+    [Test]
+    public void RejectsIllConditionedBlockButAcceptsBadlyScaledOne()
+    {
+        const double delta = 1e-13;
+        // det = δ, so κ ≈ 10/δ = 10¹⁴.
+        var nearlySingular = new double[,] { { 1, 1, 1 }, { 1, 1 + delta, 1 }, { 1, 1, 2 } };
+        var (rows, columns, values) = Csr(nearlySingular);
+        var solver = new SparseBlockSolver(3, rows, columns);
+        Assert.That(() => solver.Solve(values, [1, 2, 3]), Throws.InvalidOperationException
+            .With.Message.EqualTo("Матрица коэффициентов численно вырождена."));
+
+        var scaled = new double[,] { { 4e-9, 1e-9, 0 }, { 2e3, 5e3, 1e3 }, { 0, 3e-6, 6e-6 } };
+        (rows, columns, values) = Csr(scaled);
+        solver = new SparseBlockSolver(3, rows, columns);
+        var b = new[] { 5e-9, 8e3, 9e-6 };
+        var reference = DenseMatrix.OfArray(scaled).Solve(DenseVector.OfArray(b));
+        Assert.That(solver.Solve(values, b), Is.EqualTo(reference.ToArray()).Within(1e-12));
+    }
+
     [Test]
     public void SolvesIntoGivenArrayAndRejectsEmptyScalarRow()
     {

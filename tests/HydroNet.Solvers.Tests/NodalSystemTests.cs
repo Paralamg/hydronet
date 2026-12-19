@@ -37,6 +37,9 @@ public class NodalSystemTests
         Assert.That(system[0, 1], Is.EqualTo(0.0625));
         Assert.That(system[1, 0], Is.EqualTo(0.125));
         Assert.That(system[1, 1], Is.EqualTo(-0.0625));
+
+        // Magnitudes sum |contribution| per entry; the loop's exact zero adds nothing.
+        Assert.That(system.Magnitudes, Is.EquivalentTo(new[] { 0.5 + 0.25 + 0.125, 0.0625, 0.125, 0.0625 }));
     }
 
     /// <summary>A two-port with decoupled ends (method of characteristics) adds no off-diagonal entries.</summary>
