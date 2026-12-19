@@ -12,8 +12,10 @@ namespace HydroNet.Solvers.Tests;
 /// </summary>
 /// <remarks>
 /// Each scenario writes every node pressure and external flow, every arc end state and every pipe profile point
-/// after each solve. The reference files in <c>Reconciliation/</c> were produced by the same scenarios on
-/// commit 16582e3. Set the environment variable <c>HYDRONET_RECORD_RECONCILIATION</c> to a directory to write
+/// after each solve. The reference files in <c>Reconciliation/</c> were produced by the same scenarios: the steady
+/// one on commit 16582e3, the transient ones on commit deab317, which replaced friction at the foot of the
+/// characteristic by the trapezoid (the trapezoid moves them from the 16582e3 values by up to 2.2e4 Pa and
+/// 3.1 kg/s). Set the environment variable <c>HYDRONET_RECORD_RECONCILIATION</c> to a directory to write
 /// fresh files there instead of comparing.
 /// </remarks>
 public class ReconciliationTests

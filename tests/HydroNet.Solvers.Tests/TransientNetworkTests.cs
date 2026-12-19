@@ -44,6 +44,22 @@ public class TransientNetworkTests
     /// </summary>
     private static double SafeStep(DynamicSolver solver) => 0.999 * solver.GetMaxTimeStep();
 
+    /// <summary>
+    /// Characteristic resistance (c/S)·(1 − ½Δt·s′(G)) of a segment for the accepted flow G, Pa·s/kg; s′ is the slope of
+    /// the steady segment law by the flow, central difference, times S/Δx.
+    /// </summary>
+    private static double CharacteristicResistance(PipeModel pipe, int segment, double speed, double flow, double dt,
+        double diameter)
+    {
+        const double epsilon = 1e-3;
+        var area = Math.PI * diameter * diameter / 4;
+        var length = pipe.Coordinates[segment + 1] - pipe.Coordinates[segment];
+        var (p0, p1) = (pipe.Pressures[segment], pipe.Pressures[segment + 1]);
+        var slope = (pipe.SolveSegment(segment, p0, p1, flow + epsilon).Factor -
+                     pipe.SolveSegment(segment, p0, p1, flow - epsilon).Factor) / (2 * epsilon);
+        return speed / area * (1 - 0.5 * dt * area / length * slope);
+    }
+
     /// <summary>Wave speed of every segment at the mean of its end pressures, as frozen by Initialize.</summary>
     private static double[] SegmentSpeeds(PipeModel pipe, double diameter, PipeWall wall)
     {
@@ -103,11 +119,11 @@ public class TransientNetworkTests
 
     // Tests the stored-mass functional Σ S·Δx·p̄_k/c_k² against the boundary integral ∫(G_in − G_out)dt in a
     // transient that settles (the last Gin − Gout is below 1e-3 kg/s), so that ΔM is the whole net transfer of
-    // about 258 kg and not a difference of oscillating waves. The scheme is not exactly conservative: the mismatch is
-    // the first-order error of the boundary jump in time (trapezoids over a front that is applied at the end of a
-    // step) and of the profile in space. It is therefore checked by refinement with Δt = 0.999·Δx/c: halving Δx
-    // must halve the mismatch (measured ratios 2.06, 2.03, 2.02), and the finest grid must leave less than
-    // 0.5 % of ΔM. A systematic error of the storage term does not shrink under refinement.
+    // about 258 kg and not a difference of oscillating waves. The scheme is not exactly conservative. With friction at
+    // the foot the mismatch fell at first order (ratios 2.06, 2.03, 2.02): it came from the friction integral. With
+    // the trapezoid it is checked by refinement with Δt = 0.999·Δx/c: halving Δx must cut it about four times
+    // (measured 4.29, 4.39, 4.27), and the finest grid must leave less than 0.01 % of ΔM (measured 0.001 %).
+    // A systematic error of the storage term does not shrink under refinement.
     [Test]
     public void WavePipeMassBalance()
     {
@@ -126,10 +142,10 @@ public class TransientNetworkTests
             // The pump and the junction store nothing, so the network supplies equal the pipe's boundary flows.
             Assert.That(r.NetworkIntegral, Is.EqualTo(r.PipeIntegral).Within(1e-6 * Math.Abs(r.Stored)));
             if (mismatch.Count > 1)
-                Assert.That(mismatch[^2] / mismatch[^1], Is.InRange(1.8, 2.2), $"first-order convergence at Δx = {segment}");
+                Assert.That(mismatch[^2] / mismatch[^1], Is.InRange(3.5, 5), $"second-order convergence at Δx = {segment}");
         }
 
-        Assert.That(Math.Abs(mismatch[^1]), Is.LessThan(0.005 * Math.Abs(stored)));
+        Assert.That(Math.Abs(mismatch[^1]), Is.LessThan(1e-4 * Math.Abs(stored)));
     }
 
     /// <summary>Pipe, wall and wave pipe with the same relative wall thickness, so that c does not depend on D.</summary>
@@ -248,8 +264,10 @@ public class TransientNetworkTests
             if (step == 1)
             {
                 // The pipe end has just been hit by the flow step: only the outlet invariant knows the old flow, so the
-                // pressure there drops by (c/S)·ΔG; the interpolation foot adds the CFL defect share of one segment drop.
-                var surge = speed / Area * 90;
+                // pressure there drops by R·ΔG with the characteristic resistance R = (c/S)·(1 − ½Δt·s′) of the
+                // trapezoid (the friction of the new flow over half a step, an O(Δt) error at a jump); the
+                // interpolation foot adds the CFL defect share of one segment drop.
+                var surge = CharacteristicResistance(line.Pipe, n - 1, speed, 300, dt, Diameter) * 90;
                 var drop = inletPressure0 - line.Pipe.Pressures[^1];
                 TestContext.Out.WriteLine($"pump inlet pressure drop {drop:G8} Pa, (c/S)·ΔG = {surge:G8} Pa");
                 Assert.That(drop, Is.EqualTo(surge).Within(2 * defect * (surge + Math.Abs(segmentDrop0))));
@@ -316,10 +334,13 @@ public class TransientNetworkTests
         Assert.That(rise, Is.GreaterThan(0));
         Assert.That(fall, Is.GreaterThan(0));
         Assert.That(Math.Abs(valve.SolveHydraulic().Factor), Is.LessThan(1e-4), "valve law residual at the new coefficient");
-        // The wave amplitude of each pipe is (c/S)·ΔG; friction relaxes it only slowly.
+        // The wave amplitude of each pipe is R·ΔG with the characteristic resistance R = (c/S)·(1 − ½Δt·s′) of the
+        // trapezoid; friction relaxes it only slowly.
         var (cu, cd) = (SegmentSpeeds(upstream, Diameter, Wall)[^1], SegmentSpeeds(downstream, Diameter, Wall)[0]);
-        Assert.That(rise, Is.EqualTo(cu / Area * (g0 - g1)).Within(0.01 * rise));
-        Assert.That(fall, Is.EqualTo(cd / Area * (g0 - g1)).Within(0.01 * fall));
+        var (ru, rd) = (CharacteristicResistance(upstream, n - 1, cu, g0, dt, Diameter),
+            CharacteristicResistance(downstream, 0, cd, g0, dt, Diameter));
+        Assert.That(rise, Is.EqualTo(ru * (g0 - g1)).Within(0.01 * rise));
+        Assert.That(fall, Is.EqualTo(rd * (g0 - g1)).Within(0.01 * fall));
         Assert.That(upstream.InletFlow.MassFlowRate, Is.EqualTo(g0).Within(1e-6));
         Assert.That(downstream.OutletFlow.MassFlowRate, Is.EqualTo(g0).Within(1e-6));
 

@@ -378,12 +378,23 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
 
     /// <inheritdoc/>
     /// <remarks>
+    /// <para>
     /// Основание характеристики C⁺ точки i лежит в сегменте слева на x_i − c·Δt, C⁻ — в сегменте справа
     /// на x_i + c·Δt; p и G в основании линейно интерполируются по принятому слою, c и источник берутся по
     /// сегменту основания. Источник сегмента s_k(G) = (S/Δx)·F_k(G), где F_k — невязка стационарного закона
     /// сегмента при нулевом перепаде и замороженных свойствах, поэтому стационарный профиль — точное равновесие.
-    /// Затраты O(N).
+    /// </para>
+    /// <para>
+    /// Источник интегрируется вдоль характеристики по трапеции (МХ2): ½Δt·(s(G_осн) + s(G_нов)), а s(G_нов)
+    /// линеаризуется около расхода принятого слоя G⁰ в той же точке: s(G) ≈ s(G⁰) + s′(G⁰)·(G − G⁰). Тогда
+    /// C⁺: p + R_л·G = P⁺ и C⁻: p − R_п·G = P⁻ с сопротивлениями R = (c/S)·(1 − ½Δt·s′(G⁰)) сегментов слева и
+    /// справа. Порядок по Δx и Δt второй (часть 4 этапа 4.1); итераций нет, замыкания концов остаются линейными.
+    /// </para>
+    /// Затраты O(N): на точку — четыре вычисления стационарного закона сегмента.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Также если сопротивление характеристики неконечно или не положительно (s′ &gt; 0 при нефизичном законе).
+    /// </exception>
     public WaveClosures PrepareStep(double timeStep)
     {
         RequireFrozen();
@@ -395,10 +406,9 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
         var last = SegmentCount;
         for (var i = 1; i < last; i++)
         {
-            var (left, right) = (_waveSpeeds[i - 1], _waveSpeeds[i]);
-            var forward = Forward(i, timeStep);
-            var backward = Backward(i, timeStep);
-            var flow = (forward - backward) * _area / (left + right);
+            var (forward, left) = Forward(i, timeStep);
+            var (backward, right) = Backward(i, timeStep);
+            var flow = (forward - backward) / (left + right);
             var pressure = (right * forward + left * backward) / (left + right);
             if (!double.IsFinite(pressure) || pressure <= 0 || !double.IsFinite(flow))
                 throw new InvalidOperationException(
@@ -407,28 +417,49 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
             _workFlows[i] = flow;
         }
 
-        var closures = new WaveClosures(Backward(0, timeStep), _waveSpeeds[0] / _area,
-            Forward(last, timeStep), _waveSpeeds[last - 1] / _area);
-        if (!double.IsFinite(closures.InletInvariant) || !double.IsFinite(closures.OutletInvariant))
+        var (inletInvariant, inletResistance) = Backward(0, timeStep);
+        var (outletInvariant, outletResistance) = Forward(last, timeStep);
+        if (!double.IsFinite(inletInvariant) || !double.IsFinite(outletInvariant))
             throw new InvalidOperationException($"Инварианты концов волновой трубы {Id} неконечны.");
         _isPrepared = true;
-        return closures;
+        return new WaveClosures(inletInvariant, inletResistance, outletInvariant, outletResistance);
     }
 
-    /// <summary>Инвариант C⁺ точки i по основанию в сегменте i − 1, Па.</summary>
-    private double Forward(int point, double timeStep)
+    /// <summary>Инвариант P⁺ и сопротивление R C⁺ точки i по основанию в сегменте i − 1: p + R·G = P⁺.</summary>
+    private (double Invariant, double Resistance) Forward(int point, double timeStep)
     {
         var segment = point - 1;
         var (pressure, flow) = Foot(point, point - 1, segment, timeStep);
-        return pressure + _waveSpeeds[segment] / _area * (flow + timeStep * Source(segment, flow));
+        var (impulse, resistance) = Characteristic(point, segment, flow, timeStep);
+        return (pressure + impulse, resistance);
     }
 
-    /// <summary>Инвариант C⁻ точки i по основанию в сегменте i, Па.</summary>
-    private double Backward(int point, double timeStep)
+    /// <summary>Инвариант P⁻ и сопротивление R C⁻ точки i по основанию в сегменте i: p − R·G = P⁻.</summary>
+    private (double Invariant, double Resistance) Backward(int point, double timeStep)
     {
         var segment = point;
         var (pressure, flow) = Foot(point, point + 1, segment, timeStep);
-        return pressure - _waveSpeeds[segment] / _area * (flow + timeStep * Source(segment, flow));
+        var (impulse, resistance) = Characteristic(point, segment, flow, timeStep);
+        return (pressure - impulse, resistance);
+    }
+
+    /// <summary>
+    /// Слагаемое инварианта (c/S)·(G_осн + ½Δt·s(G_осн) + ½Δt·(s(G⁰) − s′(G⁰)·G⁰)), Па, и сопротивление
+    /// (c/S)·(1 − ½Δt·s′(G⁰)), Па·с/кг, характеристики точки по сегменту; G⁰ — расход принятого слоя в точке.
+    /// </summary>
+    private (double Impulse, double Resistance) Characteristic(int point, int segment, double footFlow,
+        double timeStep)
+    {
+        var wave = _waveSpeeds[segment] / _area;
+        var half = 0.5 * timeStep;
+        var accepted = _massFlowRates[point];
+        var (footSource, _) = Source(segment, footFlow);
+        var (source, slope) = Source(segment, accepted);
+        var resistance = wave * (1 - half * slope);
+        if (!double.IsFinite(resistance) || resistance <= 0)
+            throw new InvalidOperationException(
+                $"Сопротивление характеристики в точке {point} волновой трубы {Id} недопустимо: {resistance} Па·с/кг.");
+        return (wave * (footFlow + half * footSource + half * (source - slope * accepted)), resistance);
     }
 
     private (double Pressure, double Flow) Foot(int point, int neighbour, int segment, double timeStep)
@@ -438,10 +469,17 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
             _massFlowRates[point] + share * (_massFlowRates[neighbour] - _massFlowRates[point]));
     }
 
-    /// <summary>Источник уравнения импульса на сегменте, кг/с²: гравитация и трение стационарного закона.</summary>
-    private double Source(int segment, double flow) =>
-        _area / _segmentLength * MassFlowLaws.Pipe(0, flow, _frozenStates[segment], _diameter, _segmentLength,
-            _roughness, _heights[segment + 1] - _heights[segment], _resistanceMultiplier).Factor;
+    /// <summary>
+    /// Источник уравнения импульса на сегменте, кг/с², и его производная по расходу, 1/с: гравитация и трение
+    /// стационарного закона.
+    /// </summary>
+    private (double Value, double Slope) Source(int segment, double flow)
+    {
+        var law = MassFlowLaws.Pipe(0, flow, _frozenStates[segment], _diameter, _segmentLength,
+            _roughness, _heights[segment + 1] - _heights[segment], _resistanceMultiplier);
+        var scale = _area / _segmentLength;
+        return (scale * law.Factor, scale * law.FlowRateDerivative);
+    }
 
     /// <inheritdoc/>
     /// <remarks>

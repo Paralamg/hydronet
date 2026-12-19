@@ -22,6 +22,7 @@ public class WavePipeTests
         PressureAccuracy = 1e-6, FlowRateAccuracy = 1e-12, RelativeAccuracy = 0, MaxIterations = 100
     };
     private const double PressureTolerance = 10 * 1e-6;
+    private static readonly double Area = Math.PI * Diameter * Diameter / 4;
 
     [Test]
     public void WaveSpeedFormula()
@@ -185,6 +186,108 @@ public class WavePipeTests
         Assert.Throws<ArgumentOutOfRangeException>(() => pipe.PrepareStep(double.NaN));
         Assert.That(pipe.Pressures, Is.EqualTo(pressures));
         Assert.DoesNotThrow(() => pipe.PrepareStep(limit));
+    }
+
+    [TestCase(0.5)] // Re ≈ 150, laminar branch of λ(Re)
+    [TestCase(10.0)] // Re ≈ 3000, transition branch
+    public void EquilibriumLaminarAndTransition(double massFlowRate) =>
+        AssertEquilibrium(Steady(Horizontal(10_000, 1000), massFlowRate, Oil, Wall).Pipe, 1.0);
+
+    [Test]
+    public void ClosureResistanceMatchesFrictionSlope()
+    {
+        const double segmentLength = 1000, epsilon = 1e-3;
+        var (_, pipe) = Steady(Horizontal(10_000, segmentLength), 300, Oil, Wall);
+        pipe.FreezeProperties();
+        var dt = pipe.GetMaxTimeStep();
+        var full = pipe.PrepareStep(dt);
+        var half = pipe.PrepareStep(dt / 2);
+        var last = pipe.SegmentCount;
+
+        // R = (c/S)·(1 − ½Δt·s′) is linear in Δt, so c/S = 2·R(Δt/2) − R(Δt).
+        Check(full.InletResistance, half.InletResistance, 0, pipe.MassFlowRates[0]);
+        Check(full.OutletResistance, half.OutletResistance, last - 1, pipe.MassFlowRates[last]);
+
+        void Check(double resistance, double halfResistance, int segment, double flow)
+        {
+            var wave = 2 * halfResistance - resistance;
+            var (p0, p1) = (pipe.Pressures[segment], pipe.Pressures[segment + 1]);
+            var slope = (pipe.SolveSegment(segment, p0, p1, flow + epsilon).Factor -
+                         pipe.SolveSegment(segment, p0, p1, flow - epsilon).Factor) / (2 * epsilon);
+            var source = Area / segmentLength * slope;
+            Assert.That(resistance, Is.GreaterThan(wave), $"friction raises the resistance of segment {segment}");
+            Assert.That(resistance, Is.EqualTo(wave * (1 - 0.5 * dt * source)).Within(1e-6).Percent,
+                $"segment {segment}");
+        }
+    }
+
+    [Test]
+    public void TrapezoidFrictionErrorFallsAtSecondOrderOnCoarseGrids()
+    {
+        // Smooth outlet closure 300 → 0 kg/s over 5 s on a 5 km pipe; outlet pressure at 10 s against 640 segments.
+        // The Courant limit includes |u|, so c·Δt/Δx < 1 and the foot interpolation adds a first-order error that
+        // dominates below ≈ 125 m regardless of the friction scheme (stage 4.1, part 7, § 7.7). On the coarse grids
+        // friction dominates: halving Δx cuts the error 6.4 times with the trapezoid and 3.0 times at the foot.
+        var reference = OutletPressureAfterClosure(640, 10, 5);
+        var errors = new[] { 20, 40 }.Select(n => Math.Abs(OutletPressureAfterClosure(n, 10, 5) - reference))
+            .ToArray();
+        TestContext.Out.WriteLine($"errors, Pa: {string.Join(", ", errors)}");
+
+        Assert.That(errors[0] / errors[1], Is.GreaterThanOrEqualTo(4));
+    }
+
+    [Test]
+    public void InstantClosureWithReversalStaysBounded()
+    {
+        const double length = 5000;
+        var (_, pipe) = Steady(Horizontal(length, 125), 300, Oil, Wall);
+        pipe.FreezeProperties();
+        var dt = pipe.GetMaxTimeStep();
+        var wave = 2 * pipe.PrepareStep(dt / 2).OutletResistance - pipe.PrepareStep(dt).OutletResistance;
+        var joukowsky = wave * 300;
+        var (inlet, initialOutlet) = (pipe.Pressures[0], pipe.Pressures[^1]);
+        var steps = (int)Math.Ceiling(6 * pipe.SegmentCount * 1.001);
+        var (peak, reversed) = (initialOutlet, false);
+
+        for (var step = 0; step < steps; step++)
+        {
+            var closures = pipe.PrepareStep(dt);
+            var outlet = closures.OutletInvariant;
+            pipe.CompleteStep(inlet, (inlet - closures.InletInvariant) / closures.InletResistance, outlet, 0);
+            peak = Math.Max(peak, outlet);
+            reversed |= pipe.MassFlowRates[0] < 0;
+            Assert.That(pipe.Pressures, Is.All.Matches<double>(double.IsFinite), $"step {step}");
+            Assert.That(pipe.MassFlowRates, Is.All.Matches<double>(double.IsFinite), $"step {step}");
+        }
+
+        Assert.That(reversed, Is.True, "the reflected wave reverses the inlet flow");
+        Assert.That(peak - initialOutlet, Is.GreaterThan(0.9 * joukowsky).And.LessThanOrEqualTo(1.2 * joukowsky));
+    }
+
+    /// <summary>
+    /// Horizontal 5 km pipe of <paramref name="segments"/> segments: inlet held at its steady pressure, outlet flow
+    /// 300·(1 − σ(t/<paramref name="closure"/>)) with σ(s) = s²(3 − 2s); outlet pressure at <paramref name="time"/>,
+    /// linear between the two layers around it.
+    /// </summary>
+    private static double OutletPressureAfterClosure(int segments, double time, double closure)
+    {
+        const double length = 5000;
+        var (_, pipe) = Steady(Horizontal(length, length / segments), 300, Oil, Wall);
+        pipe.FreezeProperties();
+        var dt = pipe.GetMaxTimeStep();
+        var inlet = pipe.Pressures[0];
+        var (t, previous) = (0.0, pipe.Pressures[^1]);
+        while (true)
+        {
+            var s = Math.Clamp((t + dt) / closure, 0, 1);
+            var flow = 300 * (1 - s * s * (3 - 2 * s));
+            var closures = pipe.PrepareStep(dt);
+            var outlet = closures.OutletInvariant - closures.OutletResistance * flow;
+            pipe.CompleteStep(inlet, (inlet - closures.InletInvariant) / closures.InletResistance, outlet, flow);
+            if (t + dt >= time)
+                return previous + (outlet - previous) * (time - t) / dt;
+            (t, previous) = (t + dt, outlet);
+        }
     }
 
     [Test]
