@@ -240,6 +240,64 @@ public class BoxPipeTests
     }
 
     /// <summary>Producer — MOC pipe — box pipe — valve — pressure consumer, solved to a steady state.</summary>
+    /// <summary>
+    /// The limit Δt → ∞ after the end pressures change. From a steady old layer one huge step gives the steady flow
+    /// of the new drop for any θ: the old-layer terms cancel. From a transient old layer (here one second after the
+    /// change) only θ = 1 does; with θ = ½ the trapezoid keeps half the weight on the old layer, and the end flows
+    /// stay off the steady value by a large part of the change.
+    /// </summary>
+    [TestCase(1.0, false, true)]
+    [TestCase(0.5, false, true)]
+    [TestCase(1.0, true, true)]
+    [TestCase(0.5, true, false)]
+    public void InfiniteStepGivesSteadyFlow(double theta, bool transientOldLayer, bool steady)
+    {
+        const double length = 5000, inlet = 5e6, oldFlow = 300;
+        var box = Box(8, length, 10, theta);
+        box.InletFlow = new Flow(inlet, oldFlow);
+        box.OutletFlow = new Flow(inlet, oldFlow);
+        box.InitializeSteady();
+        var outlet = box.Pressures[^1] - 1e5;
+
+        // Steady flow of the new drop by the pipe's own steady law.
+        box.OutletFlow = box.OutletFlow with { Pressure = outlet };
+        var flow = oldFlow;
+        for (var i = 0; i < 50; i++)
+        {
+            box.InletFlow = box.InletFlow with { MassFlowRate = flow };
+            var law = box.SolveHydraulic();
+            flow -= law.Factor / law.FlowRateDerivative;
+        }
+
+        if (transientOldLayer)
+        {
+            Converge(box, 1, inlet, outlet);
+            box.CompleteStep();
+        }
+
+        // Continuity is scaled by c²Δt/(SΔx), so at a huge step its round-off grows with Δt: iterate a fixed number of
+        // times and check the end flows instead of the local residual.
+        box.BeginStep(1e6);
+        var l = box.Linearize(inlet, outlet);
+        for (var i = 0; i < 30; i++)
+        {
+            box.Correct(0, 0);
+            l = box.Linearize(inlet, outlet);
+        }
+
+        TestContext.Out.WriteLine(
+            $"θ = {theta}, transient old layer {transientOldLayer}: steady {flow:F6}, end flows {l.InletFlow:F6} / {l.OutletFlow:F6} kg/s");
+        if (steady)
+        {
+            Assert.That(l.InletFlow, Is.EqualTo(flow).Within(1e-5 * flow));
+            Assert.That(l.OutletFlow, Is.EqualTo(flow).Within(1e-5 * flow));
+        }
+        else
+        {
+            Assert.That(Math.Abs(l.InletFlow - flow), Is.GreaterThan(0.1 * Math.Abs(flow - oldFlow)));
+        }
+    }
+
     internal static (Graph Graph, PipeModel Wave, BoxPipe Box, ValveModel Valve) MixedLine(int boxSegments)
     {
         var graph = new Graph();

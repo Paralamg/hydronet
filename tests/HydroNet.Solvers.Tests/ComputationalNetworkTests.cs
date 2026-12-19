@@ -17,7 +17,7 @@ public class ComputationalNetworkTests
     private static readonly OilMixture Mix = new([(Oil, 1)]);
 
     [Test]
-    public void SegmentsBecomeInternalNodes()
+    public void SegmentedPipeBecomesOneTwoPort()
     {
         var graph = new Graph();
         var source = ProducerModel.FromPressure(1, Pin, Mix, 300);
@@ -39,24 +39,20 @@ public class ComputationalNetworkTests
         var network = ComputationalNetwork.BuildSteady(graph);
 
         Assert.That(network.Graph, Is.SameAs(graph));
-        Assert.That(network.NodeCount, Is.EqualTo(5));
+        Assert.That(network.NodeCount, Is.EqualTo(3));
         for (var i = 0; i < 3; i++)
             Assert.That(network.GraphNode(i), Is.SameAs(graph.Nodes[i]));
-        Assert.That(network.GraphNode(3), Is.Null);
-        Assert.That(network.GraphNode(4), Is.Null);
         Assert.That(network.IsPressureKnown(0) && !network.IsPressureKnown(1) && network.IsPressureKnown(2));
-        Assert.That(network.IsPressureKnown(3) || network.IsPressureKnown(4), Is.False);
-        Assert.That(network.Pressure(3), Is.EqualTo(Pin - 1000).Within(1e-9));
-        Assert.That(network.Pressure(4), Is.EqualTo(Pin - 2000).Within(1e-9));
-        Assert.That(network.ExternalFlow(3), Is.Zero);
 
-        Assert.That(network.Branches, Has.Count.EqualTo(4));
-        Assert.That(network.Branches.Select(b => (b.Start, b.End)),
-            Is.EqualTo(new[] { (0, 3), (3, 4), (4, 1), (1, 2) }));
-        Assert.That(network.Branches.Select(b => b.ArcId), Is.EqualTo(new long[] { 10, 10, 10, 20 }));
-        Assert.That(network.Branches.Take(3), Is.All.InstanceOf<SegmentBranch>());
-        Assert.That(network.Branches[3], Is.InstanceOf<ModelBranch>());
-        Assert.That(Enumerable.Range(0, 3).Select(network.BranchFlow), Is.All.EqualTo(4));
+        // The pipe keeps its interior points inside the two-port: no internal nodes in the nodal system.
+        Assert.That(network.Branches, Has.Count.EqualTo(2));
+        Assert.That(network.Branches.Select(b => (b.Start, b.End)), Is.EqualTo(new[] { (0, 1), (1, 2) }));
+        Assert.That(network.Branches.Select(b => b.ArcId), Is.EqualTo(new long[] { 10, 20 }));
+        Assert.That(network.Branches[0], Is.InstanceOf<TwoPortBranch>());
+        Assert.That(((TwoPortBranch)network.Branches[0]).Element, Is.InstanceOf<SegmentedTwoPort>());
+        Assert.That(network.Branches[1], Is.InstanceOf<ModelBranch>());
+        Assert.That(network.BranchFlow(0), Is.EqualTo(4));
+        Assert.That(network.BranchOutletFlow(0), Is.EqualTo(4));
         Assert.That(network.GraphNodeIndex(graph.Nodes[2]), Is.EqualTo(2));
     }
 

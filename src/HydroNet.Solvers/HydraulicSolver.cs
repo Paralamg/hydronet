@@ -83,9 +83,9 @@ public sealed class HydraulicSolver
     /// построенный один раз. Узловая система решается по независимым блокам шаблона (<see cref="SparseBlockSolver"/>):
     /// блок из одного узла — делением, больший — разреженным LU с упорядочением и символьным анализом, выполненными
     /// один раз на расчёт.
-    /// Труба <see cref="ISegmentedArc"/> из N сегментов решается как N арок с N − 1 внутренними узлами в той же
-    /// системе: размер узловой матрицы растёт на N − 1, а давления внутренних точек и расходы сегментов
-    /// сохраняются как стационарный профиль через <see cref="ISegmentedArc.SetSteadyProfile"/>.
+    /// Труба <see cref="ISegmentedArc"/> из N > 1 сегментов — двухполюсник, который исключает свои N − 1 внутренних
+    /// точек прогонкой за O(N) (точное дополнение Шура); размер узловой матрицы от N не зависит. Давления внутренних
+    /// точек и расходы сегментов сохраняются как стационарный профиль через <see cref="ISegmentedArc.SetSteadyProfile"/>.
     /// Начальные значения внутренних точек берутся из прежнего профиля, если он задан.
     /// Концам трубы записываются давления крайних точек и расход первого сегмента.
     /// При отказе или отмене исходные расчётные состояния восстанавливаются, профиль не меняется.
@@ -130,6 +130,9 @@ public sealed class HydraulicSolver
         ValidateOptions(options);
 
         Initialize(network);
+        foreach (var branch in Arcs)
+            if (branch is TwoPortBranch { Element: SegmentedTwoPort pipe })
+                pipe.FlowRateAccuracy = options.FlowRateAccuracy;
         CheckPressureBoundaries();
         CloneConditionsFromNetwork();
 
@@ -680,7 +683,7 @@ public sealed class HydraulicSolver
     private bool ResidualsWithinTolerance(HydraulicOptions options, Vector<double> flowRateBalance)
     {
         for (var index = 0; index < ArcsCount; index++)
-            if (Residual(index) > options.PressureAccuracy)
+            if (Residual(index) > options.PressureAccuracy || MassResidual(index) > options.FlowRateAccuracy)
                 return false;
 
         return flowRateBalance.All(balance => Math.Abs(balance) <= options.FlowRateAccuracy);
@@ -689,11 +692,15 @@ public sealed class HydraulicSolver
     private bool ResidualsAreZero()
     {
         for (var index = 0; index < ArcsCount; index++)
-            if (Residual(index) != 0)
+            if (Residual(index) != 0 || MassResidual(index) != 0)
                 return false;
 
         return true;
     }
+
+    /// <summary>Небаланс массы внутри элемента, кг/с; у арок с законом ноль.</summary>
+    private double MassResidual(int index) =>
+        Arcs[index] is TwoPortBranch ? _ports[index].LocalMassResidual : 0;
 
     /// <summary>Невязка арки, Па: |F| закона или собственная невязка элемента.</summary>
     private double Residual(int index) =>

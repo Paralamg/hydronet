@@ -24,6 +24,7 @@ internal sealed class ComputationalNetwork
     private readonly List<double> _branchOutletFlows = [];
     private readonly List<(long Id, IArcModel Model)> _modelArcs = [];
     private readonly List<SegmentedPipe> _pipes = [];
+    private readonly List<SegmentedTwoPort> _steadyPipes = [];
 
     private ComputationalNetwork(Graph graph) => Graph = graph;
 
@@ -181,11 +182,12 @@ internal sealed class ComputationalNetwork
         return network;
     }
 
-    /// <summary>Строит стационарное представление: трубы <see cref="ISegmentedArc"/> раскладываются на сегменты.</summary>
+    /// <summary>Строит стационарное представление: трубы <see cref="ISegmentedArc"/> становятся двухполюсниками.</summary>
     /// <param name="graph">Граф с моделями у всех узлов и дуг.</param>
     /// <remarks>
-    /// Труба из N сегментов даёт N арок <see cref="SegmentBranch"/> и N − 1 внутренних узлов, добавленных после
-    /// узлов графа в порядке дуг и сегментов. Остальные дуги дают <see cref="ModelBranch"/>. Начальные давления
+    /// Труба из N > 1 сегментов даёт одну арку <see cref="TwoPortBranch"/> с <see cref="SegmentedTwoPort"/>, труба из
+    /// одного сегмента — арку <see cref="SegmentBranch"/>; внутренних узлов нет. Остальные дуги дают
+    /// <see cref="ModelBranch"/>. Начальные давления
     /// внутренних точек и расходы сегментов берутся из профиля трубы, если он задан, иначе давления линейно
     /// интерполируются между начальными давлениями концевых узлов, а расход равен расходу
     /// <see cref="IArcModel.InletFlow"/>. Затраты O(N + M + S) для S сегментов.
@@ -211,15 +213,18 @@ internal sealed class ComputationalNetwork
         return network;
     }
 
-    /// <summary>Раскладывает трубу на арки <see cref="SegmentBranch"/> с внутренними узлами.</summary>
+    /// <summary>
+    /// Добавляет сегментированную трубу: из одного сегмента — аркой <see cref="SegmentBranch"/>, из нескольких —
+    /// двухполюсником <see cref="SegmentedTwoPort"/>, который исключает внутренние точки сам.
+    /// </summary>
     /// <param name="arcId">Идентификатор дуги трубы в графе.</param>
     /// <param name="model">Модель дуги трубы.</param>
     /// <param name="pipe">Сегменты той же модели.</param>
     /// <param name="start">Индекс расчётного узла начала трубы.</param>
     /// <param name="end">Индекс расчётного узла конца трубы.</param>
     /// <remarks>
-    /// Внутренние узлы и начальные значения — как в <see cref="BuildSteady"/>. Результат пишет
-    /// <see cref="WriteResults"/> через <see cref="ISegmentedArc.SetSteadyProfile"/>. Затраты O(S).
+    /// Начальные значения — как в <see cref="BuildSteady"/>. Узлов в узловой системе труба не добавляет. Результат
+    /// пишет <see cref="WriteResults"/> через <see cref="ISegmentedArc.SetSteadyProfile"/>. Затраты O(S).
     /// </remarks>
     public void AddSegments(long arcId, IArcModel model, ISegmentedArc pipe, int start, int end)
     {
@@ -228,6 +233,15 @@ internal sealed class ComputationalNetwork
         Guard.IsInRange(start, 0, NodeCount);
         Guard.IsInRange(end, 0, NodeCount);
         var count = pipe.SegmentCount;
+        if (count > 1)
+        {
+            var element = new SegmentedTwoPort(arcId, model, pipe, _pressures[start], _pressures[end]);
+            AddBranch(new TwoPortBranch(start, end, arcId, element), element.InletFlow, element.OutletFlow);
+            _modelArcs.Add((arcId, model));
+            _steadyPipes.Add(element);
+            return;
+        }
+
         var points = new int[count + 1];
         points[0] = start;
         points[count] = end;
@@ -309,6 +323,9 @@ internal sealed class ComputationalNetwork
             pipe.Model.InletFlow = pipe.Model.InletFlow with { Pressure = pressures[0], MassFlowRate = flows[0] };
             pipe.Model.OutletFlow = pipe.Model.OutletFlow with { Pressure = pressures[count], MassFlowRate = flows[0] };
         }
+
+        foreach (var pipe in _steadyPipes)
+            pipe.WriteProfile();
     }
 
     private sealed record SegmentedPipe(IArcModel Model, ISegmentedArc Segments, int[] Points, int FirstBranch);

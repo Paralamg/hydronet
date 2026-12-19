@@ -15,6 +15,10 @@ namespace HydroNet.Abstractions.Solvers;
 /// Наибольшая невязка собственных уравнений элемента в текущем состоянии, приведённая к давлению, Па; для
 /// дуги МГГ — |F|. Участвует в критерии сходимости наравне с невязками законов дуг.
 /// </param>
+/// <param name="LocalMassResidual">
+/// Наибольший небаланс массы во внутренних точках элемента, кг/с, если элемент хранит такие уравнения отдельно
+/// (балансы внутренних точек стационарной трубы); сравнивается с допуском по расходу. Иначе ноль.
+/// </param>
 /// <remarks>
 /// Массовые расходы положительны от начала дуги к концу, давления абсолютные. Прогнозы уже включают
 /// собственную ньютоновскую поправку элемента при замороженных давлениях концов (исключение внутренних
@@ -27,7 +31,8 @@ public readonly record struct PortLinearization(
     double InletByOutlet,
     double OutletByInlet,
     double OutletByOutlet,
-    double LocalResidual)
+    double LocalResidual,
+    double LocalMassResidual = 0)
 {
     /// <summary>Концы развязаны: производные расхода одного конца по давлению другого равны нулю.</summary>
     public bool IsDiagonal => InletByOutlet == 0 && OutletByInlet == 0;
@@ -36,7 +41,7 @@ public readonly record struct PortLinearization(
     public bool IsFinite =>
         double.IsFinite(InletFlow) && double.IsFinite(OutletFlow) && double.IsFinite(InletByInlet) &&
         double.IsFinite(InletByOutlet) && double.IsFinite(OutletByInlet) && double.IsFinite(OutletByOutlet) &&
-        double.IsFinite(LocalResidual);
+        double.IsFinite(LocalResidual) && double.IsFinite(LocalMassResidual);
 }
 
 /// <summary>
