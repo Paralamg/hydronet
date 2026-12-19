@@ -42,15 +42,20 @@ public sealed class HydraulicSolver
     /// <summary>Вектор заданных массовых расходов в кг/с в порядке <see cref="NodesWithKnownFlow"/>. Подача в сеть положительна.</summary>
     private Vector<double> NodeFlowRateFromFlowRate { get; set; } = new DenseVector(0);
 
-    private Matrix<double> _incidenceMatrixFromFlowRate = new SparseMatrix(0, 0);
-    private Matrix<double> _incidenceMatrixFromFlowRateStartTranspose = new SparseMatrix(0, 0);
-    private Matrix<double> _incidenceMatrixFromFlowRateEndTranspose = new SparseMatrix(0, 0);
+    /// <summary>Узловая система с шаблоном, построенным в <see cref="Initialize"/>.</summary>
+    private NodalSystem? _system;
 
-    private Vector<double> _arcFlowRates = new DenseVector(0);
-    private Vector<double> _functions = new DenseVector(0);
-    private Vector<double> _flowRateDerivative = new DenseVector(0);
-    private SparseMatrix _functionPressureStartDerivative = new(0, 0);
-    private SparseMatrix _functionPressureEndDerivative = new(0, 0);
+    /// <summary>Текущие расходы в начале арок, кг/с.</summary>
+    private double[] _inletFlows = [];
+
+    /// <summary>Текущие расходы в конце арок, кг/с; у арок с законом равны расходам в начале.</summary>
+    private double[] _outletFlows = [];
+
+    /// <summary>Невязки и производные законов арок <see cref="LawBranch"/> текущей итерации.</summary>
+    private ArcParameters[] _laws = [];
+
+    /// <summary>Линеаризации концевых расходов всех арок текущей итерации.</summary>
+    private PortLinearization[] _ports = [];
 
     /// <summary>
     /// Решает стационарную гидравлическую задачу методом глобального градиента и записывает результат в модели графа.
@@ -69,7 +74,10 @@ public sealed class HydraulicSolver
     /// Вблизи нулевого расхода модель может предоставить секущую через <see cref="IZeroFlowLinearization"/>.
     /// При двух заданных давлениях и нулевой невязке поправка не нужна.
     /// Для сходимости проверяются невязки и поправки давлений и расходов.
-    /// Каждая поправка по свободным давлениям требует LU-разложения узловой матрицы.
+    /// Каждая арка видна узловой системе как двухполюсник (<see cref="PortLinearization"/>): дуга с законом через
+    /// адаптер ĝ = G − F/F_G, Y = −[F_нач, F_кон]/F_G, элемент <see cref="ITwoPortArc"/> — своей линеаризацией
+    /// с исключёнными внутренними неизвестными. Блоки 2×2 вписываются прямо в CSR-шаблон узловой матрицы,
+    /// построенный один раз. Каждая поправка по свободным давлениям требует LU-разложения узловой матрицы.
     /// Труба <see cref="ISegmentedArc"/> из N сегментов решается как N арок с N − 1 внутренними узлами в той же
     /// системе: размер узловой матрицы растёт на N − 1, а давления внутренних точек и расходы сегментов
     /// сохраняются как стационарный профиль через <see cref="ISegmentedArc.SetSteadyProfile"/>.
@@ -360,11 +368,12 @@ public sealed class HydraulicSolver
 
         for (var index = 0; index < ArcsCount; index++)
         {
-            var flowRate = network.BranchFlow(index);
-            if (!double.IsFinite(flowRate))
+            var (inlet, outlet) = (network.BranchFlow(index), network.BranchOutletFlow(index));
+            if (!double.IsFinite(inlet) || !double.IsFinite(outlet))
                 throw new ArgumentException($"У дуги {Arcs[index].ArcId} задан неконечный начальный расход.");
 
-            _arcFlowRates[index] = flowRate;
+            _inletFlows[index] = inlet;
+            _outletFlows[index] = outlet;
         }
     }
 
@@ -410,30 +419,32 @@ public sealed class HydraulicSolver
     private void SolveHydraulic(HydraulicOptions options, CancellationToken token)
     {
         var smallStep = false;
+        var inletCorrection = new double[ArcsCount];
+        var outletCorrection = new double[ArcsCount];
         for (var iteration = 0; ; iteration++)
         {
             token.ThrowIfCancellationRequested();
 
-            CalculateArcsParameters();
+            EvaluateBranches();
             var flowRateBalance = GetFlowRateBalance();
             var balanced = ResidualsWithinTolerance(options, flowRateBalance);
-            if (balanced && (smallStep || (_functions.All(f => f == 0) && flowRateBalance.All(r => r == 0))))
+            if (balanced && (smallStep || (ResidualsAreZero() && flowRateBalance.All(r => r == 0))))
                 return;
 
             if (iteration == options.MaxIterations && !balanced)
                 break;
 
-            var inverseJacobian = GetInverseJacobian(options);
-            var pressureDerivatives = GetPressureDerivatives();
+            LinearizeLaws(options);
             var pressureCorrection = NodesWithKnownFlowCount == 0
                 ? new DenseVector(0)
-                : MatrixSolver.SolveLU(GetLeftSide(inverseJacobian, pressureDerivatives),
-                    GetRightSide(flowRateBalance, inverseJacobian));
+                : SolveNodalSystem();
 
-            var flowCorrection = GetFlowCorrection(pressureCorrection, pressureDerivatives, inverseJacobian);
+            GetFlowCorrections(pressureCorrection, inletCorrection, outletCorrection);
             smallStep = CorrectionsWithinTolerance(pressureCorrection, NodePressureFromFlowRate,
                             options.PressureAccuracy, options.RelativeAccuracy) &&
-                        CorrectionsWithinTolerance(flowCorrection, _arcFlowRates,
+                        CorrectionsWithinTolerance(inletCorrection, _inletFlows,
+                            options.FlowRateAccuracy, options.RelativeAccuracy) &&
+                        CorrectionsWithinTolerance(outletCorrection, _outletFlows,
                             options.FlowRateAccuracy, options.RelativeAccuracy);
 
             // На пределе разрешаем проверить следующую поправку без изменения состояния.
@@ -445,18 +456,32 @@ public sealed class HydraulicSolver
             }
 
             CorrectPressures(pressureCorrection);
-            CorrectFlowRate(flowCorrection);
+            CorrectFlowRates(pressureCorrection, inletCorrection, outletCorrection);
         }
 
         throw new InvalidOperationException($"МГГ не достиг заданной точности. Лимит итераций: {options.MaxIterations}.");
     }
 
-    private void CalculateArcsParameters()
+    /// <summary>
+    /// Вычисляет законы арок <see cref="LawBranch"/> и линеаризации элементов <see cref="TwoPortBranch"/> в
+    /// текущем состоянии.
+    /// </summary>
+    private void EvaluateBranches()
     {
         for (var index = 0; index < ArcsCount; index++)
         {
             var arc = Arcs[index];
-            var parameters = arc.Solve(NodesPressure[arc.Start], NodesPressure[arc.End], _arcFlowRates[index]);
+            var (start, end) = (NodesPressure[arc.Start], NodesPressure[arc.End]);
+            if (arc is TwoPortBranch port)
+            {
+                var linearization = port.Element.Linearize(start, end);
+                if (!linearization.IsFinite)
+                    throw new InvalidOperationException($"У дуги {arc.ArcId} неконечная невязка или производная.");
+                _ports[index] = linearization;
+                continue;
+            }
+
+            var parameters = ((LawBranch)arc).Solve(start, end, _inletFlows[index]);
             if (!double.IsFinite(parameters.Factor) ||
                 !double.IsFinite(parameters.InletPressureDerivative) ||
                 !double.IsFinite(parameters.OutletPressureDerivative) ||
@@ -465,57 +490,109 @@ public sealed class HydraulicSolver
                 throw new InvalidOperationException($"У дуги {arc.ArcId} неконечная невязка или производная.");
             }
 
-            _functions[index] = parameters.Factor;
-            _functionPressureStartDerivative[index, index] = parameters.InletPressureDerivative;
-            _functionPressureEndDerivative[index, index] = parameters.OutletPressureDerivative;
-            _flowRateDerivative[index] = parameters.FlowRateDerivative;
+            _laws[index] = parameters;
         }
     }
 
-    private SparseMatrix GetInverseJacobian(HydraulicOptions options)
+    /// <summary>
+    /// Переводит законы арок <see cref="LawBranch"/> в линеаризации концевых расходов:
+    /// ĝ = G − F/F_G, Y_нач = −F_нач/F_G, Y_кон = −F_кон/F_G для обоих концов.
+    /// </summary>
+    /// <remarks>
+    /// Обратная производная 1/F_G выбирается так же, как прежде в обратном якобиане: дуга между заданными
+    /// давлениями с нулевой невязкой поправки не получает, а около нулевого расхода используется секущая
+    /// <see cref="LawBranch.ZeroFlowSlope"/>.
+    /// </remarks>
+    private void LinearizeLaws(HydraulicOptions options)
     {
-        var inverseJacobian = new SparseMatrix(ArcsCount, ArcsCount);
+        for (var index = 0; index < ArcsCount; index++)
+        {
+            if (Arcs[index] is not LawBranch arc)
+                continue;
+
+            var law = _laws[index];
+            _ports[index] = LinearizeLaw(_inletFlows[index], law, InverseFlowDerivative(index, arc, law, options));
+        }
+    }
+
+    /// <summary>Адаптер закона дуги: ĝ = G − F/F_G и Y = −[F_нач, F_кон]/F_G для обоих концов.</summary>
+    /// <param name="flow">Текущий расход дуги G, кг/с.</param>
+    /// <param name="law">Невязка и производные закона в текущем состоянии.</param>
+    /// <param name="inverseDerivative">Обратная производная 1/F_G, кг/(с·Па), или ноль, если поправка не нужна.</param>
+    internal static PortLinearization LinearizeLaw(double flow, ArcParameters law, double inverseDerivative)
+    {
+        var predicted = flow - inverseDerivative * law.Factor;
+        var byStart = -inverseDerivative * law.InletPressureDerivative;
+        var byEnd = -inverseDerivative * law.OutletPressureDerivative;
+        return new PortLinearization(predicted, predicted, byStart, byEnd, byStart, byEnd, Math.Abs(law.Factor));
+    }
+
+    /// <summary>Узловая система последнего <see cref="Initialize"/>; для тестов.</summary>
+    internal NodalSystem? System => _system;
+
+    private double InverseFlowDerivative(int index, LawBranch arc, ArcParameters law, HydraulicOptions options)
+    {
+        var fixedPressures = _knownFlowRows[arc.Start] < 0 && _knownFlowRows[arc.End] < 0;
+        var residual = Math.Abs(law.Factor);
+        var slope = law.FlowRateDerivative;
+        if (fixedPressures && residual == 0)
+            return 0;
+
+        // В тупиковой ветви после поправки может остаться численный шум вместо точного нуля.
+        // Обратная касательная тогда подавляет вклады соседних дуг в узловую матрицу.
+        var nearZero = fixedPressures
+            ? slope == 0 && _inletFlows[index] == 0
+            : Math.Abs(_inletFlows[index]) <= options.FlowRateAccuracy;
+        if (nearZero)
+        {
+            // Масштаб округления давлений ограничивает точность гидростатического баланса.
+            // Полный допуск по давлению здесь скрыл бы реальные малые расходы.
+            var (startPressure, endPressure) = (NodesPressure[arc.Start], NodesPressure[arc.End]);
+            var roundoff = Math.Max(double.Epsilon, Math.ScaleB(Math.Max(startPressure, endPressure), -53));
+            if (fixedPressures && residual <= Math.Min(options.PressureAccuracy, roundoff))
+                return 0;
+
+            slope = arc.ZeroFlowSlope(startPressure, endPressure, Math.Max(residual, roundoff)) ?? slope;
+        }
+
+        var inverseDerivative = 1.0 / slope;
+        if (!double.IsFinite(inverseDerivative) || inverseDerivative == 0)
+            throw new InvalidOperationException($"У дуги {arc.ArcId} нельзя обратить производную по расходу.");
+
+        return inverseDerivative;
+    }
+
+    /// <summary>Собирает узловую систему J·δp = −r по линеаризациям арок и решает её.</summary>
+    private Vector<double> SolveNodalSystem()
+    {
+        var system = _system!;
+        system.Reset(NodeFlowRateFromFlowRate.AsArray() ?? NodeFlowRateFromFlowRate.ToArray());
+        for (var index = 0; index < ArcsCount; index++)
+            system.Stamp(index, _ports[index]);
+
+        var rightSide = new DenseVector(system.RowCount);
+        for (var row = 0; row < system.RowCount; row++)
+            rightSide[row] = -system.Residual[row];
+        return MatrixSolver.SolveLU(system.ToMatrix(), rightSide);
+    }
+
+    private double EndCorrection(Vector<double> pressureCorrection, int node)
+    {
+        var row = _knownFlowRows[node];
+        return row < 0 ? 0 : pressureCorrection[row];
+    }
+
+    /// <summary>Поправки концевых расходов: новый расход ĝ + Y·δp минус текущий.</summary>
+    private void GetFlowCorrections(Vector<double> pressureCorrection, double[] inletCorrection, double[] outletCorrection)
+    {
         for (var index = 0; index < ArcsCount; index++)
         {
             var arc = Arcs[index];
-            var fixedPressures = _knownFlowRows[arc.Start] < 0 && _knownFlowRows[arc.End] < 0;
-            var residual = Math.Abs(_functions[index]);
-            var slope = _flowRateDerivative[index];
-            if (fixedPressures && residual == 0)
-                continue;
-
-            // В тупиковой ветви после поправки может остаться численный шум вместо точного нуля.
-            // Обратная касательная тогда подавляет вклады соседних дуг в узловую матрицу.
-            var nearZero = fixedPressures
-                ? slope == 0 && _arcFlowRates[index] == 0
-                : Math.Abs(_arcFlowRates[index]) <= options.FlowRateAccuracy;
-            if (nearZero)
-            {
-                // Масштаб округления давлений ограничивает точность гидростатического баланса.
-                // Полный допуск по давлению здесь скрыл бы реальные малые расходы.
-                var (startPressure, endPressure) = (NodesPressure[arc.Start], NodesPressure[arc.End]);
-                var roundoff = Math.Max(double.Epsilon, Math.ScaleB(Math.Max(startPressure, endPressure), -53));
-                if (fixedPressures && residual <= Math.Min(options.PressureAccuracy, roundoff))
-                    continue;
-
-                slope = arc.ZeroFlowSlope(startPressure, endPressure, Math.Max(residual, roundoff)) ?? slope;
-            }
-
-            var inverseDerivative = 1.0 / slope;
-            if (!double.IsFinite(inverseDerivative) || inverseDerivative == 0)
-                throw new InvalidOperationException($"У дуги {arc.ArcId} нельзя обратить производную по расходу.");
-
-            inverseJacobian[index, index] = inverseDerivative;
+            var l = _ports[index];
+            var (start, end) = (EndCorrection(pressureCorrection, arc.Start), EndCorrection(pressureCorrection, arc.End));
+            inletCorrection[index] = l.InletFlow + l.InletByInlet * start + l.InletByOutlet * end - _inletFlows[index];
+            outletCorrection[index] = l.OutletFlow + l.OutletByInlet * start + l.OutletByOutlet * end - _outletFlows[index];
         }
-
-        return inverseJacobian;
-    }
-
-    private Matrix<double> GetPressureDerivatives()
-    {
-        var start = _functionPressureStartDerivative * _incidenceMatrixFromFlowRateStartTranspose;
-        var end = _functionPressureEndDerivative * _incidenceMatrixFromFlowRateEndTranspose;
-        return start + end;
     }
 
     // Как в FlowOrientation, складываем знаковые вклады в порядке дуг, затем внешнюю подачу.
@@ -527,19 +604,25 @@ public sealed class HydraulicSolver
         sums[rows[arc.End]].Add(rate);
     }
 
-    private static void AddBranchFlow(CompensatedSum[] sums, Branch arc, double rate)
-    {
-        if (arc.Start == arc.End)
-            return;
-        sums[arc.Start].Add(-rate);
-        sums[arc.End].Add(rate);
-    }
-
     private CompensatedSum[] SumArcFlows()
     {
         var sums = new CompensatedSum[NodesCount];
         for (int i = 0; i < ArcsCount; i++)
-            AddBranchFlow(sums, Arcs[i], _arcFlowRates[i]);
+        {
+            var arc = Arcs[i];
+            var (inlet, outlet) = (_inletFlows[i], _outletFlows[i]);
+            if (arc.Start == arc.End)
+            {
+                // A loop of one law carries the same flow in and out; a two-port loop may store mass.
+                if (inlet != outlet)
+                    sums[arc.Start].Add(outlet - inlet);
+                continue;
+            }
+
+            sums[arc.Start].Add(-inlet);
+            sums[arc.End].Add(outlet);
+        }
+
         return sums;
     }
 
@@ -556,16 +639,6 @@ public sealed class HydraulicSolver
         return balance;
     }
 
-    private Vector<double> GetRightSide(Vector<double> flowRateBalance, Matrix<double> inverseJacobian) =>
-        flowRateBalance - _incidenceMatrixFromFlowRate * (inverseJacobian * _functions);
-
-    private Matrix<double> GetLeftSide(Matrix<double> inverseJacobian, Matrix<double> pressureDerivatives) =>
-        _incidenceMatrixFromFlowRate * inverseJacobian * pressureDerivatives;
-
-    private Vector<double> GetFlowCorrection(Vector<double> pressureCorrection, Matrix<double> pressureDerivatives,
-        Matrix<double> inverseJacobian) =>
-        -(inverseJacobian * (_functions + pressureDerivatives * pressureCorrection));
-
     private void CorrectPressures(Vector<double> pressureCorrection)
     {
         NodePressureFromFlowRate += pressureCorrection;
@@ -580,18 +653,50 @@ public sealed class HydraulicSolver
         }
     }
 
-    private void CorrectFlowRate(Vector<double> flowCorrection)
+    /// <summary>Применяет поправки концевых расходов и передаёт поправки давлений концов элементам.</summary>
+    private void CorrectFlowRates(Vector<double> pressureCorrection, double[] inletCorrection, double[] outletCorrection)
     {
-        _arcFlowRates += flowCorrection;
-        if (_arcFlowRates.Any(flowRate => !double.IsFinite(flowRate)))
-            throw new InvalidOperationException("Поправка дала неконечный расход.");
+        for (var index = 0; index < ArcsCount; index++)
+        {
+            var l = _ports[index];
+            var arc = Arcs[index];
+            var (start, end) = (EndCorrection(pressureCorrection, arc.Start), EndCorrection(pressureCorrection, arc.End));
+            // The new flows are computed as ĝ + Y·δp, so that both ends of an arc with one law stay bitwise equal.
+            _inletFlows[index] = l.InletFlow + l.InletByInlet * start + l.InletByOutlet * end;
+            _outletFlows[index] = l.OutletFlow + l.OutletByInlet * start + l.OutletByOutlet * end;
+            if (!double.IsFinite(_inletFlows[index]) || !double.IsFinite(_outletFlows[index]))
+                throw new InvalidOperationException("Поправка дала неконечный расход.");
+        }
+
+        for (var index = 0; index < ArcsCount; index++)
+            if (Arcs[index] is TwoPortBranch port)
+                port.Element.Correct(EndCorrection(pressureCorrection, port.Start),
+                    EndCorrection(pressureCorrection, port.End));
     }
 
-    private bool ResidualsWithinTolerance(HydraulicOptions options, Vector<double> flowRateBalance) =>
-        _functions.All(factor => Math.Abs(factor) <= options.PressureAccuracy) &&
-        flowRateBalance.All(balance => Math.Abs(balance) <= options.FlowRateAccuracy);
+    private bool ResidualsWithinTolerance(HydraulicOptions options, Vector<double> flowRateBalance)
+    {
+        for (var index = 0; index < ArcsCount; index++)
+            if (Residual(index) > options.PressureAccuracy)
+                return false;
 
-    private static bool CorrectionsWithinTolerance(Vector<double> corrections, Vector<double> values,
+        return flowRateBalance.All(balance => Math.Abs(balance) <= options.FlowRateAccuracy);
+    }
+
+    private bool ResidualsAreZero()
+    {
+        for (var index = 0; index < ArcsCount; index++)
+            if (Residual(index) != 0)
+                return false;
+
+        return true;
+    }
+
+    /// <summary>Невязка арки, Па: |F| закона или собственная невязка элемента.</summary>
+    private double Residual(int index) =>
+        Arcs[index] is TwoPortBranch ? _ports[index].LocalResidual : Math.Abs(_laws[index].Factor);
+
+    private static bool CorrectionsWithinTolerance(IList<double> corrections, IList<double> values,
         double absolute, double relative)
     {
         for (var i = 0; i < corrections.Count; i++)
@@ -635,7 +740,7 @@ public sealed class HydraulicSolver
         }
 
         for (var index = 0; index < ArcsCount; index++)
-            network.SetBranchFlow(index, _arcFlowRates[index]);
+            network.SetBranchFlows(index, _inletFlows[index], _outletFlows[index]);
     }
 
     /// <summary>Сохраняет порядок узлов и арок расчётного представления, выделяет узлы с заданным расходом и создаёт рабочие векторы.</summary>
@@ -664,48 +769,11 @@ public sealed class HydraulicSolver
         NodePressureFromFlowRate = new DenseVector(NodesWithKnownFlowCount);
         NodeFlowRateFromFlowRate = new DenseVector(NodesWithKnownFlowCount);
 
-        var start = GetIncidenceMatrixStart(fromFlowRate: true);
-        var end = GetIncidenceMatrixEnd(fromFlowRate: true);
-        _incidenceMatrixFromFlowRate = end - start;
-        _incidenceMatrixFromFlowRateStartTranspose = start.Transpose();
-        _incidenceMatrixFromFlowRateEndTranspose = end.Transpose();
-
-        _arcFlowRates = new DenseVector(ArcsCount);
-        _functions = new DenseVector(ArcsCount);
-        _flowRateDerivative = new DenseVector(ArcsCount);
-        _functionPressureStartDerivative = new SparseMatrix(ArcsCount, ArcsCount);
-        _functionPressureEndDerivative = new SparseMatrix(ArcsCount, ArcsCount);
-    }
-
-    /// <summary>Строит разреженную матрицу инцидентности с −1 в начале арки и +1 в конце.</summary>
-    /// <param name="fromFlowRate">Если задано <see langword="true"/>, включает только строки <see cref="NodesWithKnownFlow"/>.</param>
-    /// <remarks>Петля даёт нулевой столбец. Матрица строится разностью двух разреженных матриц выбора концов.</remarks>
-    internal Matrix<double> GetIncidenceMatrix(bool fromFlowRate = false) =>
-        GetIncidenceMatrixEnd(fromFlowRate) - GetIncidenceMatrixStart(fromFlowRate);
-
-    /// <summary>Строит разреженную матрицу выбора начальных узлов с +1 в начале каждой арки.</summary>
-    /// <param name="fromFlowRate">Если задано <see langword="true"/>, включает только строки <see cref="NodesWithKnownFlow"/>.</param>
-    internal SparseMatrix GetIncidenceMatrixStart(bool fromFlowRate = false) =>
-        GetEndpointMatrix(fromFlowRate, useStart: true);
-
-    /// <summary>Строит разреженную матрицу выбора конечных узлов с +1 в конце каждой арки.</summary>
-    /// <param name="fromFlowRate">Если задано <see langword="true"/>, включает только строки <see cref="NodesWithKnownFlow"/>.</param>
-    internal SparseMatrix GetIncidenceMatrixEnd(bool fromFlowRate = false) =>
-        GetEndpointMatrix(fromFlowRate, useStart: false);
-
-    private SparseMatrix GetEndpointMatrix(bool fromFlowRate, bool useStart)
-    {
-        var entries = new List<(int Row, int Column, double Value)>(ArcsCount);
-        for (var column = 0; column < ArcsCount; column++)
-        {
-            var arc = Arcs[column];
-            var node = useStart ? arc.Start : arc.End;
-            var row = fromFlowRate ? _knownFlowRows[node] : node;
-            if (row >= 0)
-                entries.Add((row, column, 1.0));
-        }
-
-        return SparseMatrix.OfIndexed(fromFlowRate ? NodesWithKnownFlowCount : NodesCount, ArcsCount, entries);
+        _system = new NodalSystem(knownFlowRows, NodesWithKnownFlowCount, Arcs);
+        _inletFlows = new double[ArcsCount];
+        _outletFlows = new double[ArcsCount];
+        _laws = new ArcParameters[ArcsCount];
+        _ports = new PortLinearization[ArcsCount];
     }
 
     private static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)

@@ -21,6 +21,7 @@ internal sealed class ComputationalNetwork
     private readonly Dictionary<Node, int> _graphIndices = [];
     private readonly List<Branch> _branches = [];
     private readonly List<double> _branchFlows = [];
+    private readonly List<double> _branchOutletFlows = [];
     private readonly List<(long Id, IArcModel Model)> _modelArcs = [];
     private readonly List<SegmentedPipe> _pipes = [];
 
@@ -57,9 +58,16 @@ internal sealed class ComputationalNetwork
     /// <param name="i">Индекс расчётного узла.</param>
     public double ExternalFlow(int i) => _externalFlows[i];
 
-    /// <summary>Текущий массовый расход арки, кг/с.</summary>
+    /// <summary>Текущий массовый расход в начале арки, кг/с.</summary>
     /// <param name="b">Индекс арки.</param>
     public double BranchFlow(int b) => _branchFlows[b];
+
+    /// <summary>
+    /// Текущий массовый расход в конце арки, кг/с; у арки с законом (<see cref="LawBranch"/>) равен
+    /// <see cref="BranchFlow"/>.
+    /// </summary>
+    /// <param name="b">Индекс арки.</param>
+    public double BranchOutletFlow(int b) => _branchOutletFlows[b];
 
     /// <summary>Меняет заданное давление узла.</summary>
     /// <param name="i">Индекс узла с заданным давлением.</param>
@@ -109,13 +117,21 @@ internal sealed class ComputationalNetwork
     /// <summary>Добавляет арку с заданным начальным расходом.</summary>
     /// <param name="branch">Арка между существующими расчётными узлами.</param>
     /// <param name="massFlowRate">Начальное приближение расхода от начала арки к концу, кг/с; проверяет решатель.</param>
-    public void AddBranch(Branch branch, double massFlowRate)
+    public void AddBranch(Branch branch, double massFlowRate) => AddBranch(branch, massFlowRate, massFlowRate);
+
+    /// <summary>Добавляет арку с заданными начальными расходами концов.</summary>
+    /// <param name="branch">Арка между существующими расчётными узлами.</param>
+    /// <param name="inletFlow">Начальный расход в начале арки, кг/с.</param>
+    /// <param name="outletFlow">Начальный расход в конце арки, кг/с; у арки с законом равен расходу в начале.</param>
+    public void AddBranch(Branch branch, double inletFlow, double outletFlow)
     {
         Guard.IsNotNull(branch);
+        Guard.IsTrue(branch is not LawBranch || inletFlow.Equals(outletFlow), nameof(outletFlow));
         Guard.IsInRange(branch.Start, 0, NodeCount);
         Guard.IsInRange(branch.End, 0, NodeCount);
         _branches.Add(branch);
-        _branchFlows.Add(massFlowRate);
+        _branchFlows.Add(inletFlow);
+        _branchOutletFlows.Add(outletFlow);
         if (branch is ModelBranch model)
             _modelArcs.Add((model.ArcId, model.Model));
     }
@@ -279,8 +295,12 @@ internal sealed class ComputationalNetwork
     /// <summary>Сохраняет внешний расход (реакцию) узла после успешного расчёта.</summary>
     internal void SetExternalFlow(int i, double flow) => _externalFlows[i] = flow;
 
-    /// <summary>Сохраняет расход арки после успешного расчёта.</summary>
-    internal void SetBranchFlow(int b, double flow) => _branchFlows[b] = flow;
+    /// <summary>Сохраняет расходы концов арки после успешного расчёта.</summary>
+    internal void SetBranchFlows(int b, double inletFlow, double outletFlow)
+    {
+        _branchFlows[b] = inletFlow;
+        _branchOutletFlows[b] = outletFlow;
+    }
 
     /// <summary>Записывает результат расчёта в модели графа.</summary>
     /// <remarks>
