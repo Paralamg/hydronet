@@ -15,7 +15,7 @@ namespace HydroNet.Models;
 /// характеристик (см. <see cref="IWaveArc"/>), второй слой — рабочий буфер шага. Замороженные состояния среды
 /// принадлежат только этой трубе.
 /// </remarks>
-public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization, ISegmentedArc, IWaveArc
+public sealed class PipeModel : IPipeArc, IHydraulicSolver, IZeroFlowLinearization, ISegmentedArc, IWaveArc
 {
     /// <summary>Максимально допустимое число сегментов сетки трубы.</summary>
     public const int MaxSegmentCount = int.MaxValue / 4;
@@ -292,6 +292,20 @@ public sealed class PipeModel : IArcModel, IHydraulicSolver, IZeroFlowLinearizat
         _workFlows = [];
         _isFrozen = false;
         _isPrepared = false;
+    }
+
+    /// <inheritdoc/>
+    public bool HasWaveProfile => IsFrozen;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Стационарный расчёт и квазистационарная труба в волновом расчёте — стационарная труба на сетке геометрии;
+    /// волновая труба в волновом расчёте — метод характеристик на сетке геометрии.
+    /// </remarks>
+    public object CreateCalculation(CalculationKind kind)
+    {
+        Guard.IsTrue(Enum.IsDefined(kind), nameof(kind));
+        return kind == CalculationKind.Wave && Mode == PipeMode.Wave ? this : new SteadyPipe(this);
     }
 
     /// <inheritdoc/>
