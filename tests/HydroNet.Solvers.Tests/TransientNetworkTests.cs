@@ -481,8 +481,9 @@ public class TransientNetworkTests
         twin.OutletFlow = mixed.Second.OutletFlow;
         twin.SetSteadyProfile(mixed.Second.Pressures.ToArray(),
             Enumerable.Range(0, twin.SegmentCount).Select(mixed.Second.GetSegmentMassFlowRate).ToArray());
-        twin.FreezeProperties();
-        var closures = twin.PrepareStep(dt);
+        var twinWave = twin.NewWave();
+        twinWave.FreezeProperties();
+        var closures = twinWave.PrepareStep(dt);
         var demand = mixed.Consumer.CalcFlow.MassFlowRate;
         mixed.Consumer.SetBoundary(-demand * 1.3);
         solver.Step(dt, Tight);

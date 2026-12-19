@@ -48,43 +48,45 @@ public class WavePipeTests
         Assert.That(WaveSpeed.Compute(rigid, Diameter, Wall), Is.GreaterThan(0));
 
         var (_, pipe) = Steady(Horizontal(1000, 100), 50, RigidOil, wall: null);
-        Assert.Throws<InvalidOperationException>(pipe.FreezeProperties);
-        Assert.That(pipe.IsFrozen, Is.False);
+        var wavePipe = pipe.NewWave();
+        Assert.Throws<InvalidOperationException>(wavePipe.FreezeProperties);
+        Assert.That(wavePipe.IsFrozen, Is.False);
     }
 
     [Test]
     public void FreezeRequiresProfile()
     {
         var pipe = new PipeModel(7, Horizontal(1000, 100), PipeMode.Wave, Wall);
-        Assert.That(pipe.IsWave, Is.True);
-        Assert.Throws<InvalidOperationException>(pipe.FreezeProperties);
-        Assert.Throws<InvalidOperationException>(() => pipe.GetMaxTimeStep());
-        Assert.Throws<InvalidOperationException>(() => pipe.PrepareStep(0.01));
+        var wavePipe = pipe.NewWave();
+        Assert.That(wavePipe.IsWave, Is.True);
+        Assert.Throws<InvalidOperationException>(wavePipe.FreezeProperties);
+        Assert.Throws<InvalidOperationException>(() => wavePipe.GetMaxTimeStep());
+        Assert.Throws<InvalidOperationException>(() => wavePipe.PrepareStep(0.01));
 
         var (_, steady) = Steady(Horizontal(1000, 100), 50, Oil, Wall, PipeMode.QuasiSteady);
-        Assert.That(steady.IsWave, Is.False);
-        Assert.Throws<InvalidOperationException>(steady.FreezeProperties);
+        Assert.That(steady.CreateCalculation(CalculationKind.Wave), Is.Not.InstanceOf<IWaveArc>());
     }
 
     [Test]
     public void FreezeAndUnfreeze()
     {
         var (_, pipe) = Steady(Horizontal(1000, 100), 50, Oil, Wall);
-        pipe.FreezeProperties();
-        Assert.That(pipe.IsFrozen, Is.True);
+        var wavePipe = pipe.NewWave();
+        wavePipe.FreezeProperties();
+        Assert.That(wavePipe.IsFrozen, Is.True);
         Assert.That(pipe.HasProfile, Is.True);
-        pipe.FreezeProperties();
-        Assert.That(pipe.IsFrozen, Is.True);
+        wavePipe.FreezeProperties();
+        Assert.That(wavePipe.IsFrozen, Is.True);
 
         var pressures = pipe.Pressures.ToArray();
         var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.GetSegmentMassFlowRate).ToArray();
         pipe.SetSteadyProfile(pressures, flows);
-        Assert.That(pipe.IsFrozen, Is.False);
-        Assert.Throws<InvalidOperationException>(() => pipe.GetMaxTimeStep());
+        Assert.That(wavePipe.IsFrozen, Is.False);
+        Assert.Throws<InvalidOperationException>(() => wavePipe.GetMaxTimeStep());
 
-        pipe.FreezeProperties();
+        wavePipe.FreezeProperties();
         pipe.ClearProfile();
-        Assert.That(pipe.IsFrozen, Is.False);
+        Assert.That(wavePipe.IsFrozen, Is.False);
     }
 
     [TestCase(1.0)]
@@ -98,6 +100,7 @@ public class WavePipeTests
         var geometry = new PipeGeometry(5000, Diameter, Roughness, 500,
             [new ElevationPoint(0, 0), new ElevationPoint(5000, 80)]);
         var (_, pipe) = Steady(geometry, 0, Oil, Wall);
+        var wavePipe = pipe.NewWave();
         Assert.That(pipe.MassFlowRates, Is.All.EqualTo(0).Within(1e-10));
         AssertEquilibrium(pipe, 1.0);
     }
@@ -120,6 +123,7 @@ public class WavePipeTests
         var geometry = new PipeGeometry(8000, Diameter, Roughness, 1000,
             [new ElevationPoint(0, 0), new ElevationPoint(3000, 15), new ElevationPoint(8000, -20)]);
         var (_, pipe) = Steady(geometry, -200, Oil, Wall);
+        var wavePipe = pipe.NewWave();
         Assert.That(pipe.MassFlowRates, Is.All.LessThan(0));
         AssertEquilibrium(pipe, 1.0);
     }
@@ -128,6 +132,7 @@ public class WavePipeTests
     public void EquilibriumSingleSegment()
     {
         var (_, pipe) = Steady(Horizontal(1000, 2000), 300, Oil, Wall);
+        var wavePipe = pipe.NewWave();
         Assert.That(pipe.SegmentCount, Is.EqualTo(1));
         AssertEquilibrium(pipe, 1.0);
     }
@@ -140,9 +145,10 @@ public class WavePipeTests
         var geometry = new PipeGeometry(10_000, Diameter, Roughness, 1000,
             [new ElevationPoint(0, 0), new ElevationPoint(10_000, 150)]);
         var (_, pipe) = Steady(geometry, 100, Oil, Wall, inletPressure: 15e5);
-        pipe.FreezeProperties();
+        var wavePipe = pipe.NewWave();
+        wavePipe.FreezeProperties();
         var outletPressure = pipe.Pressures[^1];
-        var dt = pipe.GetMaxTimeStep();
+        var dt = wavePipe.GetMaxTimeStep();
 
         for (var step = 0; step < 3 * pipe.SegmentCount; step++)
         {
@@ -152,7 +158,7 @@ public class WavePipeTests
             WaveClosures closures;
             try
             {
-                closures = pipe.PrepareStep(dt);
+                closures = wavePipe.PrepareStep(dt);
             }
             catch (InvalidOperationException)
             {
@@ -160,12 +166,12 @@ public class WavePipeTests
                 Assert.That(pipe.Pressures, Is.EqualTo(pressures));
                 Assert.That(pipe.MassFlowRates, Is.EqualTo(flows));
                 Assert.That(pipe.InletFlow, Is.EqualTo(inlet));
-                Assert.That(pipe.IsFrozen, Is.True);
+                Assert.That(wavePipe.IsFrozen, Is.True);
                 return;
             }
 
             var outletFlow = (closures.OutletInvariant - outletPressure) / closures.OutletResistance;
-            pipe.CompleteStep(closures.InletInvariant, 0, outletPressure, outletFlow);
+            wavePipe.CompleteStep(closures.InletInvariant, 0, outletPressure, outletFlow);
         }
 
         Assert.Fail("The rarefaction wave did not produce a non-positive pressure.");
@@ -175,17 +181,18 @@ public class WavePipeTests
     public void CourantExceeded()
     {
         var (_, pipe) = Steady(Horizontal(10_000, 1000), 300, Oil, Wall);
-        pipe.FreezeProperties();
+        var wavePipe = pipe.NewWave();
+        wavePipe.FreezeProperties();
         var pressures = pipe.Pressures.ToArray();
-        var limit = pipe.GetMaxTimeStep();
+        var limit = wavePipe.GetMaxTimeStep();
         var u = 300 / (Density * Math.PI * Diameter * Diameter / 4);
         Assert.That(limit, Is.LessThan(1000 / 1100.0).And.GreaterThan(1000 / (1120 + u)));
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => pipe.PrepareStep(limit * (1 + 1e-9)));
-        Assert.Throws<ArgumentOutOfRangeException>(() => pipe.PrepareStep(0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => pipe.PrepareStep(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => wavePipe.PrepareStep(limit * (1 + 1e-9)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => wavePipe.PrepareStep(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => wavePipe.PrepareStep(double.NaN));
         Assert.That(pipe.Pressures, Is.EqualTo(pressures));
-        Assert.DoesNotThrow(() => pipe.PrepareStep(limit));
+        Assert.DoesNotThrow(() => wavePipe.PrepareStep(limit));
     }
 
     [TestCase(0.5)] // Re ≈ 150, laminar branch of λ(Re)
@@ -198,10 +205,11 @@ public class WavePipeTests
     {
         const double segmentLength = 1000, epsilon = 1e-3;
         var (_, pipe) = Steady(Horizontal(10_000, segmentLength), 300, Oil, Wall);
-        pipe.FreezeProperties();
-        var dt = pipe.GetMaxTimeStep();
-        var full = pipe.PrepareStep(dt);
-        var half = pipe.PrepareStep(dt / 2);
+        var wavePipe = pipe.NewWave();
+        wavePipe.FreezeProperties();
+        var dt = wavePipe.GetMaxTimeStep();
+        var full = wavePipe.PrepareStep(dt);
+        var half = wavePipe.PrepareStep(dt / 2);
         var last = pipe.SegmentCount;
 
         // R = (c/S)·(1 − ½Δt·s′) is linear in Δt, so c/S = 2·R(Δt/2) − R(Δt).
@@ -244,9 +252,10 @@ public class WavePipeTests
     {
         const double length = 5000;
         var (_, pipe) = Steady(Horizontal(length, 125), 300, Oil, Wall);
-        pipe.FreezeProperties();
-        var dt = pipe.GetMaxTimeStep();
-        var wave = 2 * pipe.PrepareStep(dt / 2).OutletResistance - pipe.PrepareStep(dt).OutletResistance;
+        var wavePipe = pipe.NewWave();
+        wavePipe.FreezeProperties();
+        var dt = wavePipe.GetMaxTimeStep();
+        var wave = 2 * wavePipe.PrepareStep(dt / 2).OutletResistance - wavePipe.PrepareStep(dt).OutletResistance;
         var joukowsky = wave * 300;
         var (inlet, initialOutlet) = (pipe.Pressures[0], pipe.Pressures[^1]);
         var steps = (int)Math.Ceiling(6 * pipe.SegmentCount * 1.001);
@@ -254,9 +263,9 @@ public class WavePipeTests
 
         for (var step = 0; step < steps; step++)
         {
-            var closures = pipe.PrepareStep(dt);
+            var closures = wavePipe.PrepareStep(dt);
             var outlet = closures.OutletInvariant;
-            pipe.CompleteStep(inlet, (inlet - closures.InletInvariant) / closures.InletResistance, outlet, 0);
+            wavePipe.CompleteStep(inlet, (inlet - closures.InletInvariant) / closures.InletResistance, outlet, 0);
             peak = Math.Max(peak, outlet);
             reversed |= pipe.MassFlowRates[0] < 0;
             Assert.That(pipe.Pressures, Is.All.Matches<double>(double.IsFinite), $"step {step}");
@@ -276,17 +285,18 @@ public class WavePipeTests
     {
         const double length = 5000;
         var (_, pipe) = Steady(Horizontal(length, length / segments), 300, Oil, Wall);
-        pipe.FreezeProperties();
-        var dt = pipe.GetMaxTimeStep();
+        var wavePipe = pipe.NewWave();
+        wavePipe.FreezeProperties();
+        var dt = wavePipe.GetMaxTimeStep();
         var inlet = pipe.Pressures[0];
         var (t, previous) = (0.0, pipe.Pressures[^1]);
         while (true)
         {
             var s = Math.Clamp((t + dt) / closure, 0, 1);
             var flow = 300 * (1 - s * s * (3 - 2 * s));
-            var closures = pipe.PrepareStep(dt);
+            var closures = wavePipe.PrepareStep(dt);
             var outlet = closures.OutletInvariant - closures.OutletResistance * flow;
-            pipe.CompleteStep(inlet, (inlet - closures.InletInvariant) / closures.InletResistance, outlet, flow);
+            wavePipe.CompleteStep(inlet, (inlet - closures.InletInvariant) / closures.InletResistance, outlet, flow);
             if (t + dt >= time)
                 return previous + (outlet - previous) * (time - t) / dt;
             (t, previous) = (t + dt, outlet);
@@ -297,12 +307,13 @@ public class WavePipeTests
     public void CompleteStepUpdatesEnds()
     {
         var (_, pipe) = Steady(Horizontal(10_000, 1000), 300, Oil, Wall);
-        pipe.FreezeProperties();
+        var wavePipe = pipe.NewWave();
+        wavePipe.FreezeProperties();
         var mixture = pipe.InletFlow.Mixture;
-        var closures = pipe.PrepareStep(pipe.GetMaxTimeStep());
+        var closures = wavePipe.PrepareStep(wavePipe.GetMaxTimeStep());
         Assert.That(closures.InletResistance, Is.GreaterThan(5000).And.LessThan(6000));
 
-        pipe.CompleteStep(2e6, 310, 1.5e6, 290);
+        wavePipe.CompleteStep(2e6, 310, 1.5e6, 290);
 
         Assert.That(pipe.Pressures[0], Is.EqualTo(2e6));
         Assert.That(pipe.MassFlowRates[0], Is.EqualTo(310));
@@ -314,14 +325,15 @@ public class WavePipeTests
         Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(290));
         Assert.That(pipe.InletFlow.Mixture, Is.SameAs(mixture));
         Assert.That(pipe.InletFlow.Temperature, Is.EqualTo(Temperature));
-        Assert.Throws<InvalidOperationException>(() => pipe.CompleteStep(2e6, 310, 1.5e6, 290));
+        Assert.Throws<InvalidOperationException>(() => wavePipe.CompleteStep(2e6, 310, 1.5e6, 290));
     }
 
     [Test]
     public void PressuresAndFlowsAreSnapshotsUnaffectedBySteps()
     {
         var (_, pipe) = Steady(Horizontal(10_000, 1000), 300, Oil, Wall);
-        pipe.FreezeProperties();
+        var wavePipe = pipe.NewWave();
+        wavePipe.FreezeProperties();
         var pressures = pipe.Pressures;
         var flows = pipe.MassFlowRates;
         var pressuresBefore = pressures.ToArray();
@@ -329,8 +341,8 @@ public class WavePipeTests
 
         for (var step = 0; step < 3; step++)
         {
-            pipe.PrepareStep(pipe.GetMaxTimeStep());
-            pipe.CompleteStep(2e6, 310, 1.5e6, 290);
+            wavePipe.PrepareStep(wavePipe.GetMaxTimeStep());
+            wavePipe.CompleteStep(2e6, 310, 1.5e6, 290);
         }
 
         Assert.That(pipe.Pressures, Is.Not.EqualTo(pressuresBefore));
@@ -352,18 +364,19 @@ public class WavePipeTests
     /// </summary>
     private static void AssertEquilibrium(PipeModel pipe, double courant)
     {
-        pipe.FreezeProperties();
+        var wavePipe = pipe.NewWave();
+        wavePipe.FreezeProperties();
         var pressures = pipe.Pressures.ToArray();
         var flows = pipe.MassFlowRates.ToArray();
         var (inlet, outlet) = (pressures[0], pressures[^1]);
-        var dt = courant * pipe.GetMaxTimeStep();
+        var dt = courant * wavePipe.GetMaxTimeStep();
         var flowTolerance = 0.0;
 
         for (var step = 0; step < 200; step++)
         {
-            var closures = pipe.PrepareStep(dt);
+            var closures = wavePipe.PrepareStep(dt);
             flowTolerance = PressureTolerance / Math.Min(closures.InletResistance, closures.OutletResistance);
-            pipe.CompleteStep(inlet, (inlet - closures.InletInvariant) / closures.InletResistance,
+            wavePipe.CompleteStep(inlet, (inlet - closures.InletInvariant) / closures.InletResistance,
                 outlet, (closures.OutletInvariant - outlet) / closures.OutletResistance);
         }
 
