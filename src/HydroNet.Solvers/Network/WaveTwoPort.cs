@@ -3,19 +3,18 @@ using HydroNet.Abstractions.Solvers;
 
 namespace HydroNet.Solvers.Network;
 
-/// <summary>Волновая дуга <see cref="IWaveArc"/> как двухполюсник с развязанными концами.</summary>
+/// <summary>Волновая дуга <see cref="IWaveArc"/> как двухполюсник с линейным законом концов.</summary>
 /// <remarks>
-/// Концы связаны с внутренними точками только характеристиками принятого слоя: на шаге
-/// p_вх − C⁻₀ = R_вх·G_вх и C⁺_N − p_вых = R_вых·G_вых (<see cref="WaveClosures"/>). Поэтому
-/// ĝ_вх = (p_вх − C⁻₀)/R_вх, ∂G_вх/∂p_вх = 1/R_вх, ĝ_вых = (C⁺_N − p_вых)/R_вых, ∂G_вых/∂p_вых = −1/R_вых, а
-/// перекрёстные производные равны нулю. Это заменяет прежние дополнительные узлы A′, B′ с заданными давлениями
-/// и линейные арки к ним: на волновую дугу в узловой системе нет ни узлов, ни элементов связи концов.
+/// На внутреннем шаге расходы концов — линейные функции давлений концов (<see cref="WaveEnds"/>): у трубы с
+/// ячейками метода характеристик концы развязаны, у короткой трубы из одного сегмента Прейсмана связаны. Закон
+/// точный, поэтому прогноз и производные не зависят от точки линеаризации. На волновую дугу в узловой системе нет
+/// ни дополнительных узлов, ни элементов связи концов.
 /// </remarks>
 /// <param name="model">Модель дуги: её состояния концов — принятый слой концов.</param>
 /// <param name="wave">Волновая модель той же дуги.</param>
 internal sealed class WaveTwoPort(IArcModel model, IWaveArc wave) : ITwoPortArc
 {
-    private WaveClosures _closures;
+    private WaveEnds _ends;
     private PortLinearization _last;
     private double _inletPressure, _inletFlow, _outletPressure, _outletFlow;
 
@@ -23,30 +22,32 @@ internal sealed class WaveTwoPort(IArcModel model, IWaveArc wave) : ITwoPortArc
     public IWaveArc Wave { get; } = wave;
 
     /// <inheritdoc/>
-    public bool HasDecoupledEnds => true;
+    public bool HasDecoupledEnds => Wave.HasDecoupledEnds;
 
     /// <inheritdoc/>
-    /// <remarks>Вызывает <see cref="IWaveArc.PrepareStep"/>: внутренние точки нового слоя считаются здесь, O(S).</remarks>
+    /// <remarks>
+    /// Вызывает <see cref="IWaveArc.PrepareStep"/>: внутренние точки нового слоя считаются здесь, O(S). Шаг задан
+    /// при построении трубы и должен совпадать с <paramref name="timeStep"/>.
+    /// </remarks>
     public void BeginStep(double timeStep)
     {
-        _closures = Wave.PrepareStep(timeStep);
+        _ends = Wave.PrepareStep();
         (_inletPressure, _inletFlow) = (model.InletFlow.Pressure, model.InletFlow.MassFlowRate);
         (_outletPressure, _outletFlow) = (model.OutletFlow.Pressure, model.OutletFlow.MassFlowRate);
     }
 
     /// <inheritdoc/>
-    /// <remarks>Невязка — наибольшая из невязок замыканий концов при текущих расходах, Па. O(1).</remarks>
+    /// <remarks>Невязка — расхождение текущих расходов концов с законом, приведённое к давлению своего конца.</remarks>
     public PortLinearization Linearize(double inletPressure, double outletPressure)
     {
-        var c = _closures;
+        var e = _ends;
         (_inletPressure, _outletPressure) = (inletPressure, outletPressure);
-        var residual = Math.Max(
-            Math.Abs(inletPressure - c.InletInvariant - c.InletResistance * _inletFlow),
-            Math.Abs(c.OutletInvariant - outletPressure - c.OutletResistance * _outletFlow));
-        _last = new PortLinearization(
-            (inletPressure - c.InletInvariant) / c.InletResistance,
-            (c.OutletInvariant - outletPressure) / c.OutletResistance,
-            1 / c.InletResistance, 0, 0, -1 / c.OutletResistance, residual);
+        var inlet = e.InletFlow + e.InletByInlet * inletPressure + e.InletByOutlet * outletPressure;
+        var outlet = e.OutletFlow + e.OutletByInlet * inletPressure + e.OutletByOutlet * outletPressure;
+        var residual = Math.Max(Math.Abs((_inletFlow - inlet) / e.InletByInlet),
+            Math.Abs((_outletFlow - outlet) / e.OutletByOutlet));
+        _last = new PortLinearization(inlet, outlet, e.InletByInlet, e.InletByOutlet, e.OutletByInlet,
+            e.OutletByOutlet, residual);
         return _last;
     }
 

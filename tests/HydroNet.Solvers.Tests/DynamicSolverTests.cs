@@ -30,9 +30,9 @@ public class DynamicSolverTests
     {
         var line = PumpLine(300);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(line.Graph);
+        solver.InitializeOnGeometryGrid(line.Graph);
         var before = Values(line.Graph);
-        var dt = solver.GetMaxTimeStep();
+        var dt = solver.TimeStep;
 
         for (var step = 0; step < 200; step++)
             solver.Step(dt, Tight);
@@ -58,8 +58,8 @@ public class DynamicSolverTests
         Assert.That(pipe.Pressures[0] - pipe.Pressures[^1], Is.LessThan(1e-9 * surge), "frictional drop");
 
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        var dt = solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(graph);
+        var dt = solver.TimeStep;
         // Δx = cΔt up to the drift velocity |u|/c ≈ 5e-5 that the Courant limit keeps.
         Assert.That(dt * c / segment, Is.LessThanOrEqualTo(1).And.GreaterThan(1 - 1e-4));
 
@@ -67,7 +67,7 @@ public class DynamicSolverTests
         var history = Run(solver, pipe, outlet, dt, 4 * n);
         // Each step the CFL defect δ = 1 − cΔt/Δx leaves a share δ of a jump behind the front; over 4N steps
         // and jumps of up to 2Δp (2G0) this bounds the smearing of plateaus.
-        var smear = 2 * 4 * n * (1 - dt * c / segment);
+        var smear = Math.Max(2 * 4 * n * (1 - dt * c / segment), 1e-12);
         TestContext.Out.WriteLine($"Joukowsky: CFL defect {1 - dt * c / segment:E3}, plateau tolerance {smear:E3}");
 
         var amplitude = history[1].Pressures[n] - p0;
@@ -98,39 +98,133 @@ public class DynamicSolverTests
     }
 
     [Test]
-    public void JoukowskyCoarseCourant()
+    public void JoukowskyOnRefinedWaveGrid()
     {
+        // The wave grid is half the geometry segment: the cells are cΔt, so the step keeps Cr = 1 on its own grid.
         const double g0 = 10, segment = 500, courant = 0.5;
         var (graph, pipe, outlet) = JoukowskyLine(g0, segment);
         var p0 = pipe.Pressures[^1];
         var c = WaveSpeed(p0);
         var surge = c / Area * g0;
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
         var dt = courant * segment / c;
+        solver.InitializeWithTimeStep(graph, dt);
 
-        var n = pipe.SegmentCount;
-        var travel = n * segment / c;
+        var n = pipe.ProfileCoordinates.Count - 1;
+        var cell = pipe.ProfileCoordinates[1];
+        Assert.That(n * cell, Is.EqualTo(10_000).Within(1e-6), "the refined wave grid is commensurate");
+        var travel = n * cell / c;
         var steps = (int)Math.Ceiling(2 * travel / dt);
         var history = Run(solver, pipe, outlet, dt, steps);
 
-        // The invariant p + (c/S)·G is uniform behind the front, so the plateau is exact. Interpolation
-        // carries a signal at most one cell per step (2c at CFL 0.5): the diffused precursor of the inlet
-        // reflection cannot reach the outlet before L/c, after which it erodes the plateau.
+        // The invariant p + (c/S)·G is uniform behind the front, so the plateau is exact until the inlet
+        // reflection arrives after L/c.
         for (var step = 1; step * dt <= travel * (1 + 1e-12); step++)
             Assert.That(history[step].Pressures[n] - p0, Is.EqualTo(surge).Within(1e-9 * surge), $"plateau at step {step}");
-        TestContext.Out.WriteLine($"coarse plateau: Δp = {history[1].Pressures[n] - p0:G10} Pa, (c/S)G0 = {surge:G10} Pa");
+        TestContext.Out.WriteLine($"refined plateau: Δp = {history[1].Pressures[n] - p0:G10} Pa, (c/S)G0 = {surge:G10} Pa");
 
-        // First-order interpolation smears the front symmetrically about its true position, so the
-        // half-amplitude crossing lies within one step plus one cell transit of d/c. Points near the inlet
-        // are left out: there the smeared front already overlaps its own reflection.
+        // With Cr = 1 the front moves one cell per step, so the half-amplitude crossing is within one step of d/c.
         for (var j = 1; j <= 3 * n / 4; j++)
         {
             var arrival = FirstStepAbove(history, n - j, p0 + surge / 2) * dt;
-            var expected = j * segment / c;
-            TestContext.Out.WriteLine($"coarse front at d = {j * segment} m: t = {arrival:G6} s, d/c = {expected:G6} s");
-            Assert.That(arrival, Is.EqualTo(expected).Within(dt + segment / c), $"arrival at distance {j * segment} m");
+            var expected = j * cell / c;
+            TestContext.Out.WriteLine($"refined front at d = {j * cell} m: t = {arrival:G6} s, d/c = {expected:G6} s");
+            Assert.That(arrival, Is.EqualTo(expected).Within(dt * (1 + 1e-9)), $"arrival at distance {j * cell} m");
         }
+    }
+
+    [Test]
+    public void GridsKeepCellsWithinMaxSegmentLength()
+    {
+        var line = PumpLine(300);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = 125 });
+        var grid = solver.Grids.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(grid.ArcId, Is.EqualTo(line.Pipe.Id));
+            Assert.That(solver.TimeStep, Is.EqualTo(1.0 / 9), "c ≈ 1100 m/s and 125 m give k = 9");
+            Assert.That(grid.SegmentLength, Is.EqualTo(grid.WaveSpeed * solver.TimeStep));
+            Assert.That(grid.SegmentLength, Is.LessThanOrEqualTo(125));
+            Assert.That(grid.CharacteristicSegments * grid.SegmentLength + grid.RemainderLength,
+                Is.EqualTo(10_000).Within(1e-6));
+            Assert.That(line.Pipe.ProfileCoordinates[^1], Is.EqualTo(10_000));
+        });
+    }
+
+    [TestCase(1.0)]
+    [TestCase(10.0)]
+    [TestCase(7.0)]
+    public void StepAdvancesExactlyUserStep(double userStep)
+    {
+        var line = PumpLine(300);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = 500 }, time: 3);
+        solver.Step(userStep, Tight);
+        Assert.That(solver.Time, Is.EqualTo(3 + userStep));
+    }
+
+    [Test]
+    public void StepDefaultsToOneSecond()
+    {
+        var line = PumpLine(300);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = 500 });
+        solver.Step();
+        Assert.That(solver.Time, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void StepAcceptsFloatingMultiple()
+    {
+        var line = PumpLine(300);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = 111 });
+        Assert.That(solver.TimeStep, Is.EqualTo(0.1));
+        var accumulated = 0.0;
+        for (var i = 0; i < 7; i++)
+            accumulated += 0.1;
+        Assert.DoesNotThrow(() => solver.Step(accumulated, Tight));
+    }
+
+    [Test]
+    public void StepRejectsNonMultiple()
+    {
+        var line = PumpLine(300);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = 125 });
+        var before = Bits(line.Graph, solver);
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => solver.Step(0.3, Tight))!;
+        Assert.That(error.Message, Does.Contain(solver.TimeStep.ToString()));
+        Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));
+    }
+
+    [Test]
+    public void NetworkWithoutWavePipesStepsAnyTime()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(2, 100));
+        graph.AddArc(new PipeModel(7, Horizontal(1000, 100)), 1, 2);
+        Bind(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(graph, new WaveOptions { MaxSegmentLength = 100 });
+        Assert.That(solver.Grids, Is.Empty);
+        solver.Step(0.37, Tight);
+        Assert.That(solver.Time, Is.EqualTo(0.37));
+    }
+
+    [TestCase(0.0)]
+    [TestCase(-5.0)]
+    [TestCase(double.NaN)]
+    [TestCase(double.PositiveInfinity)]
+    public void InvalidMaxSegmentLengthRejected(double maxSegmentLength)
+    {
+        var line = PumpLine(300);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        Assert.Throws<ArgumentException>(() =>
+            solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = maxSegmentLength }));
     }
 
     [Test]
@@ -147,18 +241,16 @@ public class DynamicSolverTests
         new HydraulicSolver().Solve(graph, Tight);
         var flow = pipe.InletFlow.MassFlowRate;
         Assert.That(flow, Is.GreaterThan(0));
-        var twin = ClonePipe(pipe);
-
-        // The outlet pressure drops: with no free pressures the end flows come straight from the end-arc laws.
+        // The outlet pressure drops: with no free pressures the end flows come straight from the end laws.
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        var dt = solver.GetMaxTimeStep();
+        var twin = ClonePipe(pipe, solver.InitializeOnGeometryGrid(graph));
+        var dt = solver.TimeStep;
         outlet.SetBoundary(Pin - 3e5);
-        var closures = twin.PrepareStep(dt);
+        var ends = twin.PrepareStep();
         solver.Step(dt, Tight);
 
-        var inletFlow = (Pin - closures.InletInvariant) / closures.InletResistance;
-        var outletFlow = (closures.OutletInvariant - (Pin - 3e5)) / closures.OutletResistance;
+        var inletFlow = ends.InletFlow + ends.InletByInlet * Pin;
+        var outletFlow = ends.OutletFlow + ends.OutletByOutlet * (Pin - 3e5);
         Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(inletFlow).Within(1e-12 * flow));
         Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(outletFlow).Within(1e-12 * flow));
         Assert.That(pipe.OutletFlow.MassFlowRate, Is.GreaterThan(pipe.InletFlow.MassFlowRate));
@@ -175,18 +267,16 @@ public class DynamicSolverTests
         var solver = new DynamicSolver(new HydraulicSolver());
         var before = Bits(line.Graph, solver);
         Assert.Throws<InvalidOperationException>(() => solver.Step(0.1));
-        Assert.Throws<InvalidOperationException>(() => solver.GetMaxTimeStep());
-        Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));
+                Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));
 
-        solver.Initialize(line.Graph, 12.5);
+        solver.InitializeOnGeometryGrid(line.Graph, 12.5);
         Assert.That(solver.Time, Is.EqualTo(12.5));
-        var dt = solver.GetMaxTimeStep();
+        var dt = solver.TimeStep;
         before = Bits(line.Graph, solver);
 
         line.Graph.AddNode(new NodeModel(99, Pin));
         Assert.Throws<InvalidOperationException>(() => solver.Step(dt));
-        Assert.Throws<InvalidOperationException>(() => solver.GetMaxTimeStep());
-        line.Graph.RemoveNode(99);
+                line.Graph.RemoveNode(99);
         Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));
 
         line.Graph.AddArc(new ValveModel(98, Diameter, 1), 2, 2);
@@ -195,7 +285,7 @@ public class DynamicSolverTests
         Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));
 
         // Re-initialization accepts the current graph again.
-        solver.Initialize(line.Graph, 12.5);
+        solver.InitializeOnGeometryGrid(line.Graph, 12.5);
         Assert.DoesNotThrow(() => solver.Step(dt));
     }
 
@@ -211,11 +301,11 @@ public class DynamicSolverTests
         Bind(graph);
         var solver = new DynamicSolver(new HydraulicSolver());
 
-        Assert.Throws<InvalidOperationException>(() => solver.Initialize(graph));
+        Assert.Throws<InvalidOperationException>(() => solver.InitializeOnGeometryGrid(graph));
         Assert.That(pipe.HasWaveProfile, Is.False);
         Assert.Throws<InvalidOperationException>(() => solver.Step(0.01));
-        Assert.Throws<ArgumentOutOfRangeException>(() => solver.Initialize(new Graph()));
-        Assert.Throws<ArgumentException>(() => solver.Initialize(graph, double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => solver.InitializeOnGeometryGrid(new Graph()));
+        Assert.Throws<ArgumentException>(() => solver.InitializeOnGeometryGrid(graph, double.NaN));
     }
 
     [Test]
@@ -232,8 +322,8 @@ public class DynamicSolverTests
         var pressures = pipe.Pressures.ToArray();
 
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        Assert.That(solver.GetMaxTimeStep(), Is.EqualTo(double.PositiveInfinity));
+        solver.InitializeOnGeometryGrid(graph);
+        Assert.That(solver.TimeStep, Is.EqualTo(1));
         outlet.SetBoundary(150);
         solver.Step(5, Tight);
 
@@ -258,8 +348,8 @@ public class DynamicSolverTests
         var pressures = pipe.Pressures.ToArray();
 
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        solver.Step(solver.GetMaxTimeStep(), Tight);
+        solver.InitializeOnGeometryGrid(graph);
+        solver.Step(solver.TimeStep, Tight);
 
         Assert.That(pipe.Pressures, Is.EqualTo(pressures).Within(1e-9 * 1e6));
         Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(300).Within(1e-9 * 300));
@@ -271,19 +361,18 @@ public class DynamicSolverTests
         var line = PumpLine(300);
         var hydraulic = new HydraulicSolver();
         var solver = new DynamicSolver(hydraulic);
-        solver.Initialize(line.Graph);
-        var dt = solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(line.Graph);
+        var dt = solver.TimeStep;
         Assert.That(line.Pipe.HasWaveProfile, Is.True);
 
         hydraulic.Solve(line.Graph, Tight);
 
         Assert.That(line.Pipe.HasWaveProfile, Is.False);
         Assert.Throws<InvalidOperationException>(() => solver.Step(dt, Tight));
-        Assert.Throws<InvalidOperationException>(() => solver.GetMaxTimeStep());
-
-        solver.Initialize(line.Graph);
+        
+        solver.InitializeOnGeometryGrid(line.Graph);
         Assert.That(line.Pipe.HasWaveProfile, Is.True);
-        Assert.DoesNotThrow(() => solver.Step(solver.GetMaxTimeStep(), Tight));
+        Assert.DoesNotThrow(() => solver.Step(solver.TimeStep, Tight));
     }
 
     [Test]
@@ -291,20 +380,20 @@ public class DynamicSolverTests
     {
         var line = PumpLine(300);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(line.Graph);
+        solver.InitializeOnGeometryGrid(line.Graph);
         var steady = line.Pipe.Pressures.ToArray();
         line.Consumer.SetBoundary(390);
         for (var step = 0; step < 3; step++)
-            solver.Step(solver.GetMaxTimeStep(), Tight);
+            solver.Step(solver.TimeStep, Tight);
         var pressures = line.Pipe.Pressures.ToArray();
         var flows = line.Pipe.MassFlowRates.ToArray();
         Assume.That(pressures, Is.Not.EqualTo(steady));
 
-        solver.Initialize(line.Graph);
+        solver.InitializeOnGeometryGrid(line.Graph);
 
         Assert.That(line.Pipe.Pressures, Is.EqualTo(pressures));
         Assert.That(line.Pipe.MassFlowRates, Is.EqualTo(flows));
-        Assert.DoesNotThrow(() => solver.Step(solver.GetMaxTimeStep(), Tight));
+        Assert.DoesNotThrow(() => solver.Step(solver.TimeStep, Tight));
     }
 
     [Test]
@@ -312,8 +401,8 @@ public class DynamicSolverTests
     {
         var line = PumpLine(300);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(line.Graph);
-        var dt = solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(line.Graph);
+        var dt = solver.TimeStep;
 
         line.Consumer.SetBoundary(330);
         solver.Step(dt, Tight);
@@ -336,8 +425,8 @@ public class DynamicSolverTests
         Bind(graph);
         new HydraulicSolver().Solve(graph, Tight);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        var dt = solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(graph);
+        var dt = solver.TimeStep;
         var before = Bits(graph, solver);
 
         outlet.BorderType = NodeBorderType.Pressure;
@@ -350,16 +439,16 @@ public class DynamicSolverTests
     }
 
     [Test]
-    public void CourantRejected()
+    public void InvalidUserStepRejected()
     {
         var line = PumpLine(300);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(line.Graph);
-        var limit = solver.GetMaxTimeStep();
-        Assert.That(limit, Is.EqualTo(ClonePipe(line.Pipe).GetMaxTimeStep()));
+        solver.InitializeOnGeometryGrid(line.Graph);
+        var limit = solver.TimeStep;
         var before = Bits(line.Graph, solver);
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => solver.Step(limit * (1 + 1e-9)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => solver.Step(limit * 1.5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => solver.Step(limit * 0.5));
         Assert.Throws<ArgumentOutOfRangeException>(() => solver.Step(0));
         Assert.Throws<ArgumentOutOfRangeException>(() => solver.Step(-1));
         Assert.Throws<ArgumentOutOfRangeException>(() => solver.Step(double.NaN));
@@ -384,8 +473,8 @@ public class DynamicSolverTests
         Bind(graph, 15e5);
         new HydraulicSolver().Solve(graph, Tight);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        var dt = solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(graph);
+        var dt = solver.TimeStep;
         inlet.SetBoundary(0);
 
         for (var step = 0; step < 3 * pipe.SegmentCount; step++)
@@ -413,8 +502,8 @@ public class DynamicSolverTests
     {
         var line = PumpLine(300);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(line.Graph);
-        var dt = solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(line.Graph);
+        var dt = solver.TimeStep;
         solver.Step(dt, Tight);
         line.Consumer.SetBoundary(390);
         var before = Bits(line.Graph, solver);
@@ -442,8 +531,8 @@ public class DynamicSolverTests
         Bind(graph);
         new HydraulicSolver().Solve(graph, Tight);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        var dt = solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(graph);
+        var dt = solver.TimeStep;
         solver.Step(dt, Tight);
         var before = Bits(graph, solver);
 
@@ -476,20 +565,20 @@ public class DynamicSolverTests
         var clean = PumpLine(300);
         var first = new DynamicSolver(new HydraulicSolver());
         var second = new DynamicSolver(new HydraulicSolver());
-        first.Initialize(retried.Graph);
-        second.Initialize(clean.Graph);
-        var dt = first.GetMaxTimeStep();
+        first.InitializeOnGeometryGrid(retried.Graph);
+        second.InitializeOnGeometryGrid(clean.Graph);
+        var dt = first.TimeStep;
         Assert.That(Bits(retried.Graph, first), Is.EqualTo(Bits(clean.Graph, second)));
 
         retried.Consumer.SetBoundary(390);
         clean.Consumer.SetBoundary(390);
         Assert.Throws<InvalidOperationException>(() => first.Step(dt, new HydraulicOptions { MaxIterations = 1 }));
-        first.Step(dt / 2, Tight);
-        second.Step(dt / 2, Tight);
+        first.Step(dt, Tight);
+        second.Step(dt, Tight);
         Assert.That(Bits(retried.Graph, first), Is.EqualTo(Bits(clean.Graph, second)));
 
-        first.Step(dt / 2, Tight);
-        second.Step(dt / 2, Tight);
+        first.Step(2 * dt, Tight);
+        second.Step(2 * dt, Tight);
         Assert.That(Bits(retried.Graph, first), Is.EqualTo(Bits(clean.Graph, second)));
     }
 
@@ -499,8 +588,8 @@ public class DynamicSolverTests
         var line = PumpLine(300);
         var hydraulic = new HydraulicSolver();
         var solver = new DynamicSolver(hydraulic);
-        solver.Initialize(line.Graph);
-        var dt = solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(line.Graph);
+        var dt = solver.TimeStep;
 
         solver.Step(dt, Tight);
         var system = hydraulic.System;
@@ -584,8 +673,8 @@ public class DynamicSolverTests
     internal static PipeGeometry Horizontal(double length, double segment) =>
         new(length, Diameter, Roughness, segment, [new ElevationPoint(0, 0), new ElevationPoint(length, 0)]);
 
-    /// <summary>Frozen twin of a steady wave pipe: the same profile gives the same frozen properties.</summary>
-    private static IWaveArc ClonePipe(PipeModel pipe)
+    /// <summary>Active twin of a steady wave pipe: the same profile and step give the same grid and properties.</summary>
+    private static IWaveArc ClonePipe(PipeModel pipe, double timeStep)
     {
         var twin = new PipeModel(pipe.Id, Horizontal(10_000, 1000), PipeMode.Wave, Wall);
         twin.InletFlow = pipe.InletFlow;
@@ -593,7 +682,8 @@ public class DynamicSolverTests
         var flows = Enumerable.Range(0, pipe.SegmentCount).Select(pipe.Steady().GetSegmentMassFlowRate).ToArray();
         twin.SetSteadyProfile(pipe.Pressures.ToArray(), flows);
         var wave = twin.NewWave();
-        wave.FreezeProperties();
+        wave.Build(timeStep);
+        wave.Activate();
         return wave;
     }
 

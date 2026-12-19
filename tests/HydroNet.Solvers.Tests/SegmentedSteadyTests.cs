@@ -192,12 +192,13 @@ public class SegmentedSteadyTests
         var (graph, pipe) = Connect(outlet, Horizontal(100, 10), PipeMode.Wave);
         new HydraulicSolver().Solve(graph);
         var wave = pipe.NewWave();
-        wave.FreezeProperties();
+        wave.Build(10 / wave.EstimateWaveSpeed());
+        wave.Activate();
         var snapshot = GraphSnapshot.Capture(graph);
 
         // A step changes the accepted wave layer after the capture; its rollback is the two layers.
-        var closures = wave.PrepareStep(wave.GetMaxTimeStep());
-        wave.CompleteStep(Pin, 0.5, closures.OutletInvariant, 1);
+        var ends = wave.PrepareStep();
+        wave.CompleteStep(Pin, 0.5, (1 - ends.OutletFlow) / ends.OutletByOutlet, 1);
         var pressures = pipe.Pressures.ToArray();
         var flows = pipe.MassFlowRates.ToArray();
 

@@ -105,7 +105,7 @@ public sealed class HydraulicSolver
     /// Описание трубы <see cref="IPipeArc"/> считается стационарной расчётной трубой. Если профиль описания —
     /// принятый слой волновой расчётной трубы (<see cref="IPipeArc.HasWaveProfile"/>), стационарный расчёт
     /// записывает описанию новый профиль, и волновая труба перестаёт быть замороженной: это новое
-    /// начальное состояние, и <see cref="DynamicSolver.Step"/> и <see cref="DynamicSolver.GetMaxTimeStep"/> бросают
+    /// начальное состояние, и <see cref="DynamicSolver.Step"/> бросает
     /// <see cref="InvalidOperationException"/> до повторного <see cref="DynamicSolver.Initialize"/>.
     /// Граф не меняет топологию. Один экземпляр решателя предназначен для последовательных вызовов.
     /// </remarks>

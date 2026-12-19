@@ -34,15 +34,12 @@ public class TransientNetworkTests
     private static DynamicSolver Start(Graph graph)
     {
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
+        solver.InitializeOnGeometryGrid(graph);
         return solver;
     }
 
-    /// <summary>
-    /// A step 0.1 % below the Courant limit: the limit shrinks as flows grow during a transient, and this margin
-    /// covers a 20 % growth of the drift velocity (|u|/c ≈ 1e-4) with a constant step.
-    /// </summary>
-    private static double SafeStep(DynamicSolver solver) => 0.999 * solver.GetMaxTimeStep();
+    /// <summary>The internal step: the cells are cΔt, so the Courant number is 1 by construction.</summary>
+    private static double SafeStep(DynamicSolver solver) => solver.TimeStep;
 
     /// <summary>
     /// Characteristic resistance (c/S)·(1 − ½Δt·s′(G)) of a segment for the accepted flow G, Pa·s/kg; s′ is the slope of
@@ -77,7 +74,7 @@ public class TransientNetworkTests
     /// <summary>Σ S·Δx·p̄_k/c_k², kg: the stored-mass functional of the scheme, up to a constant.</summary>
     private static double Storage(PipeModel pipe, double[] speeds)
     {
-        var dx = pipe.Coordinates[1] - pipe.Coordinates[0];
+        var dx = pipe.ProfileCoordinates[1] - pipe.ProfileCoordinates[0];
         var sum = 0.0;
         for (var k = 0; k < speeds.Length; k++)
             sum += Area * dx * 0.5 * (pipe.Pressures[k] + pipe.Pressures[k + 1]) / (speeds[k] * speeds[k]);
@@ -88,7 +85,7 @@ public class TransientNetworkTests
 
     /// <summary>
     /// Raises the demand of the pump line from 300 to 390 kg/s and runs for <paramref name="time"/> seconds with
-    /// step Δt = <paramref name="fraction"/>·(0.999 of the Courant limit). The pipe accounts its stored mass
+    /// step Δt = <paramref name="fraction"/>·Δx/c. The pipe accounts its stored mass
     /// as <paramref name="storageScale"/>·Σ S·Δx·p̄_k/c_k².
     /// </summary>
     private static Balance RunBalance(double time, double fraction, double segment = 1000)
@@ -96,7 +93,8 @@ public class TransientNetworkTests
         var line = PumpLine(300, segment);
         var solver = Start(line.Graph);
         var dt = SafeStep(solver) * fraction;
-        var speeds = SegmentSpeeds(line.Pipe, Diameter, Wall);
+        // The scheme stores mass with the pipe's single frozen wave speed.
+        var speeds = Enumerable.Repeat(solver.Grids.Single().WaveSpeed, line.Pipe.ProfileCoordinates.Count - 1).ToArray();
         var steps = (int)Math.Round(time / dt);
         var storage0 = Storage(line.Pipe, speeds);
         var pipeInflow = line.Pipe.InletFlow.MassFlowRate - line.Pipe.OutletFlow.MassFlowRate;
@@ -121,8 +119,9 @@ public class TransientNetworkTests
     // transient that settles (the last Gin − Gout is below 1e-3 kg/s), so that ΔM is the whole net transfer of
     // about 258 kg and not a difference of oscillating waves. The scheme is not exactly conservative. With friction at
     // the foot the mismatch fell at first order (ratios 2.06, 2.03, 2.02): it came from the friction integral. With
-    // the trapezoid it is checked by refinement with Δt = 0.999·Δx/c: halving Δx must cut it about four times
-    // (measured 4.29, 4.39, 4.27), and the finest grid must leave less than 0.01 % of ΔM (measured 0.001 %).
+    // the trapezoid it is checked by refinement on wave grids with Δt = Δx/c (Cr = 1): halving Δx must cut it about
+    // four times (measured 4.02, 4.01, 4.01), and the finest grid must leave less than 0.01 % of ΔM (measured 0.002 %).
+    // The stored mass uses the pipe's single frozen wave speed, as the scheme does.
     // A systematic error of the storage term does not shrink under refinement.
     [Test]
     public void WavePipeMassBalance()
@@ -474,16 +473,17 @@ public class TransientNetworkTests
         var geometry = new PipeGeometry(5000, 0.3, Roughness, 1000, [new ElevationPoint(0, 0), new ElevationPoint(5000, 20)]);
         var wall = new PipeWall(0.0048, Wall.YoungModulus, Wall.PoissonRatio);
         var mixed = ParallelLine(geometry, wall);
-        solver = Start(mixed.Graph);
-        dt = SafeStep(solver);
         var twin = new PipeModel(mixed.Second.Id, geometry, PipeMode.Wave, wall);
         twin.InletFlow = mixed.Second.InletFlow;
         twin.OutletFlow = mixed.Second.OutletFlow;
         twin.SetSteadyProfile(mixed.Second.Pressures.ToArray(),
             Enumerable.Range(0, twin.SegmentCount).Select(mixed.Second.Steady().GetSegmentMassFlowRate).ToArray());
+        solver = Start(mixed.Graph);
+        dt = SafeStep(solver);
         var twinWave = twin.NewWave();
-        twinWave.FreezeProperties();
-        var closures = twinWave.PrepareStep(dt);
+        twinWave.Build(dt);
+        twinWave.Activate();
+        var ends = twinWave.PrepareStep();
         var demand = mixed.Consumer.CalcFlow.MassFlowRate;
         mixed.Consumer.SetBoundary(-demand * 1.3);
         solver.Step(dt, Tight);
@@ -495,8 +495,8 @@ public class TransientNetworkTests
             Is.EqualTo(-demand * 1.3).Within(1e-9));
         Assert.That(mixed.Producer.CalcFlow.MassFlowRate,
             Is.EqualTo(mixed.First.InletFlow.MassFlowRate + mixed.Second.InletFlow.MassFlowRate).Within(1e-9));
-        var secondInlet = (Pin - closures.InletInvariant) / closures.InletResistance;
-        var secondOutlet = (closures.OutletInvariant - nodePressure) / closures.OutletResistance;
+        var secondInlet = ends.InletFlow + ends.InletByInlet * Pin;
+        var secondOutlet = ends.OutletFlow + ends.OutletByOutlet * nodePressure;
         TestContext.Out.WriteLine($"narrow pipe: Gin = {mixed.Second.InletFlow.MassFlowRate:G10} vs {secondInlet:G10}, Gout = {mixed.Second.OutletFlow.MassFlowRate:G10} vs {secondOutlet:G10}");
         Assert.That(mixed.Second.InletFlow.MassFlowRate, Is.EqualTo(secondInlet).Within(1e-9));
         Assert.That(mixed.Second.OutletFlow.MassFlowRate, Is.EqualTo(secondOutlet).Within(1e-9));

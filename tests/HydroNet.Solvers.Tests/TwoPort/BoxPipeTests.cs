@@ -63,8 +63,8 @@ public class BoxPipeTests
     {
         var (graph, wave, box, valve) = MixedLine(boxSegments: 3);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        var dt = 0.999 * solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(graph);
+        var dt = solver.TimeStep;
         var mass = box.StoredMass();
         var drift = 0.0;
         var maxIterations = 0;
@@ -119,7 +119,7 @@ public class BoxPipeTests
         box.InitializeSteady();
 
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
+        solver.InitializeOnGeometryGrid(graph);
         var dt = box.SegmentLength / Speed;
         right.SetBoundary(Pin - 2e5);
         var history = new List<double>();
@@ -157,7 +157,7 @@ public class BoxPipeTests
         box.InitializeSteady();
 
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
+        solver.InitializeOnGeometryGrid(graph);
         var dt = box.SegmentLength / Speed;
         source.SetBoundary(Pin + 3e5);
         var extremes = (Min: double.MaxValue, Max: double.MinValue);
@@ -197,7 +197,7 @@ public class BoxPipeTests
         var before = box.Pressures[^1];
 
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
+        solver.InitializeOnGeometryGrid(graph);
         valve.ResistanceCoefficient = 1e9;
         solver.Step(box.SegmentLength / Speed, Tight);
         var g1 = box.Flows[^1];
@@ -225,16 +225,16 @@ public class BoxPipeTests
 
         var nodal = new HydraulicSolver();
         var solver = new DynamicSolver(nodal);
-        solver.Initialize(graph);
-        solver.Step(0.99 * solver.GetMaxTimeStep(), Tight);
+        solver.InitializeOnGeometryGrid(graph);
+        solver.Step(solver.TimeStep, Tight);
         Assert.That(nodal.System!.RowCount, Is.EqualTo(7), "no extra nodes for wave ends");
         Assert.That(nodal.System.NonZeroCount, Is.EqualTo(7), "diagonal: seven independent blocks");
 
         var (mixed, _, _, _) = MixedLine(boxSegments: 2);
         var coupled = new HydraulicSolver();
         var mixedSolver = new DynamicSolver(coupled);
-        mixedSolver.Initialize(mixed);
-        mixedSolver.Step(0.99 * mixedSolver.GetMaxTimeStep(), Tight);
+        mixedSolver.InitializeOnGeometryGrid(mixed);
+        mixedSolver.Step(mixedSolver.TimeStep, Tight);
         Assert.That(coupled.System!.RowCount, Is.EqualTo(2));
         Assert.That(coupled.System.NonZeroCount, Is.EqualTo(4), "the box pipe couples its two free ends");
     }

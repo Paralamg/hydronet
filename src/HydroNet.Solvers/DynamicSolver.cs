@@ -7,16 +7,17 @@ using HydroNet.Solvers.Network;
 namespace HydroNet.Solvers;
 
 /// <summary>
-/// Владеет временем и принятым состоянием нестационарного расчёта сети и выполняет атомарный шаг по времени.
+/// Владеет временем и принятым состоянием нестационарного расчёта сети и выполняет атомарный шаг пользователя.
 /// </summary>
 /// <remarks>
 /// Для описания трубы <see cref="IPipeArc"/> решатель создаёт в <see cref="Initialize"/> расчётную трубу
-/// (<see cref="IPipeArc.CreateCalculation"/> с <see cref="CalculationKind.Wave"/>). Волновая расчётная труба
-/// (<see cref="IWaveArc"/>) на шаге считается методом
-/// характеристик и видна узловому решателю как двухполюсник с развязанными концами: G_вх = (p_вх − C⁻₀)/R_вх,
-/// G_вых = (C⁺_N − p_вых)/R_вых (<see cref="WaveClosures"/>). Другие элементы <see cref="ITwoPortArc"/> входят в систему своей
-/// линеаризацией концов. Стационарная расчётная труба <see cref="ISegmentedArc"/> решается своими сегментами,
-/// остальные дуги — своим стационарным законом. Расчётное
+/// (<see cref="IPipeArc.CreateCalculation"/> с <see cref="CalculationKind.Wave"/>). Волновые расчётные трубы
+/// (<see cref="IWaveArc"/>) строят собственные сетки под общий внутренний шаг <see cref="TimeStep"/> = 1/k с:
+/// ячейки метода характеристик длиной cΔt (Cr = 1) и сегмент Прейсмана для остатка или короткой трубы. k —
+/// наименьшее целое, при котором ячейка самой быстрой трубы не длиннее <see cref="WaveOptions.MaxSegmentLength"/>.
+/// Узловому решателю волновая труба видна двухполюсником с линейным законом концов (<see cref="WaveEnds"/>);
+/// другие элементы <see cref="ITwoPortArc"/> входят своей линеаризацией концов, стационарная расчётная труба
+/// <see cref="ISegmentedArc"/> — своими сегментами, остальные дуги — своим стационарным законом. Расчётное
 /// представление строится один раз в <see cref="Initialize"/>; между шагами можно менять заданные значения
 /// узлов, сопротивление клапана и частоту насоса, но не тип границы и не топологию. Состав и температура не
 /// пересчитываются. Давления абсолютные, Па; массовый расход, кг/с, положителен от начала дуги к концу.
@@ -24,21 +25,24 @@ namespace HydroNet.Solvers;
 /// <para>
 /// Стационарный расчёт графа после <see cref="Initialize"/> (<see cref="StaticSolver.Solve"/> или
 /// <see cref="HydraulicSolver.Solve(Graph, HydraulicOptions?, CancellationToken)"/>) записывает описанию трубы новый
-/// стационарный профиль, и волновая расчётная труба этого решателя перестаёт быть источником профиля и
-/// замороженной: это новое начальное состояние, и <see cref="Step"/> и <see cref="GetMaxTimeStep"/> бросают
-/// <see cref="InvalidOperationException"/> до повторного <see cref="Initialize"/>. Известное ограничение: если
-/// <see cref="StaticSolver"/> завершился ошибкой после того, как гидравлический проход уже записал профиль,
-/// описание остаётся с новым стационарным профилем (расходы графа восстанавливаются), поэтому
-/// <see cref="Initialize"/> нужно вызвать заново.
+/// стационарный профиль, и волновая расчётная труба этого решателя перестаёт быть источником профиля: это новое
+/// начальное состояние, и <see cref="Step"/> бросает <see cref="InvalidOperationException"/> до повторного
+/// <see cref="Initialize"/>. Известное ограничение: если <see cref="StaticSolver"/> завершился ошибкой после того,
+/// как гидравлический проход уже записал профиль, описание остаётся с новым стационарным профилем (расходы графа
+/// восстанавливаются), поэтому <see cref="Initialize"/> нужно вызвать заново.
 /// </para>
 /// </remarks>
 public sealed class DynamicSolver
 {
+    /// <summary>Относительный допуск кратности шага пользователя внутреннему шагу.</summary>
+    private const double MultipleTolerance = 1e-9;
+
     private readonly HydraulicSolver _hydraulic;
     private Graph? _graph;
     private ComputationalNetwork? _network;
     private WaveTwoPort[] _waves = [];
     private ITwoPortArc[] _ports = [];
+    private WaveGrid[] _grids = [];
     private int _nodeCount;
     private int _arcCount;
 
@@ -54,48 +58,100 @@ public sealed class DynamicSolver
     public double Time { get; private set; }
 
     /// <summary>
-    /// Замораживает свойства волновых дуг по их стационарным профилям и строит расчётное представление шага.
+    /// Внутренний шаг Δt = 1/k с, на который построены сетки волновых труб; 1, если волновых труб нет. Шаг
+    /// пользователя должен быть ему кратен.
+    /// </summary>
+    public double TimeStep { get; private set; } = 1;
+
+    /// <summary>Сетки волновых труб последнего <see cref="Initialize"/> в порядке дуг графа.</summary>
+    public IReadOnlyList<WaveGrid> Grids => _grids;
+
+    /// <summary>
+    /// Строит сетки волновых труб под общий внутренний шаг и расчётное представление сети.
     /// </summary>
     /// <param name="graph">
     /// Граф после успешного стационарного расчёта (<see cref="StaticSolver.Solve"/> или
-    /// <see cref="HydraulicSolver.Solve(Graph, HydraulicOptions?, CancellationToken)"/>): модели у всех узлов и
-    /// дуг, стационарный профиль у каждой волновой дуги.
+    /// <see cref="HydraulicSolver.Solve(Graph, HydraulicOptions?, CancellationToken)"/>) либо после шагов прежней
+    /// инициализации: модели у всех узлов и дуг, профиль у каждой волновой трубы.
     /// </param>
+    /// <param name="options">Параметры волнового расчёта.</param>
     /// <param name="time">Начальное время, с.</param>
     /// <remarks>
-    /// Запоминает число узлов и дуг графа: <see cref="Step"/> после их изменения отклоняется до повторной
-    /// инициализации. Повторный вызов замораживает свойства заново по текущему принятому слою. При исключении
-    /// решатель остаётся неинициализированным; волновые дуги, замороженные до ошибки, остаются замороженными.
-    /// Затраты O(N + M + S) и O(S) вычислений свойств среды для S сегментов.
+    /// Порядок: скорость волны c каждой волновой трубы по профилю её описания; Δt = 1/k с по c_max и
+    /// <see cref="WaveOptions.MaxSegmentLength"/>; сетки, замороженные свойства и перенос профиля на сетки;
+    /// расчётное представление; активация труб. Запоминает число узлов и дуг графа: <see cref="Step"/> после их
+    /// изменения отклоняется до повторной инициализации. При исключении решатель остаётся неинициализированным, а
+    /// описания труб — прежними. Затраты O(N + M + S) и O(S) вычислений свойств среды для S сегментов.
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// Граф пуст, время неконечно, у узла или дуги нет модели, тип граничного условия неизвестен или модель
-    /// дуги не поддерживает ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>.
+    /// Граф пуст, время неконечно, опции недопустимы, у узла или дуги нет модели, тип граничного условия неизвестен
+    /// или модель дуги не поддерживает ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>.
     /// </exception>
     /// <exception cref="InvalidOperationException">
-    /// У волновой дуги нет стационарного профиля, состава или допустимой волновой модели.
+    /// У волновой дуги нет профиля, состава или допустимой волновой модели.
     /// </exception>
-    public void Initialize(Graph graph, double time = 0)
+    public void Initialize(Graph graph, WaveOptions options, double time = 0)
+    {
+        Guard.IsNotNull(options);
+        Guard.IsTrue(double.IsFinite(options.MaxSegmentLength) && options.MaxSegmentLength > 0, nameof(options));
+        Initialize(graph, options, time, maxWaveSpeed => WaveTimeStep.Choose(maxWaveSpeed, options.MaxSegmentLength).TimeStep);
+    }
+
+    /// <summary>
+    /// Инициализирует расчёт с заданным внутренним шагом вместо выбора по <see cref="WaveOptions.MaxSegmentLength"/>:
+    /// для тестов и эталонов, которым нужна определённая сетка (например, ячейки, совпадающие с сегментами геометрии).
+    /// </summary>
+    /// <param name="graph">Граф, как у <see cref="Initialize(Graph, WaveOptions, double)"/>.</param>
+    /// <param name="timeStep">Внутренний шаг Δt, с, положительный и конечный.</param>
+    /// <param name="time">Начальное время, с.</param>
+    internal void InitializeWithTimeStep(Graph graph, double timeStep, double time = 0)
+    {
+        Guard.IsTrue(double.IsFinite(timeStep) && timeStep > 0, nameof(timeStep));
+        Initialize(graph, new WaveOptions { MaxSegmentLength = double.MaxValue }, time, _ => timeStep);
+    }
+
+    private void Initialize(Graph graph, WaveOptions options, double time, Func<double, double> chooseTimeStep)
     {
         Guard.IsNotNull(graph);
         Guard.IsTrue(double.IsFinite(time), nameof(time));
+        Guard.IsTrue(double.IsFinite(options.WaveSpeedTolerance) && options.WaveSpeedTolerance >= 0, nameof(options));
+        Guard.IsNotNull(options.Hydraulic, nameof(options));
+        HydraulicSolver.ValidateOptions(options.Hydraulic);
         Guard.IsGreaterThan(graph.Nodes.Count, 0, nameof(graph));
         Reset();
+
+        var calculations = new object[graph.Arcs.Count];
+        var maxWaveSpeed = 0.0;
+        for (var i = 0; i < graph.Arcs.Count; i++)
+        {
+            var arc = graph.Arcs[i];
+            var model = arc.Model ?? throw new ArgumentException($"У дуги {arc.Id} нет модели.", nameof(graph));
+            var calculation = PipeCalculations.For(model, CalculationKind.Wave);
+            if (calculation is IWaveArc { IsWave: true } wave)
+            {
+                if (model is IPipeArc { HasProfile: false } or ISegmentedArc { HasProfile: false })
+                    throw new InvalidOperationException($"У волновой дуги {arc.Id} нет профиля.");
+                maxWaveSpeed = Math.Max(maxWaveSpeed, wave.EstimateWaveSpeed());
+            }
+            calculations[i] = calculation;
+        }
+        var timeStep = maxWaveSpeed > 0 ? chooseTimeStep(maxWaveSpeed) : 1;
 
         var network = ComputationalNetwork.Create(graph);
         var waves = new List<WaveTwoPort>();
         var ports = new List<ITwoPortArc>();
-        foreach (var arc in graph.Arcs)
+        var grids = new List<WaveGrid>();
+        for (var i = 0; i < graph.Arcs.Count; i++)
         {
+            var arc = graph.Arcs[i];
             var model = arc.Model!;
             var start = network.GraphNodeIndex(arc.Start);
             var end = network.GraphNodeIndex(arc.End);
-            var calculation = PipeCalculations.For(model, CalculationKind.Wave);
+            var calculation = calculations[i];
             ITwoPortArc? port = null;
             if (calculation is IWaveArc { IsWave: true } wave)
             {
-                if (model is IPipeArc { HasProfile: false } or ISegmentedArc { HasProfile: false })
-                    throw new InvalidOperationException($"У волновой дуги {arc.Id} нет стационарного профиля.");
+                grids.Add(wave.Build(timeStep));
                 var adapter = new WaveTwoPort(model, wave);
                 waves.Add(adapter);
                 port = adapter;
@@ -115,49 +171,36 @@ public sealed class DynamicSolver
                 network.AddBranch(new ModelBranch(start, end, model));
         }
 
-        // The network is complete and valid before any pipe changes state.
+        // The network is complete and valid before any pipe description changes its profile source.
         foreach (var wave in waves)
-            wave.Wave.FreezeProperties();
-
+            wave.Wave.Activate();
         _graph = graph;
         _network = network;
         _waves = [.. waves];
         _ports = [.. ports];
+        _grids = [.. grids];
         _nodeCount = graph.Nodes.Count;
         _arcCount = graph.Arcs.Count;
+        TimeStep = timeStep;
         Time = time;
     }
 
-    /// <summary>Возвращает наибольший шаг по времени, допустимый условием Куранта для принятого состояния, с.</summary>
-    /// <returns>Минимум <see cref="IWaveArc.GetMaxTimeStep"/> по волновым дугам или +∞, если их нет.</returns>
-    /// <remarks>Затраты O(S) по сегментам волновых дуг.</remarks>
-    /// <exception cref="InvalidOperationException">
-    /// Решатель не инициализирован, граф изменился или после <see cref="Initialize"/> над ним выполнен
-    /// стационарный расчёт, записавший описаниям труб новый профиль: нужен повторный <see cref="Initialize"/>.
-    /// </exception>
-    public double GetMaxTimeStep()
-    {
-        RequireInitialized();
-        var limit = double.PositiveInfinity;
-        foreach (var wave in _waves)
-            limit = Math.Min(limit, wave.Wave.GetMaxTimeStep());
-        return limit;
-    }
-
-    /// <summary>Продвигает принятое состояние на один шаг по времени.</summary>
-    /// <param name="timeStep">Шаг Δt, с: положительный, конечный и не больше <see cref="GetMaxTimeStep"/>.</param>
+    /// <summary>Продвигает принятое состояние ровно на шаг пользователя.</summary>
+    /// <param name="timeStep">
+    /// Шаг пользователя T, с: положительный, конечный и кратный <see cref="TimeStep"/> (любое целое число секунд
+    /// кратно). Если волновых труб нет, допустим любой положительный шаг. По умолчанию 1 с.
+    /// </param>
     /// <param name="options">Допуски МГГ. Если не заданы, используются <see cref="HydraulicOptions"/> по умолчанию.</param>
     /// <param name="token">Токен отмены шага.</param>
     /// <remarks>
-    /// Порядок: проверка шага и перечитывание границ узлов; <see cref="ITwoPortArc.BeginStep"/> всех
-    /// двухполюсников (у волновых дуг — <see cref="IWaveArc.PrepareStep"/>); МГГ по представлению шага;
-    /// <see cref="ITwoPortArc.CompleteStep"/>, запись узлов графа и остальных дуг и <see cref="Time"/> += Δt.
-    /// Исключение узлового решателя оставляет время, давления, расходы и профили принятого слоя прежними: он сам
-    /// восстанавливает граф, а принятые слои двухполюсников меняются только в <see cref="ITwoPortArc.CompleteStep"/>. После успешного МГГ исключений нет:
-    /// допустимость значений на концах волновых дуг гарантирует узловой решатель. Затраты — подготовка
-    /// O(S) и итерации МГГ, каждая с LU-разложением узловой матрицы.
+    /// Шаг пользователя делится на m = T/Δt внутренних шагов. Границы узлов перечитываются один раз в начале и
+    /// постоянны на всех внутренних шагах: быстрые события (закрытие крана, останов насоса) нужно проходить мелким
+    /// шагом пользователя. Внутренний шаг: <see cref="ITwoPortArc.BeginStep"/> всех двухполюсников (у волновых
+    /// дуг — <see cref="IWaveArc.PrepareStep"/>); МГГ по представлению шага; <see cref="ITwoPortArc.CompleteStep"/>,
+    /// запись узлов графа и остальных дуг. После последнего <see cref="Time"/> += T. Затраты — m раз подготовка
+    /// O(S) и итерации МГГ.
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен, неположителен или превышает допустимый.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен, неположителен или не кратен <see cref="TimeStep"/>.</exception>
     /// <exception cref="ArgumentException">Недопустимые допуски или граничные значения, отклонённые МГГ.</exception>
     /// <exception cref="InvalidOperationException">
     /// Решатель не инициализирован, граф изменил число узлов или дуг, у узла сменился тип границы, новый слой
@@ -165,30 +208,39 @@ public sealed class DynamicSolver
     /// неинициализированным после стационарного расчёта того же графа (см. примечания к классу).
     /// </exception>
     /// <exception cref="OperationCanceledException">Шаг отменён через <paramref name="token"/>.</exception>
-    public void Step(double timeStep, HydraulicOptions? options = null, CancellationToken token = default)
+    public void Step(double timeStep = 1, HydraulicOptions? options = null, CancellationToken token = default)
     {
         RequireInitialized();
         var network = _network!;
-        if (!double.IsFinite(timeStep) || timeStep <= 0 || timeStep > GetMaxTimeStep())
+        if (!double.IsFinite(timeStep) || timeStep <= 0)
             throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep,
-                "Шаг по времени должен быть положительным, конечным и не больше допустимого по условию Куранта.");
+                "Шаг по времени должен быть положительным и конечным.");
+        var (count, inner) = (1, timeStep);
+        if (_waves.Length > 0)
+        {
+            var ratio = Math.Round(timeStep / TimeStep);
+            if (ratio < 1 || Math.Abs(timeStep - ratio * TimeStep) > MultipleTolerance * timeStep)
+                throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep,
+                    $"Шаг по времени должен быть кратен внутреннему шагу {TimeStep} с.");
+            (count, inner) = ((int)ratio, TimeStep);
+        }
         options ??= new HydraulicOptions();
         HydraulicSolver.ValidateOptions(options);
         token.ThrowIfCancellationRequested();
         network.RefreshBoundaries();
-
-        foreach (var port in _ports)
-            port.BeginStep(timeStep);
-
-        _hydraulic.Solve(network, options, token);
-
-        // No end-value validation here: the nodal solver has already committed into the graph, so a throw would
-        // leave partial state. It guarantees what CompleteStep requires: pressures of graph nodes (known or free)
-        // are finite and positive (CheckPressureBoundaries / CorrectPressures), flows are finite (CorrectFlowRates).
-        foreach (var port in _ports)
-            port.CompleteStep();
-
-        network.WriteResults();
+        for (var i = 0; i < count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var port in _ports)
+                port.BeginStep(inner);
+            _hydraulic.Solve(network, options, token);
+            // No end-value validation here: the nodal solver has already committed into the graph, so a throw would
+            // leave partial state. It guarantees what CompleteStep requires: pressures of graph nodes (known or free)
+            // are finite and positive (CheckPressureBoundaries / CorrectPressures), flows are finite (CorrectFlowRates).
+            foreach (var port in _ports)
+                port.CompleteStep();
+            network.WriteResults();
+        }
         Time += timeStep;
     }
 
@@ -198,6 +250,7 @@ public sealed class DynamicSolver
         _network = null;
         _waves = [];
         _ports = [];
+        _grids = [];
     }
 
     private void RequireInitialized()

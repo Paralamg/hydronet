@@ -5,12 +5,15 @@ using HydroNet.Abstractions.Solvers;
 namespace HydroNet.Models;
 
 /// <summary>
-/// Волновая расчётная труба описания <see cref="PipeModel"/>: метод характеристик с трением по трапеции на сетке
-/// геометрии описания, два слоя профиля и замороженные свойства среды.
+/// Волновая расчётная труба описания <see cref="PipeModel"/> на собственной сетке под внутренний шаг Δt: N ячеек
+/// метода характеристик длиной cΔt (Cr = 1, трение по трапеции) и, если длина не кратна ячейке, сегмент Прейсмана
+/// у выхода; у трубы короче ячейки — один сегмент Прейсмана на всю длину.
 /// </summary>
 /// <remarks>
-/// После <see cref="FreezeProperties"/> труба становится источником профиля описания: его давления и расходы —
-/// принятый слой этой трубы. Замороженные состояния среды принадлежат только этой трубе.
+/// Скорость волны одна на трубу и заморожена при среднем давлении профиля описания; плотность и вязкость
+/// заморожены по сегментам. Стык ячеек МХ2 и остатка исключается внутри трубы, поэтому при N ≥ 1 концы развязаны.
+/// После <see cref="Activate"/> труба — источник профиля описания: его давления и расходы — принятый слой этой
+/// трубы в точках <see cref="Coordinates"/>.
 /// </remarks>
 internal sealed class WavePipe : IWaveArc
 {
@@ -18,163 +21,156 @@ internal sealed class WavePipe : IWaveArc
     private readonly double _diameter;
     private readonly double _area;
     private readonly double _roughness;
-    private readonly double _segmentLength;
     private readonly double _resistanceMultiplier;
-    private readonly double[] _heights;
+
+    private double _timeStep;
+    private double _waveSpeed;
+    private int _cells;
+    private double _cellLength;
+    private BoxSegment? _box;
+    private double[] _coordinates = [];
+    private double[] _heights = [];
+    private IFluidState[] _cellStates = [];
     private double[] _pressures = [];
     private double[] _massFlowRates = [];
-    private IFluidState[] _frozenStates = [];
-    private double[] _waveSpeeds = [];
     private double[] _workPressures = [];
     private double[] _workFlows = [];
-    private bool _isFrozen;
+    private JunctionLaw _junction;
+    private bool _isBuilt;
     private bool _isPrepared;
 
-    /// <summary>Шаг Куранта принятого слоя, с; NaN — ещё не вычислен для текущего слоя.</summary>
-    private double _maxTimeStep = double.NaN;
-
-    /// <summary>Создаёт незамороженную волновую трубу описания.</summary>
-    /// <param name="pipe">Описание волновой трубы.</param>
+    /// <summary>Создаёт волновую расчётную трубу описания.</summary>
+    /// <param name="pipe">Описание трубы.</param>
     public WavePipe(PipeModel pipe)
     {
         _pipe = pipe;
         _diameter = pipe.Diameter;
         _area = pipe.Area;
         _roughness = pipe.Roughness;
-        _segmentLength = pipe.SegmentLength;
         _resistanceMultiplier = pipe.ResistanceMultiplier;
-        _heights = pipe.HeightArray;
-        SegmentCount = pipe.SegmentCount;
     }
 
-    /// <summary>Число сегментов сетки.</summary>
-    public int SegmentCount { get; }
+    /// <summary>Координаты точек сетки от начала трубы, м; массив не копируется.</summary>
+    internal double[] Coordinates => _coordinates;
 
-    /// <summary>Давления принятого слоя, Па; массив принадлежит трубе.</summary>
+    /// <summary>Давления принятого слоя в точках сетки, Па; массив не копируется.</summary>
     internal double[] AcceptedPressures => _pressures;
 
-    /// <summary>Расходы в точках принятого слоя, кг/с; массив принадлежит трубе.</summary>
+    /// <summary>Расходы принятого слоя в точках сетки, кг/с; массив не копируется.</summary>
     internal double[] AcceptedFlows => _massFlowRates;
 
     /// <inheritdoc/>
     public bool IsWave => true;
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Заморозка действует, пока эта труба — источник профиля описания: новый стационарный профиль описания, его
-    /// очистка или заморозка другой волновой трубы того же описания её снимают. Пока труба заморожена, снимки
-    /// графа не сохраняют и не восстанавливают профиль описания: откат шага выполняют два слоя.
-    /// </remarks>
-    public bool IsFrozen => _isFrozen && _pipe.WaveSource == this;
+    public bool IsFrozen => _isBuilt && _pipe.WaveSource == this;
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// На каждом сегменте создаётся собственное состояние среды при среднем давлении его концов (состав
-    /// и температура — из <see cref="InletFlow"/>) и скорость волны по <see cref="Wall"/>. Затраты O(N)
-    /// вычислений свойств. При ошибке прежняя заморозка не меняется.
-    /// </remarks>
-    public void FreezeProperties()
+    public bool HasDecoupledEnds => _cells >= 1;
+
+    private bool HasBox => _box is not null;
+
+    private int LastPoint => _coordinates.Length - 1;
+
+    /// <inheritdoc/>
+    /// <remarks>Температура и состав — с входа трубы. Затраты O(n) по точкам профиля.</remarks>
+    public double EstimateWaveSpeed()
     {
         _pipe.RequireProfile();
+        var pressures = _pipe.ProfilePressures;
+        return WaveSpeed.Compute(CreateState(pressures.Average()), _diameter, _pipe.Wall);
+    }
 
+    /// <inheritdoc/>
+    /// <remarks>Затраты O(n) вычислений свойств среды для n сегментов новой сетки и O(n + m) на перенос профиля.</remarks>
+    public WaveGrid Build(double timeStep)
+    {
+        if (!double.IsFinite(timeStep) || timeStep <= 0)
+            throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep, "Шаг по времени должен быть положительным и конечным.");
+        var waveSpeed = EstimateWaveSpeed();
+        var layout = WaveGridLayout.Create(_pipe.Length, waveSpeed, timeStep);
+        var cells = layout.CharacteristicSegments;
+        var boxLength = cells == 0 ? _pipe.Length : layout.RemainderLength;
+        var hasBox = boxLength > 0;
+        var points = cells + 1 + (hasBox && cells > 0 ? 1 : 0);
+        if (cells == 0)
+            points = 2;
+
+        var coordinates = new double[points];
+        for (var i = 0; i <= cells; i++)
+            coordinates[i] = i * layout.CellLength;
+        coordinates[^1] = _pipe.Length;
+
+        var pressures = ProfileTransfer.Linear(_pipe.ProfileCoordinateArray, _pipe.ProfilePressures, coordinates);
+        var flows = ProfileTransfer.Linear(_pipe.ProfileCoordinateArray, _pipe.ProfilePointFlows, coordinates);
+        var heights = ProfileTransfer.Linear(_pipe.Coordinates, _pipe.Heights, coordinates);
+
+        var states = new IFluidState[cells];
+        for (var k = 0; k < cells; k++)
+            states[k] = CreateState(0.5 * (pressures[k] + pressures[k + 1]));
+        BoxSegment? box = null;
+        if (hasBox)
+        {
+            var first = points - 2;
+            box = new BoxSegment(boxLength, _area, waveSpeed, CreateState(0.5 * (pressures[first] + pressures[first + 1])),
+                _diameter, _roughness, heights[first + 1] - heights[first], _resistanceMultiplier);
+        }
+
+        _timeStep = timeStep;
+        _waveSpeed = waveSpeed;
+        _cells = cells;
+        _cellLength = layout.CellLength;
+        _box = box;
+        _coordinates = coordinates;
+        _heights = heights;
+        _cellStates = states;
+        _pressures = pressures;
+        _massFlowRates = flows;
+        _workPressures = new double[points];
+        _workFlows = new double[points];
+        _isBuilt = true;
+        _isPrepared = false;
+        return new WaveGrid(_pipe.Id, waveSpeed, layout.CellLength, cells, hasBox ? boxLength : 0);
+    }
+
+    /// <inheritdoc/>
+    public void Activate()
+    {
+        if (!_isBuilt)
+            throw new InvalidOperationException("Волновая труба не построена.");
+        _isPrepared = false;
+        _pipe.WaveSource = this;
+    }
+
+    private IFluidState CreateState(double pressure)
+    {
         var model = _pipe.InletFlow.PropertiesModel;
         var mixture = _pipe.InletFlow.Mixture;
         if (model is null || mixture is null)
             throw new InvalidOperationException("Для заморозки свойств требуются состав и привязка к модели среды на входе трубы.");
-
-        var pressures = _pipe.ProfilePressures;
-        var states = new IFluidState[SegmentCount];
-        var speeds = new double[SegmentCount];
-        for (var k = 0; k < SegmentCount; k++)
-        {
-            var state = model.CreateState(mixture, pressures[k] * 0.5 + pressures[k + 1] * 0.5, _pipe.InletFlow.Temperature);
-            speeds[k] = WaveSpeed.Compute(state, _diameter, _pipe.Wall);
-            // Properties are evaluated now: the steps never call the properties model.
-            _ = state.KinematicViscosity;
-            states[k] = state;
-        }
-
-        _frozenStates = states;
-        _waveSpeeds = speeds;
-        _pressures = pressures.ToArray();
-        _massFlowRates = _pipe.ProfilePointFlows.ToArray();
-        _workPressures = new double[SegmentCount + 1];
-        _workFlows = new double[SegmentCount + 1];
-        _isFrozen = true;
-        _isPrepared = false;
-        _maxTimeStep = double.NaN;
-        _pipe.WaveSource = this;
+        var state = model.CreateState(mixture, pressure, _pipe.InletFlow.Temperature);
+        // Properties are evaluated now: the steps never call the properties model.
+        _ = state.KinematicViscosity;
+        _ = state.Density;
+        return state;
     }
 
     private void RequireFrozen()
     {
         if (!IsFrozen)
-            throw new InvalidOperationException("Свойства волновой трубы не заморожены.");
+            throw new InvalidOperationException("Волновая труба не активна.");
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// min_k Δx/(c_k + max|u|) по концам сегмента k, u = G/(ρ_k·S) по принятому слою. Затраты O(N) при первом
-    /// вызове для слоя, затем O(1): значение хранится до смены слоя (<see cref="CompleteStep"/>,
-    /// <see cref="FreezeProperties"/>).
-    /// </remarks>
-    public double GetMaxTimeStep()
+    /// <remarks>Затраты O(N) по ячейкам и O(1) на сегмент Прейсмана.</remarks>
+    public WaveEnds PrepareStep()
     {
         RequireFrozen();
-        if (double.IsNaN(_maxTimeStep))
-            _maxTimeStep = ComputeMaxTimeStep();
-        return _maxTimeStep;
-    }
-
-    private double ComputeMaxTimeStep()
-    {
-        var limit = double.PositiveInfinity;
-        for (var k = 0; k < SegmentCount; k++)
-        {
-            var flow = Math.Max(Math.Abs(_massFlowRates[k]), Math.Abs(_massFlowRates[k + 1]));
-            var velocity = flow / (_frozenStates[k].Density * _area);
-            limit = Math.Min(limit, _segmentLength / (_waveSpeeds[k] + velocity));
-        }
-
-        return limit;
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// Основание характеристики C⁺ точки i лежит в сегменте слева на x_i − c·Δt, C⁻ — в сегменте справа
-    /// на x_i + c·Δt; p и G в основании линейно интерполируются по принятому слою, c и источник берутся по
-    /// сегменту основания. Источник сегмента s_k(G) = (S/Δx)·F_k(G), где F_k — невязка стационарного закона
-    /// сегмента при нулевом перепаде и замороженных свойствах, поэтому стационарный профиль — точное равновесие.
-    /// </para>
-    /// <para>
-    /// Источник интегрируется вдоль характеристики по трапеции (МХ2): ½Δt·(s(G_осн) + s(G_нов)), а s(G_нов)
-    /// линеаризуется около расхода принятого слоя G⁰ в той же точке: s(G) ≈ s(G⁰) + s′(G⁰)·(G − G⁰). Тогда
-    /// C⁺: p + R_л·G = P⁺ и C⁻: p − R_п·G = P⁻ с сопротивлениями R = (c/S)·(1 − ½Δt·s′(G⁰)) сегментов слева и
-    /// справа. Учёт трения имеет второй порядок по Δx и Δt (часть 4 этапа 4.1); итераций нет, замыкания концов
-    /// остаются линейными. При c·Δt/Δx &lt; 1 — а <see cref="GetMaxTimeStep"/> учитывает |u|, поэтому так всегда при
-    /// ненулевом расходе — интерполяция в основании добавляет ошибку первого порядка, и на мелких сетках общий порядок
-    /// схемы первый. На ступеньке расхода конец отвечает сопротивлением R, а не c/S: амплитуда скачка завышена на
-    /// долю ½Δt·|s′| — потерю на трение в сегменте, отнесённую к (c/S)·G.
-    /// </para>
-    /// Затраты O(N): на точку — четыре вычисления стационарного закона сегмента.
-    /// </remarks>
-    /// <exception cref="InvalidOperationException">
-    /// Также если сопротивление характеристики неконечно или не положительно (s′ &gt; 0 при нефизичном законе).
-    /// </exception>
-    public WaveClosures PrepareStep(double timeStep)
-    {
-        RequireFrozen();
-        if (!double.IsFinite(timeStep) || timeStep <= 0 || timeStep > GetMaxTimeStep())
-            throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep,
-                "Шаг по времени должен быть положительным и не больше допустимого по условию Куранта.");
-
         _isPrepared = false;
-        var last = SegmentCount;
-        for (var i = 1; i < last; i++)
+        for (var i = 1; i < _cells; i++)
         {
-            var (forward, left) = Forward(i, timeStep);
-            var (backward, right) = Backward(i, timeStep);
+            var (forward, left) = Forward(i);
+            var (backward, right) = Backward(i);
             var flow = (forward - backward) / (left + right);
             var pressure = (right * forward + left * backward) / (left + right);
             if (!double.IsFinite(pressure) || pressure <= 0 || !double.IsFinite(flow))
@@ -184,44 +180,69 @@ internal sealed class WavePipe : IWaveArc
             _workFlows[i] = flow;
         }
 
-        var (inletInvariant, inletResistance) = Backward(0, timeStep);
-        var (outletInvariant, outletResistance) = Forward(last, timeStep);
-        if (!double.IsFinite(inletInvariant) || !double.IsFinite(outletInvariant))
-            throw new InvalidOperationException($"Инварианты концов волновой трубы {_pipe.Id} неконечны.");
+        WaveEnds ends;
+        if (_cells == 0)
+            ends = ShortPipeEnds();
+        else
+        {
+            var (inletInvariant, inletResistance) = Backward(0);
+            var inletFlow = -inletInvariant / inletResistance;
+            var inletSlope = 1 / inletResistance;
+            var (outletInvariant, outletResistance) = Forward(_cells);
+            double outletFlow, outletSlope;
+            if (HasBox)
+            {
+                _junction = JunctionLaw.Create(_box!.Equations(_timeStep, _pressures[_cells], _massFlowRates[_cells],
+                    _pressures[^1], _massFlowRates[^1]), outletInvariant, outletResistance);
+                (outletFlow, outletSlope) = (_junction.OutletFlow, _junction.OutletSlope);
+            }
+            else
+                (outletFlow, outletSlope) = (outletInvariant / outletResistance, -1 / outletResistance);
+            ends = new WaveEnds(inletFlow, inletSlope, 0, outletFlow, 0, outletSlope);
+        }
+
+        if (!double.IsFinite(ends.InletFlow) || !double.IsFinite(ends.InletByInlet) ||
+            !double.IsFinite(ends.InletByOutlet) || !double.IsFinite(ends.OutletFlow) ||
+            !double.IsFinite(ends.OutletByInlet) || !double.IsFinite(ends.OutletByOutlet))
+            throw new InvalidOperationException($"Закон концов волновой трубы {_pipe.Id} неконечен.");
         _isPrepared = true;
-        return new WaveClosures(inletInvariant, inletResistance, outletInvariant, outletResistance);
+        return ends;
     }
 
-    /// <summary>Инвариант P⁺ и сопротивление R C⁺ точки i по основанию в сегменте i − 1: p + R·G = P⁺.</summary>
-    private (double Invariant, double Resistance) Forward(int point, double timeStep)
+    private WaveEnds ShortPipeEnds()
     {
-        var segment = point - 1;
-        var (pressure, flow) = Foot(point, point - 1, segment, timeStep);
-        var (impulse, resistance) = Characteristic(point, segment, flow, timeStep);
-        return (pressure + impulse, resistance);
+        var (c, m) = _box!.Equations(_timeStep, _pressures[0], _massFlowRates[0], _pressures[1], _massFlowRates[1]);
+        var det = c.InletFlow * m.OutletFlow - c.OutletFlow * m.InletFlow;
+        return new WaveEnds(
+            (m.OutletFlow * c.Rhs - c.OutletFlow * m.Rhs) / det,
+            (-m.OutletFlow * c.InletPressure + c.OutletFlow * m.InletPressure) / det,
+            (-m.OutletFlow * c.OutletPressure + c.OutletFlow * m.OutletPressure) / det,
+            (c.InletFlow * m.Rhs - m.InletFlow * c.Rhs) / det,
+            (-c.InletFlow * m.InletPressure + m.InletFlow * c.InletPressure) / det,
+            (-c.InletFlow * m.OutletPressure + m.InletFlow * c.OutletPressure) / det);
     }
 
-    /// <summary>Инвариант P⁻ и сопротивление R C⁻ точки i по основанию в сегменте i: p − R·G = P⁻.</summary>
-    private (double Invariant, double Resistance) Backward(int point, double timeStep)
+    // C+ characteristic into point `point` from point - 1 over cell point - 1 (Cr = 1: the foot is the neighbour).
+    private (double Invariant, double Resistance) Forward(int point)
     {
-        var segment = point;
-        var (pressure, flow) = Foot(point, point + 1, segment, timeStep);
-        var (impulse, resistance) = Characteristic(point, segment, flow, timeStep);
-        return (pressure - impulse, resistance);
+        var (impulse, resistance) = Characteristic(point, point - 1, _massFlowRates[point - 1]);
+        return (_pressures[point - 1] + impulse, resistance);
     }
 
-    /// <summary>
-    /// Слагаемое инварианта (c/S)·(G_осн + ½Δt·s(G_осн) + ½Δt·(s(G⁰) − s′(G⁰)·G⁰)), Па, и сопротивление
-    /// (c/S)·(1 − ½Δt·s′(G⁰)), Па·с/кг, характеристики точки по сегменту; G⁰ — расход принятого слоя в точке.
-    /// </summary>
-    private (double Impulse, double Resistance) Characteristic(int point, int segment, double footFlow,
-        double timeStep)
+    // C- characteristic into point `point` from point + 1 over cell point.
+    private (double Invariant, double Resistance) Backward(int point)
     {
-        var wave = _waveSpeeds[segment] / _area;
-        var half = 0.5 * timeStep;
+        var (impulse, resistance) = Characteristic(point, point, _massFlowRates[point + 1]);
+        return (_pressures[point + 1] - impulse, resistance);
+    }
+
+    private (double Impulse, double Resistance) Characteristic(int point, int cell, double footFlow)
+    {
+        var wave = _waveSpeed / _area;
+        var half = 0.5 * _timeStep;
         var accepted = _massFlowRates[point];
-        var (footSource, _) = Source(segment, footFlow);
-        var (source, slope) = Source(segment, accepted);
+        var (footSource, _) = Source(cell, footFlow);
+        var (source, slope) = Source(cell, accepted);
         var resistance = wave * (1 - half * slope);
         if (!double.IsFinite(resistance) || resistance <= 0)
             throw new InvalidOperationException(
@@ -229,30 +250,15 @@ internal sealed class WavePipe : IWaveArc
         return (wave * (footFlow + half * footSource + half * (source - slope * accepted)), resistance);
     }
 
-    private (double Pressure, double Flow) Foot(int point, int neighbour, int segment, double timeStep)
+    private (double Value, double Slope) Source(int cell, double flow)
     {
-        var share = _waveSpeeds[segment] * timeStep / _segmentLength;
-        return (_pressures[point] + share * (_pressures[neighbour] - _pressures[point]),
-            _massFlowRates[point] + share * (_massFlowRates[neighbour] - _massFlowRates[point]));
-    }
-
-    /// <summary>
-    /// Источник уравнения импульса на сегменте, кг/с², и его производная по расходу, 1/с: гравитация и трение
-    /// стационарного закона.
-    /// </summary>
-    private (double Value, double Slope) Source(int segment, double flow)
-    {
-        var law = MassFlowLaws.Pipe(0, flow, _frozenStates[segment], _diameter, _segmentLength,
-            _roughness, _heights[segment + 1] - _heights[segment], _resistanceMultiplier);
-        var scale = _area / _segmentLength;
+        var law = MassFlowLaws.Pipe(0, flow, _cellStates[cell], _diameter, _cellLength,
+            _roughness, _heights[cell + 1] - _heights[cell], _resistanceMultiplier);
+        var scale = _area / _cellLength;
         return (scale * law.Factor, scale * law.FlowRateDerivative);
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Обмен слоёв — обмен ссылок, затраты O(1). <see cref="PipeModel.InletFlow"/> и <see cref="PipeModel.OutletFlow"/> получают
-    /// давления и расходы концов при прежних составе и температуре.
-    /// </remarks>
     /// <exception cref="ArgumentException">Неконечное значение или неположительное давление.</exception>
     public void CompleteStep(double inletPressure, double inletMassFlowRate, double outletPressure, double outletMassFlowRate)
     {
@@ -262,16 +268,52 @@ internal sealed class WavePipe : IWaveArc
         Guard.IsTrue(double.IsFinite(outletPressure) && outletPressure > 0, nameof(outletPressure));
         Guard.IsTrue(double.IsFinite(inletMassFlowRate), nameof(inletMassFlowRate));
         Guard.IsTrue(double.IsFinite(outletMassFlowRate), nameof(outletMassFlowRate));
-
+        if (HasBox && _cells > 0)
+        {
+            var (pressure, flow) = _junction.Junction(outletPressure);
+            if (!double.IsFinite(pressure) || pressure <= 0 || !double.IsFinite(flow))
+                throw new InvalidOperationException(
+                    $"В стыке волновой трубы {_pipe.Id} получено недопустимое давление {pressure} Па или расход {flow} кг/с.");
+            _workPressures[_cells] = pressure;
+            _workFlows[_cells] = flow;
+        }
         _workPressures[0] = inletPressure;
         _workFlows[0] = inletMassFlowRate;
-        _workPressures[SegmentCount] = outletPressure;
-        _workFlows[SegmentCount] = outletMassFlowRate;
+        _workPressures[LastPoint] = outletPressure;
+        _workFlows[LastPoint] = outletMassFlowRate;
         (_pressures, _workPressures) = (_workPressures, _pressures);
         (_massFlowRates, _workFlows) = (_workFlows, _massFlowRates);
-        _maxTimeStep = double.NaN;
         _pipe.InletFlow = _pipe.InletFlow with { Pressure = inletPressure, MassFlowRate = inletMassFlowRate };
         _pipe.OutletFlow = _pipe.OutletFlow with { Pressure = outletPressure, MassFlowRate = outletMassFlowRate };
         _isPrepared = false;
+    }
+
+    /// <summary>
+    /// Стык J ячеек МХ2 и остатка: характеристика C⁺ в J (p_J + R·m_J = I) и два уравнения сегмента Прейсмана J–B
+    /// дают расходы m_J и m_B как линейные функции p_B (дополнение Шура 1×1).
+    /// </summary>
+    private readonly record struct JunctionLaw(double Invariant, double Resistance, double E1, double E2,
+        double S1, double S2, double A2, double B2, double C2, double D2, double Det)
+    {
+        public static JunctionLaw Create((BoxRow Continuity, BoxRow Momentum) rows, double invariant, double resistance)
+        {
+            var (c, m) = rows;
+            var e1 = c.InletFlow - c.InletPressure * resistance;
+            var e2 = m.InletFlow - m.InletPressure * resistance;
+            var s1 = c.Rhs - c.InletPressure * invariant;
+            var s2 = m.Rhs - m.InletPressure * invariant;
+            return new JunctionLaw(invariant, resistance, e1, e2, s1, s2, c.OutletPressure, c.OutletFlow,
+                m.OutletPressure, m.OutletFlow, e1 * m.OutletFlow - c.OutletFlow * e2);
+        }
+
+        public double OutletFlow => (E1 * S2 - E2 * S1) / Det;
+
+        public double OutletSlope => (E2 * A2 - E1 * C2) / Det;
+
+        public (double Pressure, double Flow) Junction(double outletPressure)
+        {
+            var flow = (D2 * (S1 - A2 * outletPressure) - B2 * (S2 - C2 * outletPressure)) / Det;
+            return (Invariant - Resistance * flow, flow);
+        }
     }
 }

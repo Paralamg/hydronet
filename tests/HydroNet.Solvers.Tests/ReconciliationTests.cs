@@ -13,9 +13,10 @@ namespace HydroNet.Solvers.Tests;
 /// <remarks>
 /// Each scenario writes every node pressure and external flow, every arc end state and every pipe profile point
 /// after each solve. The reference files in <c>Reconciliation/</c> were produced by the same scenarios: the steady
-/// one on commit 16582e3, the transient ones on commit deab317, which replaced friction at the foot of the
-/// characteristic by the trapezoid (the trapezoid moves them from the 16582e3 values by up to 2.2e4 Pa and
-/// 3.1 kg/s). Set the environment variable <c>HYDRONET_RECORD_RECONCILIATION</c> to a directory to write
+/// one on commit 16582e3, the transient ones on the stage-3 commit that builds each wave pipe its own grid from a
+/// fixed internal step: cells of exactly cΔt with one frozen wave speed per pipe replace the 0.999 Courant margin
+/// and the per-segment speeds (this moves them from the deab317 values by up to 2.6e4 Pa and 4.7 kg/s).
+/// Set the environment variable <c>HYDRONET_RECORD_RECONCILIATION</c> to a directory to write
 /// fresh files there instead of comparing.
 /// </remarks>
 public class ReconciliationTests
@@ -139,8 +140,8 @@ public class ReconciliationTests
         var values = new List<(string, double, bool)>();
         Capture(graph, 0, values);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        var dt = 0.999 * solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(graph);
+        var dt = solver.TimeStep;
         consumer.SetBoundary(390);
         for (var step = 1; step <= 40; step++)
         {
@@ -169,8 +170,8 @@ public class ReconciliationTests
         var values = new List<(string, double, bool)>();
         Capture(graph, 0, values);
         var solver = new DynamicSolver(new HydraulicSolver());
-        solver.Initialize(graph);
-        var dt = 0.999 * solver.GetMaxTimeStep();
+        solver.InitializeOnGeometryGrid(graph);
+        var dt = solver.TimeStep;
         valve.ResistanceCoefficient = 3000;
         for (var step = 1; step <= 30; step++)
         {

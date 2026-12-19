@@ -135,7 +135,14 @@ public sealed class PipeModel : IPipeArc
     public IReadOnlyList<double> Heights => _heights;
 
     /// <summary>
-    /// Давления в N+1 точках принятого слоя, Па. Пусто до первого <see cref="SetSteadyProfile"/>.
+    /// Координаты точек текущего профиля (<see cref="Pressures"/>, <see cref="MassFlowRates"/>) от начала трубы, м:
+    /// <see cref="Coordinates"/> у стационарного профиля, точки волновой сетки у волнового (<see cref="HasWaveProfile"/>).
+    /// Возвращает копию.
+    /// </summary>
+    public IReadOnlyList<double> ProfileCoordinates => (double[])ProfileCoordinateArray.Clone();
+
+    /// <summary>
+    /// Давления в точках <see cref="ProfileCoordinates"/> принятого слоя, Па. Пусто до первого <see cref="SetSteadyProfile"/>.
     /// Возвращает копию, снятую в момент вызова (O(N)); последующие шаги её не меняют.
     /// </summary>
     public IReadOnlyList<double> Pressures => (double[])ProfilePressures.Clone();
@@ -195,17 +202,22 @@ public sealed class PipeModel : IPipeArc
     {
         Guard.IsInRange(point, 0, SegmentCount + 1);
         RequireProfile();
-        return ProfilePressures[point];
+        if (WaveSource is { } wave)
+            return Interpolate(wave.Coordinates, wave.AcceptedPressures, _coordinates[point]);
+        return _pressures[point];
     }
 
     /// <inheritdoc cref="ISegmentedArc.GetSegmentMassFlowRate"/>
-    /// <remarks>Если профиль — принятый слой волновой трубы, среднее расходов концов сегмента в этом слое.</remarks>
+    /// <remarks>
+    /// Если профиль — принятый слой волновой трубы, среднее расходов этого слоя, интерполированных в концы сегмента.
+    /// </remarks>
     internal double GetSegmentMassFlowRate(int segment)
     {
         Guard.IsInRange(segment, 0, SegmentCount);
         RequireProfile();
         if (WaveSource is { } wave)
-            return (wave.AcceptedFlows[segment] + wave.AcceptedFlows[segment + 1]) / 2;
+            return (Interpolate(wave.Coordinates, wave.AcceptedFlows, _coordinates[segment]) +
+                    Interpolate(wave.Coordinates, wave.AcceptedFlows, _coordinates[segment + 1])) / 2;
         return _segmentFlow[segment];
     }
 
@@ -259,7 +271,7 @@ public sealed class PipeModel : IPipeArc
     /// <inheritdoc/>
     /// <remarks>
     /// Стационарный расчёт и квазистационарная труба в волновом расчёте — стационарная труба на сетке геометрии;
-    /// волновая труба в волновом расчёте — метод характеристик на сетке геометрии.
+    /// волновая труба в волновом расчёте — <see cref="WavePipe"/> на собственной сетке под шаг расчёта.
     /// </remarks>
     public object CreateCalculation(CalculationKind kind)
     {
@@ -275,6 +287,14 @@ public sealed class PipeModel : IPipeArc
 
     /// <summary>Расходы текущего профиля в точках, кг/с; массив не копируется.</summary>
     internal double[] ProfilePointFlows => WaveSource?.AcceptedFlows ?? _massFlowRates;
+
+    /// <summary>Координаты точек текущего профиля, м; массив не копируется.</summary>
+    internal double[] ProfileCoordinateArray => WaveSource?.Coordinates ?? _coordinates;
+
+    private static double Interpolate(double[] coordinates, double[] values, double x) =>
+        ProfileTransfer.Linear(coordinates, values, [x])[0];
+
+    internal double Length => _length;
 
     internal double Diameter => _diameter;
 
