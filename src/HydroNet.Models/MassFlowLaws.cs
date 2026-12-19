@@ -14,6 +14,18 @@ internal static class MassFlowLaws
     private const double Gravity = 9.81;
     private const double SecondsPerHour = 3600;
 
+    /// <summary>
+    /// Труба с замороженными свойствами <paramref name="oil"/>: невязка как у
+    /// <see cref="Pipe(double, double, IFluidState, double, double, double, double, double)"/>, производные по давлениям
+    /// концов 1 и −1, потому что свойства от давления не зависят.
+    /// </summary>
+    internal static ArcParameters FrozenPipe(double dp, double g, IFluidState oil, double d, double length,
+        double roughness, double dz, double multiplier)
+    {
+        var law = Pipe(dp, g, oil, d, length, roughness, dz, multiplier);
+        return new ArcParameters(law.Factor, 1, -1, law.FlowRateDerivative);
+    }
+
     /// <summary>Труба с размерами в м и перепадом высоты dz от начала к концу, м.</summary>
     internal static ArcParameters Pipe(double dp, double g, IFluidState oil, double d, double length,
         double roughness, double dz, double multiplier)

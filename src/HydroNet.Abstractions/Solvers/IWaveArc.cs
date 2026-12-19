@@ -57,7 +57,9 @@ public interface IWaveArc
     bool IsFrozen { get; }
 
     /// <summary>
-    /// Возвращает скорость волны c трубы при среднем давлении текущего профиля описания, м/с. Ничего не меняет.
+    /// Возвращает скорость волны c трубы при среднем давлении текущего профиля описания, м/с. Если профиль описания
+    /// — принятый слой активной волновой трубы, возвращает её замороженную c: сетка трубы при том же шаге не
+    /// меняется. Ничего не меняет.
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// Профиль не задан, нет состава или модели среды, или волновая модель недопустима для среды и стенки.
@@ -73,6 +75,15 @@ public interface IWaveArc
     /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен или неположителен.</exception>
     /// <exception cref="InvalidOperationException">Как у <see cref="EstimateWaveSpeed"/>.</exception>
     WaveGrid Build(double timeStep);
+
+    /// <summary>
+    /// Стационарное представление построенной трубы: сегменты её сетки (ячейки МХ и сегмент Прейсмана) с законами
+    /// при замороженных свойствах. Стационарное решение на этих сегментах — точное равновесие волновой схемы.
+    /// <see cref="ISegmentedArc.SetSteadyProfile"/> пишет принятый слой трубы, а не профиль описания;
+    /// <see cref="ISegmentedArc.ClearProfile"/> не поддерживается.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Труба не построена.</exception>
+    ISegmentedArc SteadyView { get; }
 
     /// <summary>Делает построенную трубу источником профиля описания.</summary>
     /// <exception cref="InvalidOperationException">Труба не построена.</exception>

@@ -227,6 +227,161 @@ public class DynamicSolverTests
             solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = maxSegmentLength }));
     }
 
+    /// <summary>
+    /// Producer — wave pipe 10 km with a remainder — short wave pipe 150 m (one box segment) — pump — consumer.
+    /// Δx_max = 1000 m gives Δt = 0.5 s and cells of about 550 m.
+    /// </summary>
+    private static (Graph Graph, PipeModel Long, PipeModel Short, ConsumerModel Consumer) MixedWaveLine()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(2, 0));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(3, 0));
+        var consumer = ConsumerModel.FromMassFlowRate(4, 300);
+        graph.AddNode(consumer);
+        var longPipe = WavePipe(10, new PipeGeometry(10_000, Diameter, Roughness, 1000,
+            [new ElevationPoint(0, 0), new ElevationPoint(4000, 30), new ElevationPoint(10_000, 10)]));
+        var shortPipe = WavePipe(11, Horizontal(150, 50));
+        graph.AddArc(longPipe, 1, 2);
+        graph.AddArc(shortPipe, 2, 3);
+        graph.AddArc(new PumpModel(20, [200.0, -0.01, -2e-5]), 3, 4);
+        Bind(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+        return (graph, longPipe, shortPipe, consumer);
+    }
+
+    private static readonly WaveOptions MixedOptions = new() { MaxSegmentLength = 1000, Hydraulic = Tight };
+
+    [Test]
+    public void InitialStateIsSchemeEquilibrium()
+    {
+        var (graph, longPipe, shortPipe, _) = MixedWaveLine();
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(graph, MixedOptions);
+        Assert.That(solver.Grids.Single(g => g.ArcId == longPipe.Id).RemainderLength, Is.GreaterThan(0));
+        Assert.That(solver.Grids.Single(g => g.ArcId == shortPipe.Id).CharacteristicSegments, Is.Zero);
+        var before = Values(graph);
+
+        for (var step = 0; step < 100; step++)
+            solver.Step(1, Tight);
+
+        var after = Values(graph);
+        for (var i = 0; i < before.Pressures.Length; i++)
+            Assert.That(after.Pressures[i], Is.EqualTo(before.Pressures[i]).Within(1e-6), $"pressure {i}");
+        for (var i = 0; i < before.Flows.Length; i++)
+            Assert.That(after.Flows[i], Is.EqualTo(before.Flows[i]).Within(1e-9), $"flow {i}");
+    }
+
+    [Test]
+    public void FailedEquilibriumLeavesDescriptionsUnchanged()
+    {
+        var (graph, longPipe, shortPipe, consumer) = MixedWaveLine();
+        var pressures = longPipe.Pressures.ToArray();
+        var inlet = longPipe.InletFlow;
+        var solver = new DynamicSolver(new HydraulicSolver());
+
+        // The demand changes after the steady solve: one Newton iteration cannot reach the new equilibrium.
+        consumer.SetBoundary(390);
+        Assert.Throws<InvalidOperationException>(() => solver.Initialize(graph,
+            MixedOptions with { Hydraulic = new HydraulicOptions { PressureAccuracy = 1e-6, FlowRateAccuracy = 1e-12, RelativeAccuracy = 0, MaxIterations = 1 } }));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(longPipe.HasWaveProfile, Is.False);
+            Assert.That(shortPipe.HasWaveProfile, Is.False);
+            Assert.That(longPipe.Pressures, Is.EqualTo(pressures));
+            Assert.That(longPipe.InletFlow.Pressure, Is.EqualTo(inlet.Pressure));
+            Assert.That(longPipe.InletFlow.MassFlowRate, Is.EqualTo(inlet.MassFlowRate));
+            Assert.Throws<InvalidOperationException>(() => solver.Step());
+        });
+    }
+
+    [Test]
+    public void ReinitializeWithSameOptionsCopiesProfile()
+    {
+        var (graph, longPipe, _, consumer) = MixedWaveLine();
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(graph, MixedOptions);
+        consumer.SetBoundary(390);
+        for (var step = 0; step < 5; step++)
+            solver.Step(1, Tight);
+        var coordinates = longPipe.ProfileCoordinates.ToArray();
+        var pressures = longPipe.Pressures.ToArray();
+        var flows = longPipe.MassFlowRates.ToArray();
+
+        solver.Initialize(graph, MixedOptions, solver.Time);
+
+        Assert.That(longPipe.ProfileCoordinates, Is.EqualTo(coordinates));
+        Assert.That(longPipe.Pressures, Is.EqualTo(pressures));
+        Assert.That(longPipe.MassFlowRates, Is.EqualTo(flows));
+    }
+
+    // A new grid is a one-time linear interpolation of the accepted profile; it is not conservative. The pipe mass
+    // ∫ρS dx moves by S·Δ∫p dx/c²: 3e-8 of it at equilibrium (the kinks of the old piecewise-linear profile) and
+    // 8e-7 across a transient front one cell wide after the 300 → 390 kg/s demand step (measured).
+    [Test]
+    public void ReinitializeWithNewMaxSegmentLengthInterpolates()
+    {
+        var (graph, longPipe, _, consumer) = MixedWaveLine();
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(graph, MixedOptions with { MaxSegmentLength = 500 });
+        for (var step = 0; step < 5; step++)
+            solver.Step(1, Tight);
+        var grid = solver.Grids.Single(g => g.ArcId == longPipe.Id);
+        var mass = PipeMass(longPipe);
+
+        solver.Initialize(graph, MixedOptions with { MaxSegmentLength = 250 }, solver.Time);
+
+        var refined = solver.Grids.Single(g => g.ArcId == longPipe.Id);
+        Assert.That(refined.SegmentLength, Is.LessThan(grid.SegmentLength));
+        Assert.That(longPipe.ProfileCoordinates, Has.Count.EqualTo(refined.CharacteristicSegments + 2));
+        TestContext.Out.WriteLine($"equilibrium: mass change {(PipeMass(longPipe) - mass) / mass:E3}");
+        Assert.That(PipeMass(longPipe), Is.EqualTo(mass).Within(1e-6 * mass), "equilibrium profile");
+
+        consumer.SetBoundary(390);
+        for (var step = 0; step < 5; step++)
+            solver.Step(1, Tight);
+        mass = PipeMass(longPipe);
+        solver.Initialize(graph, MixedOptions with { MaxSegmentLength = 500 }, solver.Time);
+        TestContext.Out.WriteLine($"transient: mass change {(PipeMass(longPipe) - mass) / mass:E3}");
+        Assert.That(PipeMass(longPipe), Is.EqualTo(mass).Within(2e-6 * mass), "transient front");
+    }
+
+    [Test]
+    public void InitializeAfterSteadySolveFindsEquilibriumAgain()
+    {
+        var (graph, longPipe, _, consumer) = MixedWaveLine();
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(graph, MixedOptions);
+        consumer.SetBoundary(390);
+        for (var step = 0; step < 5; step++)
+            solver.Step(1, Tight);
+        new HydraulicSolver().Solve(graph, Tight);
+        Assert.That(longPipe.HasWaveProfile, Is.False);
+
+        solver.Initialize(graph, MixedOptions, solver.Time);
+        var before = Values(graph);
+        for (var step = 0; step < 20; step++)
+            solver.Step(1, Tight);
+
+        var after = Values(graph);
+        for (var i = 0; i < before.Pressures.Length; i++)
+            Assert.That(after.Pressures[i], Is.EqualTo(before.Pressures[i]).Within(1e-6), $"pressure {i}");
+        for (var i = 0; i < before.Flows.Length; i++)
+            Assert.That(after.Flows[i], Is.EqualTo(before.Flows[i]).Within(1e-9), $"flow {i}");
+    }
+
+    /// <summary>Pipe mass ∫ρ(p)·S dx over the profile, trapezoid, kg.</summary>
+    private static double PipeMass(PipeModel pipe)
+    {
+        var x = pipe.ProfileCoordinates;
+        var rho = pipe.Pressures.Select(p => Properties.CreateState(Mix, p, Temperature).Density).ToArray();
+        var sum = 0.0;
+        for (var i = 1; i < x.Count; i++)
+            sum += 0.5 * (rho[i - 1] + rho[i]) * (x[i] - x[i - 1]);
+        return Area * sum;
+    }
+
     [Test]
     public void StepWithoutFreePressures()
     {

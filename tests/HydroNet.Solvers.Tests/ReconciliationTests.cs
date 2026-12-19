@@ -15,7 +15,10 @@ namespace HydroNet.Solvers.Tests;
 /// after each solve. The reference files in <c>Reconciliation/</c> were produced by the same scenarios: the steady
 /// one on commit 16582e3, the transient ones on the stage-3 commit that builds each wave pipe its own grid from a
 /// fixed internal step: cells of exactly cΔt with one frozen wave speed per pipe replace the 0.999 Courant margin
-/// and the per-segment speeds (this moves them from the deab317 values by up to 2.6e4 Pa and 4.7 kg/s).
+/// and the per-segment speeds (this moves them from the deab317 values by up to 2.6e4 Pa and 4.7 kg/s). The valve
+/// scenario was recorded once more when the wave calculation started from the discrete equilibrium of the wave grids
+/// (a shift of 4e-5 Pa; on grids equal to the geometry the steady profile of the pump line already is that
+/// equilibrium).
 /// Set the environment variable <c>HYDRONET_RECORD_RECONCILIATION</c> to a directory to write
 /// fresh files there instead of comparing.
 /// </remarks>

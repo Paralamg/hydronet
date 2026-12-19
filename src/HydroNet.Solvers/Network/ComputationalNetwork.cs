@@ -233,7 +233,12 @@ internal sealed class ComputationalNetwork
     /// У узла или дуги нет модели, тип граничного условия неизвестен или модель дуги не поддерживает
     /// ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>.
     /// </exception>
-    public static ComputationalNetwork BuildSteady(Graph graph)
+    /// <param name="graph">Граф.</param>
+    /// <param name="overrides">
+    /// Стационарные представления дуг по Id, которые заменяют их стационарные расчётные трубы (например, сегменты
+    /// волновой сетки для начального равновесия), или <see langword="null"/>.
+    /// </param>
+    public static ComputationalNetwork BuildSteady(Graph graph, IReadOnlyDictionary<long, ISegmentedArc>? overrides = null)
     {
         var network = Create(graph);
         foreach (var arc in graph.Arcs)
@@ -241,7 +246,9 @@ internal sealed class ComputationalNetwork
             var start = network._graphIndices[arc.Start];
             var end = network._graphIndices[arc.End];
             var model = arc.Model!;
-            if (PipeCalculations.For(model, CalculationKind.Steady) is ISegmentedArc pipe)
+            if (overrides is not null && overrides.TryGetValue(arc.Id, out var view))
+                network.AddSegments(arc.Id, model, view, start, end);
+            else if (PipeCalculations.For(model, CalculationKind.Steady) is ISegmentedArc pipe)
                 network.AddSegments(arc.Id, model, pipe, start, end);
             else
                 network.AddBranch(new ModelBranch(start, end, model));

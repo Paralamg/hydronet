@@ -137,10 +137,31 @@ public sealed class DynamicSolver
         }
         var timeStep = maxWaveSpeed > 0 ? chooseTimeStep(maxWaveSpeed) : 1;
 
+        var grids = new List<WaveGrid>();
+        var views = new Dictionary<long, ISegmentedArc>();
+        var hasWaveProfile = false;
+        for (var i = 0; i < graph.Arcs.Count; i++)
+        {
+            if (calculations[i] is not IWaveArc { IsWave: true } wave)
+                continue;
+            hasWaveProfile |= graph.Arcs[i].Model is IPipeArc { HasWaveProfile: true };
+            grids.Add(wave.Build(timeStep));
+            views.Add(graph.Arcs[i].Id, wave.SteadyView);
+        }
+
+        // Without a wave profile to continue from, the start is the discrete equilibrium of the wave grids: one steady
+        // solve on their segments with frozen laws. It writes the built layers and the node and arc states; a failure
+        // restores the graph, and the pipe descriptions are never touched before activation.
+        if (views.Count > 0 && !hasWaveProfile)
+        {
+            var steady = ComputationalNetwork.BuildSteady(graph, views);
+            _hydraulic.Solve(steady, options.Hydraulic, CancellationToken.None, restoreWholeGraph: true);
+            steady.WriteResults();
+        }
+
         var network = ComputationalNetwork.Create(graph);
         var waves = new List<WaveTwoPort>();
         var ports = new List<ITwoPortArc>();
-        var grids = new List<WaveGrid>();
         for (var i = 0; i < graph.Arcs.Count; i++)
         {
             var arc = graph.Arcs[i];
@@ -151,7 +172,6 @@ public sealed class DynamicSolver
             ITwoPortArc? port = null;
             if (calculation is IWaveArc { IsWave: true } wave)
             {
-                grids.Add(wave.Build(timeStep));
                 var adapter = new WaveTwoPort(model, wave);
                 waves.Add(adapter);
                 port = adapter;

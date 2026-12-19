@@ -176,15 +176,20 @@ public sealed class PipeModel : IPipeArc
     internal double GetSegmentZeroFlowSlope(int segment, double inletPressure, double outletPressure, double pressureScale)
     {
         Guard.IsInRange(segment, 0, SegmentCount);
-        return ZeroFlowSlope(SegmentState(inletPressure, outletPressure), pressureScale);
+        return ZeroFlowSlope(SegmentState(inletPressure, outletPressure), pressureScale, _diameter, _area, _segmentLength,
+            _resistanceMultiplier);
     }
 
-    private double ZeroFlowSlope(IFluidState state, double pressureScale)
+    /// <summary>
+    /// Наклон закона сегмента по расходу около нулевого расхода, Па·с/кг: при |Re| &lt; 1 — секущая квадратичного
+    /// участка до перепада <paramref name="pressureScale"/>, выше — наклон ламинарной ветви.
+    /// </summary>
+    internal static double ZeroFlowSlope(IFluidState state, double pressureScale, double diameter, double area,
+        double length, double resistanceMultiplier)
     {
-        // При |Re| < 1 берём секущую квадратичного участка, выше — наклон ламинарной ветви.
-        var factor = 64 * state.Density * _segmentLength * _resistanceMultiplier / (2 * _diameter);
-        var velocity = Math.Min(Math.Sqrt(pressureScale / factor), state.KinematicViscosity / _diameter);
-        return -factor * velocity / (_area * state.Density);
+        var factor = 64 * state.Density * length * resistanceMultiplier / (2 * diameter);
+        var velocity = Math.Min(Math.Sqrt(pressureScale / factor), state.KinematicViscosity / diameter);
+        return -factor * velocity / (area * state.Density);
     }
 
     /// <inheritdoc cref="ISegmentedArc.SolveSegment"/>

@@ -52,6 +52,41 @@ internal sealed class WavePipe : IWaveArc
 
     /// <summary>Координаты точек сетки от начала трубы, м; массив не копируется.</summary>
     internal double[] Coordinates => _coordinates;
+    internal int SteadySegmentCount => _cells + (HasBox ? 1 : 0);
+    internal bool IsBuilt => _isBuilt;
+
+    public ISegmentedArc SteadyView =>
+        _isBuilt ? new WaveSteadyView(this) : throw new InvalidOperationException("Волновая труба не построена.");
+
+    /// <summary>Стационарный закон сегмента сетки с замороженными свойствами: ячейка МХ или сегмент Прейсмана.</summary>
+    internal ArcParameters SteadySegmentLaw(int segment, double dp, double flow) =>
+        segment < _cells
+            ? MassFlowLaws.FrozenPipe(dp, flow, _cellStates[segment], _diameter, _cellLength, _roughness,
+                _heights[segment + 1] - _heights[segment], _resistanceMultiplier)
+            : _box!.SteadyLaw(dp, flow);
+
+    internal double SteadyZeroFlowSlope(int segment, double pressureScale) =>
+        segment < _cells
+            ? PipeModel.ZeroFlowSlope(_cellStates[segment], pressureScale, _diameter, _area, _cellLength,
+                _resistanceMultiplier)
+            : _box!.ZeroFlowSlope(pressureScale);
+
+    /// <summary>Записывает стационарный профиль сетки как принятый слой; расходы точек — как у описания трубы.</summary>
+    internal void SetSteadyLayer(IReadOnlyList<double> pointPressures, IReadOnlyList<double> segmentMassFlowRates)
+    {
+        var count = SteadySegmentCount;
+        Guard.IsTrue(pointPressures.Count == count + 1, nameof(pointPressures));
+        Guard.IsTrue(segmentMassFlowRates.Count == count, nameof(segmentMassFlowRates));
+        Guard.IsTrue(pointPressures.All(p => double.IsFinite(p) && p > 0), nameof(pointPressures));
+        Guard.IsTrue(segmentMassFlowRates.All(double.IsFinite), nameof(segmentMassFlowRates));
+        for (var i = 0; i <= count; i++)
+            _pressures[i] = pointPressures[i];
+        _massFlowRates[0] = segmentMassFlowRates[0];
+        _massFlowRates[count] = segmentMassFlowRates[count - 1];
+        for (var i = 1; i < count; i++)
+            _massFlowRates[i] = (segmentMassFlowRates[i - 1] + segmentMassFlowRates[i]) / 2;
+        _isPrepared = false;
+    }
 
     /// <summary>Давления принятого слоя в точках сетки, Па; массив не копируется.</summary>
     internal double[] AcceptedPressures => _pressures;
@@ -77,6 +112,9 @@ internal sealed class WavePipe : IWaveArc
     public double EstimateWaveSpeed()
     {
         _pipe.RequireProfile();
+        // The wave speed is frozen with the active grid, so the same step rebuilds the same grid.
+        if (_pipe.WaveSource is { } source && source != this)
+            return source._waveSpeed;
         var pressures = _pipe.ProfilePressures;
         return WaveSpeed.Compute(CreateState(pressures.Average()), _diameter, _pipe.Wall);
     }

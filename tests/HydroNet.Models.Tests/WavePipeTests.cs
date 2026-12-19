@@ -167,6 +167,59 @@ public class WavePipeTests
     }
 
     [Test]
+    public void SteadyViewSegmentsFollowWaveGrid()
+    {
+        var (_, pipe) = Steady(Horizontal(12_300, 1000), 300, Oil, Wall);
+        var wavePipe = pipe.NewWave();
+        var grid = wavePipe.Build(0.5);
+        var view = wavePipe.SteadyView;
+        Assert.Multiple(() =>
+        {
+            Assert.That(view.HasProfile, Is.True);
+            Assert.That(view.SegmentCount, Is.EqualTo(grid.CharacteristicSegments + 1), "cells and the remainder");
+            Assert.That(view.GetPointPressure(0), Is.EqualTo(pipe.Pressures[0]));
+            Assert.That(view.GetSegmentMassFlowRate(0), Is.EqualTo(300).Within(1e-9));
+        });
+
+        // The frozen law of a segment: dp − ρgΔz − friction, with ∂/∂p_in = 1 and ∂/∂p_out = −1.
+        var law = view.SolveSegment(0, 5e6, 4.99e6, 300);
+        Assert.Multiple(() =>
+        {
+            Assert.That(law.InletPressureDerivative, Is.EqualTo(1));
+            Assert.That(law.OutletPressureDerivative, Is.EqualTo(-1));
+            Assert.That(law.FlowRateDerivative, Is.LessThan(0));
+            Assert.That(view.GetSegmentZeroFlowSlope(0, 5e6, 5e6, 1), Is.LessThan(0));
+        });
+    }
+
+    [Test]
+    public void SteadyViewProfileWritesWaveLayerNotDescription()
+    {
+        var (_, pipe) = Steady(Horizontal(12_300, 1000), 300, Oil, Wall);
+        var description = pipe.Pressures.ToArray();
+        var wavePipe = pipe.NewWave();
+        wavePipe.Build(0.5);
+        var view = wavePipe.SteadyView;
+        var count = view.SegmentCount;
+        var pressures = Enumerable.Range(0, count + 1).Select(i => 5e6 - 10.0 * i).ToArray();
+        var flows = Enumerable.Repeat(250.0, count).ToArray();
+
+        view.SetSteadyProfile(pressures, flows);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(pipe.HasWaveProfile, Is.False);
+            Assert.That(pipe.Pressures, Is.EqualTo(description));
+            Assert.That(Enumerable.Range(0, count + 1).Select(view.GetPointPressure), Is.EqualTo(pressures));
+            Assert.That(view.GetSegmentMassFlowRate(count - 1), Is.EqualTo(250));
+            Assert.Throws<NotSupportedException>(view.ClearProfile);
+        });
+        wavePipe.Activate();
+        Assert.That(pipe.Pressures[0], Is.EqualTo(5e6));
+        Assert.That(pipe.MassFlowRates[^1], Is.EqualTo(250));
+    }
+
+    [Test]
     public void ProfileCoordinatesFollowWaveGrid()
     {
         var (_, pipe) = Steady(Horizontal(12_300, 1000), 300, Oil, Wall);
