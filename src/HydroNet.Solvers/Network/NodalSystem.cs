@@ -88,6 +88,15 @@ internal sealed class NodalSystem
     /// <summary>Число хранимых элементов шаблона.</summary>
     public int NonZeroCount => _values.Length;
 
+    /// <summary>Начала строк шаблона CSR.</summary>
+    public int[] RowPointers => _rowPointers;
+
+    /// <summary>Столбцы элементов шаблона CSR.</summary>
+    public int[] Columns => _columns;
+
+    /// <summary>Значения элементов после <see cref="Stamp"/>; массив принадлежит системе.</summary>
+    public double[] Values => _values;
+
     /// <summary>Небаланс r свободных узлов при прогнозах расходов после <see cref="Stamp"/>, кг/с.</summary>
     public ReadOnlySpan<double> Residual => _residual;
 

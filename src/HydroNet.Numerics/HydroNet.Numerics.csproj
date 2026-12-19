@@ -9,6 +9,8 @@
     <ItemGroup>
         <PackageReference Include="CommunityToolkit.Diagnostics" Version="8.4.0" />
         <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+        <!-- Research branch: sparse LU with reusable symbolic analysis; LGPL-2.1-only. -->
+        <PackageReference Include="CSparse" Version="4.4.1" />
     </ItemGroup>
 
 </Project>

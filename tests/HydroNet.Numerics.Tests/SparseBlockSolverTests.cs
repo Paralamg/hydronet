@@ -1,0 +1,108 @@
+using MathNet.Numerics.LinearAlgebra.Double;
+using NUnit.Framework;
+
+namespace HydroNet.Numerics.Tests;
+
+public class SparseBlockSolverTests
+{
+    /// <summary>Builds CSR arrays of a dense matrix, keeping only its non-zero entries and the diagonal.</summary>
+    private static (int[] Rows, int[] Columns, double[] Values) Csr(double[,] a)
+    {
+        var n = a.GetLength(0);
+        var rows = new int[n + 1];
+        var columns = new List<int>();
+        var values = new List<double>();
+        for (var i = 0; i < n; i++)
+        {
+            for (var j = 0; j < n; j++)
+                if (a[i, j] != 0 || i == j)
+                {
+                    columns.Add(j);
+                    values.Add(a[i, j]);
+                }
+
+            rows[i + 1] = columns.Count;
+        }
+
+        return (rows, [.. columns], [.. values]);
+    }
+
+    [Test]
+    public void SplitsIntoComponentsAndMatchesDenseSolution()
+    {
+        // Blocks {0, 2, 4} (unsymmetric), {1} and {3, 5}.
+        var a = new double[,]
+        {
+            { 4, 0, 1, 0, 0, 0 },
+            { 0, 3, 0, 0, 0, 0 },
+            { 2, 0, 5, 0, -1, 0 },
+            { 0, 0, 0, 2, 0, 1 },
+            { 0, 0, 3, 0, 6, 0 },
+            { 0, 0, 0, -1, 0, 7 }
+        };
+        var b = new double[] { 1, 2, 3, 4, 5, 6 };
+        var (rows, columns, values) = Csr(a);
+        var solver = new SparseBlockSolver(6, rows, columns);
+
+        Assert.That(solver.BlockCount, Is.EqualTo(3));
+        Assert.That(solver.LargestBlock, Is.EqualTo(3));
+        var x = solver.Solve(values, b);
+        var reference = DenseMatrix.OfArray(a).Solve(DenseVector.OfArray(b));
+        Assert.That(x, Is.EqualTo(reference.ToArray()).Within(1e-14));
+    }
+
+    [Test]
+    public void ReusesSymbolicAnalysisForNewValues()
+    {
+        var a = new double[,] { { 4, 1, 0 }, { 2, 5, 1 }, { 0, 3, 6 } };
+        var (rows, columns, values) = Csr(a);
+        var solver = new SparseBlockSolver(3, rows, columns);
+        Assert.That(solver.Solve(values, [5, 8, 9]), Is.EqualTo(new[] { 1.0, 1, 1 }).Within(1e-14));
+
+        // Same pattern, new values: a zero leading pivot forces a row exchange in the refactorization.
+        var changed = new double[,] { { 0, 1, 0 }, { 2, 5, 1 }, { 0, 3, 6 } };
+        var (_, _, newValues) = Csr(changed);
+        Assert.That(solver.Solve(newValues, [1, 8, 9]), Is.EqualTo(new[] { 1.0, 1, 1 }).Within(1e-14));
+    }
+
+    [Test]
+    public void RejectsSingularBlocks()
+    {
+        var a = new double[,] { { 1, 1, 0 }, { 1, 1, 0 }, { 0, 0, 2 } };
+        var (rows, columns, values) = Csr(a);
+        var solver = new SparseBlockSolver(3, rows, columns);
+        Assert.That(() => solver.Solve(values, [1, 2, 3]), Throws.InvalidOperationException);
+
+        var scalar = new SparseBlockSolver(1, [0, 1], [0]);
+        Assert.That(() => scalar.Solve([0], [1]), Throws.InvalidOperationException);
+        Assert.That(() => scalar.Solve([double.NaN], [1]), Throws.InvalidOperationException);
+    }
+
+    /// <summary>Many independent 2×2 blocks take the parallel path and give the same solution.</summary>
+    [Test]
+    public void ParallelBlocksMatchSequentialFormula()
+    {
+        const int pairs = 500;
+        var n = 2 * pairs;
+        var rows = new int[n + 1];
+        var columns = new int[2 * n];
+        var values = new double[2 * n];
+        var b = new double[n];
+        for (var p = 0; p < pairs; p++)
+        {
+            var (i, j) = (2 * p, 2 * p + 1);
+            // [[3 + p, 1], [1, 2]] x = [4 + p, 3] has x = (1, 1).
+            columns[2 * i] = i; values[2 * i] = 3 + p;
+            columns[2 * i + 1] = j; values[2 * i + 1] = 1;
+            columns[2 * j] = i; values[2 * j] = 1;
+            columns[2 * j + 1] = j; values[2 * j + 1] = 2;
+            rows[i + 1] = 2 * i + 2;
+            rows[j + 1] = 2 * j + 2;
+            (b[i], b[j]) = (4 + p, 3);
+        }
+
+        var solver = new SparseBlockSolver(n, rows, columns);
+        Assert.That(solver.BlockCount, Is.EqualTo(pairs));
+        Assert.That(solver.Solve(values, b), Is.All.EqualTo(1).Within(1e-13));
+    }
+}

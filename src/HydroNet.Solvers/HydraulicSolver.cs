@@ -45,6 +45,9 @@ public sealed class HydraulicSolver
     /// <summary>Узловая система с шаблоном, построенным в <see cref="Initialize"/>.</summary>
     private NodalSystem? _system;
 
+    /// <summary>Решатель узловой системы по независимым блокам шаблона.</summary>
+    private SparseBlockSolver? _linearSolver;
+
     /// <summary>Текущие расходы в начале арок, кг/с.</summary>
     private double[] _inletFlows = [];
 
@@ -77,7 +80,9 @@ public sealed class HydraulicSolver
     /// Каждая арка видна узловой системе как двухполюсник (<see cref="PortLinearization"/>): дуга с законом через
     /// адаптер ĝ = G − F/F_G, Y = −[F_нач, F_кон]/F_G, элемент <see cref="ITwoPortArc"/> — своей линеаризацией
     /// с исключёнными внутренними неизвестными. Блоки 2×2 вписываются прямо в CSR-шаблон узловой матрицы,
-    /// построенный один раз. Каждая поправка по свободным давлениям требует LU-разложения узловой матрицы.
+    /// построенный один раз. Узловая система решается по независимым блокам шаблона (<see cref="SparseBlockSolver"/>):
+    /// блок из одного узла — делением, больший — разреженным LU с упорядочением и символьным анализом, выполненными
+    /// один раз на расчёт.
     /// Труба <see cref="ISegmentedArc"/> из N сегментов решается как N арок с N − 1 внутренними узлами в той же
     /// системе: размер узловой матрицы растёт на N − 1, а давления внутренних точек и расходы сегментов
     /// сохраняются как стационарный профиль через <see cref="ISegmentedArc.SetSteadyProfile"/>.
@@ -568,10 +573,10 @@ public sealed class HydraulicSolver
         for (var index = 0; index < ArcsCount; index++)
             system.Stamp(index, _ports[index]);
 
-        var rightSide = new DenseVector(system.RowCount);
+        var rightSide = new double[system.RowCount];
         for (var row = 0; row < system.RowCount; row++)
             rightSide[row] = -system.Residual[row];
-        return MatrixSolver.SolveLU(system.ToMatrix(), rightSide);
+        return DenseVector.OfArray(_linearSolver!.Solve(system.Values, rightSide));
     }
 
     private double EndCorrection(Vector<double> pressureCorrection, int node)
@@ -768,6 +773,7 @@ public sealed class HydraulicSolver
         NodeFlowRateFromFlowRate = new DenseVector(NodesWithKnownFlowCount);
 
         _system = new NodalSystem(knownFlowRows, NodesWithKnownFlowCount, Arcs);
+        _linearSolver = new SparseBlockSolver(_system.RowCount, _system.RowPointers, _system.Columns);
         _inletFlows = new double[ArcsCount];
         _outletFlows = new double[ArcsCount];
         _laws = new ArcParameters[ArcsCount];

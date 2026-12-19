@@ -1,0 +1,277 @@
+using CommunityToolkit.Diagnostics;
+using CSparse;
+using CSparse.Double;
+using CSparse.Double.Factorization;
+
+namespace HydroNet.Numerics;
+
+/// <summary>
+/// Решает разреженные системы A·x = b с постоянным шаблоном, разбивая их на независимые блоки — компоненты
+/// связности шаблона — и факторизуя каждый блок отдельно.
+/// </summary>
+/// <remarks>
+/// Шаблон CSR задаётся один раз; меняются только значения. Блок из одного уравнения решается делением, больший
+/// блок — разреженным LU (CSparse.NET, упорядочение минимальной степени по A + Aᵀ, частичный выбор ведущего
+/// элемента). Упорядочение и символьный анализ блока выполняются при первом решении и затем переиспользуются
+/// (<see cref="SparseLU.Refactorize"/>). Блоки независимы и при большом их числе решаются параллельно. Решение
+/// каждого блока проверяется на конечность и относительную обратную ошибку η = ‖Ax − b‖∞ / (‖A‖∞‖x‖∞ + ‖b‖∞)
+/// не больше 10⁻¹², как в <see cref="LuFactors"/>. Память — O(nnz) для шаблона и заполнения факторов блоков.
+/// Экземпляр не потокобезопасен.
+/// </remarks>
+public sealed class SparseBlockSolver
+{
+    private const double MaxBackwardError = 1e-12;
+    private const int ParallelBlocks = 64;
+
+    private readonly int[] _rowPointers;
+    private readonly int[] _columns;
+    private readonly Block[] _blocks;
+
+    /// <summary>Строит разбиение шаблона на блоки.</summary>
+    /// <param name="order">Порядок системы n ≥ 0.</param>
+    /// <param name="rowPointers">Начала строк CSR, длина n + 1.</param>
+    /// <param name="columns">Столбцы элементов CSR, упорядоченные внутри строк.</param>
+    /// <remarks>
+    /// Затраты O(n + nnz). Блоки — компоненты связности неориентированного графа шаблона, поэтому в каждом
+    /// блоке матрица A(блок, блок) содержит все ненулевые элементы его строк и столбцов.
+    /// </remarks>
+    public SparseBlockSolver(int order, int[] rowPointers, int[] columns)
+    {
+        Guard.IsGreaterThanOrEqualTo(order, 0);
+        Guard.IsNotNull(rowPointers);
+        Guard.IsNotNull(columns);
+        Guard.IsEqualTo(rowPointers.Length, order + 1);
+        Guard.IsEqualTo(rowPointers[order], columns.Length);
+        Order = order;
+        _rowPointers = rowPointers;
+        _columns = columns;
+
+        var parent = new int[order];
+        for (var i = 0; i < order; i++)
+            parent[i] = i;
+        for (var row = 0; row < order; row++)
+            for (var k = rowPointers[row]; k < rowPointers[row + 1]; k++)
+                Union(parent, row, columns[k]);
+
+        var members = new Dictionary<int, List<int>>();
+        for (var i = 0; i < order; i++)
+        {
+            var root = Find(parent, i);
+            if (!members.TryGetValue(root, out var list))
+                members.Add(root, list = []);
+            list.Add(i);
+        }
+
+        _blocks = new Block[members.Count];
+        var index = 0;
+        var local = new int[order];
+        foreach (var rows in members.Values.OrderBy(list => list[0]))
+        {
+            for (var j = 0; j < rows.Count; j++)
+                local[rows[j]] = j;
+
+            _blocks[index++] = new Block(rows.ToArray(), local, rowPointers, columns);
+        }
+
+        LargestBlock = _blocks.Length == 0 ? 0 : _blocks.Max(b => b.Size);
+    }
+
+    /// <summary>Порядок системы.</summary>
+    public int Order { get; }
+
+    /// <summary>Число независимых блоков.</summary>
+    public int BlockCount => _blocks.Length;
+
+    /// <summary>Порядок наибольшего блока.</summary>
+    public int LargestBlock { get; }
+
+    /// <summary>Решает A·x = b для значений A в порядке шаблона CSR.</summary>
+    /// <param name="values">Значения элементов шаблона, длина nnz.</param>
+    /// <param name="rightSide">Правая часть b, длина n.</param>
+    /// <returns>Новый вектор решения x.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Блок численно вырожден, входные данные или решение неконечны либо обратная ошибка превышает 10⁻¹².
+    /// </exception>
+    /// <remarks>Затраты — сумма численных факторизаций и решений блоков; блок из одного уравнения — O(1).</remarks>
+    public double[] Solve(double[] values, double[] rightSide)
+    {
+        Guard.IsNotNull(values);
+        Guard.IsNotNull(rightSide);
+        Guard.IsEqualTo(values.Length, _columns.Length);
+        Guard.IsEqualTo(rightSide.Length, Order);
+        foreach (var value in values)
+            if (!double.IsFinite(value))
+                throw new InvalidOperationException("Матрица содержит NaN или бесконечность.");
+        foreach (var value in rightSide)
+            if (!double.IsFinite(value))
+                throw new InvalidOperationException("Правая часть содержит NaN или бесконечность.");
+
+        var solution = new double[Order];
+        if (_blocks.Length >= ParallelBlocks)
+            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, _blocks.Length),
+                range =>
+                {
+                    for (var b = range.Item1; b < range.Item2; b++)
+                        _blocks[b].Solve(values, rightSide, solution);
+                });
+        else
+            foreach (var block in _blocks)
+                block.Solve(values, rightSide, solution);
+
+        return solution;
+    }
+
+    private static int Find(int[] parent, int i)
+    {
+        while (parent[i] != i)
+            i = parent[i] = parent[parent[i]];
+        return i;
+    }
+
+    private static void Union(int[] parent, int a, int b)
+    {
+        var (ra, rb) = (Find(parent, a), Find(parent, b));
+        if (ra != rb)
+            parent[Math.Max(ra, rb)] = Math.Min(ra, rb);
+    }
+
+    /// <summary>Блок: его строки, локальная матрица CSC и отображение элементов шаблона на неё.</summary>
+    private sealed class Block
+    {
+        private readonly int[] _rows;
+        private readonly int[] _rowPointers;
+        private readonly int[] _columns;
+        private readonly int[] _rowSources;
+        private readonly int[] _columnSources;
+        private readonly double[] _values;
+        private readonly double[] _rightSide;
+        private readonly double[] _solution;
+        private readonly SparseMatrix? _matrix;
+        private SparseLU? _factors;
+
+        public Block(int[] rows, int[] local, int[] rowPointers, int[] columns)
+        {
+            _rows = rows;
+            var n = rows.Length;
+            var count = rows.Sum(row => rowPointers[row + 1] - rowPointers[row]);
+            _rowPointers = new int[n + 1];
+            _columns = new int[count];
+            _rowSources = new int[count];
+            _values = new double[count];
+            _rightSide = new double[n];
+            _solution = new double[n];
+
+            // Local CSR: positions of the global pattern, used for the backward error.
+            var position = 0;
+            for (var i = 0; i < n; i++)
+            {
+                for (var k = rowPointers[rows[i]]; k < rowPointers[rows[i] + 1]; k++)
+                {
+                    _columns[position] = local[columns[k]];
+                    _rowSources[position++] = k;
+                }
+
+                _rowPointers[i + 1] = position;
+            }
+
+            if (n == 1)
+            {
+                _columnSources = _rowSources;
+                return;
+            }
+
+            // Local CSC for CSparse, built once: entries are counted per column and placed in row order.
+            var columnPointers = new int[n + 1];
+            foreach (var column in _columns)
+                columnPointers[column + 1]++;
+            for (var j = 0; j < n; j++)
+                columnPointers[j + 1] += columnPointers[j];
+            var next = (int[])columnPointers.Clone();
+            var rowIndices = new int[count];
+            _columnSources = new int[count];
+            for (var i = 0; i < n; i++)
+                for (var k = _rowPointers[i]; k < _rowPointers[i + 1]; k++)
+                {
+                    var slot = next[_columns[k]]++;
+                    rowIndices[slot] = i;
+                    _columnSources[slot] = _rowSources[k];
+                }
+
+            _matrix = new SparseMatrix(n, n, _values, rowIndices, columnPointers);
+        }
+
+        public int Size => _rows.Length;
+
+        public void Solve(double[] values, double[] rightSide, double[] solution)
+        {
+            for (var k = 0; k < _columnSources.Length; k++)
+                _values[k] = values[_columnSources[k]];
+            for (var i = 0; i < _rows.Length; i++)
+                _rightSide[i] = rightSide[_rows[i]];
+
+            if (_matrix is null)
+                SolveScalar();
+            else
+                SolveSparse();
+
+            foreach (var value in _solution)
+                if (!double.IsFinite(value))
+                    throw new InvalidOperationException("Решение линейной системы содержит NaN или бесконечность.");
+            CheckBackwardError(values);
+            for (var i = 0; i < _rows.Length; i++)
+                solution[_rows[i]] = _solution[i];
+        }
+
+        private void SolveScalar()
+        {
+            var pivot = _values.Length == 0 ? 0 : _values[0];
+            if (pivot == 0)
+                throw new InvalidOperationException("Матрица коэффициентов численно вырождена.");
+            _solution[0] = _rightSide[0] / pivot;
+        }
+
+        private void SolveSparse()
+        {
+            try
+            {
+                if (_factors is null)
+                    _factors = SparseLU.Create(_matrix!, ColumnOrdering.MinimumDegreeAtPlusA, 1.0);
+                else
+                    _factors.Refactorize(_matrix!, 1.0);
+            }
+            catch (Exception error)
+            {
+                _factors = null;
+                throw new InvalidOperationException("Матрица коэффициентов численно вырождена.", error);
+            }
+
+            _factors.Solve(_rightSide, _solution);
+        }
+
+        /// <summary>η = ‖Ax − b‖∞ / (‖A‖∞‖x‖∞ + ‖b‖∞) по строкам блока.</summary>
+        private void CheckBackwardError(double[] values)
+        {
+            double residual = 0, matrixNorm = 0, xNorm = 0, bNorm = 0;
+            for (var i = 0; i < _rows.Length; i++)
+            {
+                xNorm = Math.Max(xNorm, Math.Abs(_solution[i]));
+                bNorm = Math.Max(bNorm, Math.Abs(_rightSide[i]));
+                double product = 0, rowSum = 0;
+                for (var k = _rowPointers[i]; k < _rowPointers[i + 1]; k++)
+                {
+                    var value = values[_rowSources[k]];
+                    product += value * _solution[_columns[k]];
+                    rowSum += Math.Abs(value);
+                }
+
+                residual = Math.Max(residual, Math.Abs(product - _rightSide[i]));
+                matrixNorm = Math.Max(matrixNorm, rowSum);
+            }
+
+            var scale = matrixNorm * xNorm + bNorm;
+            var error = scale == 0 ? 0 : residual / scale;
+            if (!double.IsFinite(error) || error > MaxBackwardError)
+                throw new InvalidOperationException("Недопустимая обратная ошибка решения линейной системы.");
+        }
+    }
+}
