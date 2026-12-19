@@ -17,4 +17,8 @@
         <ProjectReference Include="../../src/HydroNet.Solvers/HydroNet.Solvers.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+        <None Include="Reconciliation/*.txt" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
 </Project>
