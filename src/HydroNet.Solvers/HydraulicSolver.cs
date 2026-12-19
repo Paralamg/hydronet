@@ -245,7 +245,7 @@ public sealed class HydraulicSolver
         bool inconsistentMass = false;
         foreach (var arc in graph.Arcs)
         {
-            var segmented = arc.Model as ISegmentedArc;
+            var segmented = arc.Model is null ? null : PipeCalculations.For(arc.Model, CalculationKind.Steady) as ISegmentedArc;
             if (segmented is null && arc.Model is not IHydraulicSolver)
                 throw new ArgumentException($"Модель дуги {arc.Id} не поддерживает стационарный расчёт.");
 

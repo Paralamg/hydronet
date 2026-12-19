@@ -88,16 +88,17 @@ public sealed class DynamicSolver
             var model = arc.Model!;
             var start = network.GraphNodeIndex(arc.Start);
             var end = network.GraphNodeIndex(arc.End);
+            var calculation = PipeCalculations.For(model, CalculationKind.Wave);
             ITwoPortArc? port = null;
-            if (model is IWaveArc { IsWave: true } wave)
+            if (calculation is IWaveArc { IsWave: true } wave)
             {
-                if (model is ISegmentedArc { HasProfile: false })
+                if (model is IPipeArc { HasProfile: false } or ISegmentedArc { HasProfile: false })
                     throw new InvalidOperationException($"У волновой дуги {arc.Id} нет стационарного профиля.");
                 var adapter = new WaveTwoPort(model, wave);
                 waves.Add(adapter);
                 port = adapter;
             }
-            else if (model is ITwoPortArc element)
+            else if (calculation is ITwoPortArc element)
                 port = element;
 
             if (port is not null)
@@ -106,7 +107,7 @@ public sealed class DynamicSolver
                     model.InletFlow.MassFlowRate, model.OutletFlow.MassFlowRate);
                 ports.Add(port);
             }
-            else if (model is ISegmentedArc pipe)
+            else if (calculation is ISegmentedArc pipe)
                 network.AddSegments(arc.Id, model, pipe, start, end);
             else
                 network.AddBranch(new ModelBranch(start, end, model));

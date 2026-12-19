@@ -1,6 +1,7 @@
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
+using HydroNet.Solvers.Network;
 
 namespace HydroNet.Solvers;
 
@@ -38,7 +39,8 @@ internal sealed class GraphSnapshot
 
         _profiles = new Profile?[graph.Arcs.Count];
         for (int i = 0; i < _profiles.Length; i++)
-            if (graph.Arcs[i].Model is ISegmentedArc pipe and not IWaveArc { IsFrozen: true })
+            if (graph.Arcs[i].Model is { } model and not IPipeArc { HasWaveProfile: true } and not IWaveArc { IsFrozen: true }
+                && PipeCalculations.For(model, CalculationKind.Steady) is ISegmentedArc pipe)
                 _profiles[i] = Profile.Capture(pipe);
     }
 
@@ -55,7 +57,7 @@ internal sealed class GraphSnapshot
             var model = graph.Arcs[i].Model!;
             model.InletFlow = _arcs[i].Inlet.Copy();
             model.OutletFlow = _arcs[i].Outlet.Copy();
-            _profiles[i]?.Restore((ISegmentedArc)model);
+            _profiles[i]?.Restore((ISegmentedArc)PipeCalculations.For(model, CalculationKind.Steady));
         }
     }
 

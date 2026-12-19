@@ -241,7 +241,7 @@ internal sealed class ComputationalNetwork
             var start = network._graphIndices[arc.Start];
             var end = network._graphIndices[arc.End];
             var model = arc.Model!;
-            if (model is ISegmentedArc pipe)
+            if (PipeCalculations.For(model, CalculationKind.Steady) is ISegmentedArc pipe)
                 network.AddSegments(arc.Id, model, pipe, start, end);
             else
                 network.AddBranch(new ModelBranch(start, end, model));
