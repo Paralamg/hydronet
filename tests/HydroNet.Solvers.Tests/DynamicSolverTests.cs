@@ -199,6 +199,18 @@ public class DynamicSolverTests
         Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));
     }
 
+    // More inner steps than an int holds would saturate the count and advance Time by more than was computed.
+    [Test]
+    public void StepRejectsInnerStepCountBeyondIntegerRange()
+    {
+        var line = PumpLine(300);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = 125 });
+        var before = Bits(line.Graph, solver);
+        Assert.Throws<ArgumentOutOfRangeException>(() => solver.Step(1e12, Tight));
+        Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));
+    }
+
     [Test]
     public void NetworkWithoutWavePipesStepsAnyTime()
     {

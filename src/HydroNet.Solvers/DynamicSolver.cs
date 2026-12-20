@@ -136,6 +136,10 @@ public sealed class DynamicSolver
                     throw new InvalidOperationException($"У волновой дуги {arc.Id} нет профиля.");
                 maxWaveSpeed = Math.Max(maxWaveSpeed, wave.EstimateWaveSpeed());
             }
+            else if (calculation is ITwoPortArc and not IRestorableArc)
+                throw new ArgumentException(
+                    $"Двухполюсник дуги {arc.Id} не реализует IRestorableArc: шаг пользователя нельзя откатить.",
+                    nameof(graph));
             calculations[i] = calculation;
         }
         var timeStep = maxWaveSpeed > 0 ? chooseTimeStep(maxWaveSpeed) : 1;
@@ -180,13 +184,7 @@ public sealed class DynamicSolver
                 port = adapter;
             }
             else if (calculation is ITwoPortArc element)
-            {
-                if (element is not IRestorableArc)
-                    throw new ArgumentException(
-                        $"Двухполюсник дуги {arc.Id} не реализует IRestorableArc: шаг пользователя нельзя откатить.",
-                        nameof(graph));
                 port = element;
-            }
 
             if (port is not null)
             {
@@ -235,7 +233,7 @@ public sealed class DynamicSolver
     /// и <see cref="Time"/> возвращаются к началу шага. Затраты — m раз подготовка O(S) и итерации МГГ плюс снимок
     /// состояния O(N + M + S).
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен, неположителен или не кратен <see cref="TimeStep"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен, неположителен или не кратен <see cref="TimeStep"/> или больше int.MaxValue внутренних шагов.</exception>
     /// <exception cref="ArgumentException">Недопустимые допуски или граничные значения, отклонённые МГГ.</exception>
     /// <exception cref="InvalidOperationException">
     /// Решатель не инициализирован, граф изменил число узлов или дуг, у узла сменился тип границы, новый слой
@@ -257,6 +255,9 @@ public sealed class DynamicSolver
             if (ratio < 1 || Math.Abs(timeStep - ratio * TimeStep) > MultipleTolerance * timeStep)
                 throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep,
                     $"Шаг по времени должен быть кратен внутреннему шагу {TimeStep} с.");
+            if (ratio > int.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep,
+                    $"Шаг по времени больше {int.MaxValue} внутренних шагов.");
             (count, inner) = ((int)ratio, TimeStep);
         }
         options ??= new HydraulicOptions();

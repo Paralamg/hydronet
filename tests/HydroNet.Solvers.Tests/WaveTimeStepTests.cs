@@ -29,4 +29,8 @@ public class WaveTimeStepTests
     [TestCase(1000, double.PositiveInfinity)]
     public void RejectsInvalidArguments(double waveSpeed, double maxSegment) =>
         Assert.Throws<ArgumentOutOfRangeException>(() => WaveTimeStep.Choose(waveSpeed, maxSegment));
+
+    [Test]
+    public void RejectsDivisionsBeyondIntegerRange() =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => WaveTimeStep.Choose(1e12, 1e-3));
 }

@@ -23,7 +23,11 @@ internal readonly record struct WaveGridLayout(int CharacteristicSegments, doubl
         RequirePositive(waveSpeed, nameof(waveSpeed));
         RequirePositive(timeStep, nameof(timeStep));
         var cell = waveSpeed * timeStep;
-        var cells = (int)Math.Floor(length / cell + Tolerance);
+        var ratio = Math.Floor(length / cell + Tolerance);
+        if (ratio > PipeModel.MaxSegmentCount)
+            throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep,
+                $"Волновая сетка трубы длиной {length} м превышает {PipeModel.MaxSegmentCount} ячеек.");
+        var cells = (int)ratio;
         var remainder = length - cells * cell;
         if (Math.Abs(remainder) <= Tolerance * length)
             remainder = 0;

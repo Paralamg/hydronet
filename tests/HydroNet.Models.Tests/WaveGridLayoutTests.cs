@@ -36,4 +36,9 @@ public class WaveGridLayoutTests
     [TestCase(double.NaN, 1000, 0.5)]
     public void RejectsInvalidArguments(double length, double waveSpeed, double timeStep) =>
         Assert.Throws<ArgumentOutOfRangeException>(() => WaveGridLayout.Create(length, waveSpeed, timeStep));
+
+    // A cell count beyond the geometry limit would saturate the integer cast and build a wrong grid silently.
+    [Test]
+    public void RejectsGridBeyondSegmentLimit() =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => WaveGridLayout.Create(1e9, 1, 1e-3));
 }

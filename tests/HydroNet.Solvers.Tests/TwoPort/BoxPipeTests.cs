@@ -1,3 +1,4 @@
+using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Models;
@@ -328,6 +329,53 @@ public class BoxPipeTests
         solver.Step(5 * dt, Tight);
         reference.Step(5 * dt, Tight);
         Assert.That(Bits(graph, solver), Is.EqualTo(Bits(clean, reference)));
+    }
+
+    // A two-port the user step cannot roll back is rejected before the equilibrium pass writes anything: the graph
+    // and the pipe descriptions keep the user's steady solution (spec decision 13).
+    [Test]
+    public void NonRestorableTwoPortRejectedBeforeGraphChanges()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(2, 0));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(3, 0));
+        graph.AddNode(ConsumerModel.FromPressure(4, Pin - 6e5));
+        var wave = WavePipe(7, Horizontal(10_000, 1000));
+        var box = Box(8, 600, 3);
+        graph.AddArc(wave, 1, 2);
+        graph.AddArc(new NonRestorablePort(box), 2, 3);
+        graph.AddArc(new ValveModel(20, Diameter, 100), 3, 4);
+        Bind(graph);
+        StartFlow(box, 300);
+        new HydraulicSolver().Solve(graph, Tight);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var before = Bits(graph, solver);
+        var profile = wave.Pressures.ToArray();
+
+        Assert.Throws<ArgumentException>(() =>
+            solver.Initialize(graph, new WaveOptions { MaxSegmentLength = 500, Hydraulic = Tight }));
+
+        Assert.That(Bits(graph, solver), Is.EqualTo(before));
+        Assert.That(wave.Pressures, Is.EqualTo(profile));
+    }
+
+    /// <summary>The test Preissmann pipe without <see cref="IRestorableArc"/>.</summary>
+    private sealed class NonRestorablePort(BoxPipe inner) : IArcModel, IHydraulicSolver, ITwoPortArc
+    {
+        public long Id => inner.Id;
+        public Flow InletFlow { get => inner.InletFlow; set => inner.InletFlow = value; }
+        public Flow OutletFlow { get => inner.OutletFlow; set => inner.OutletFlow = value; }
+        public double GetOutletTemperature(double inletTemperature) => inletTemperature;
+        public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
+        public ArcParameters SolveHydraulic() => inner.SolveHydraulic();
+        public bool HasDecoupledEnds => inner.HasDecoupledEnds;
+        public void BeginStep(double timeStep) => inner.BeginStep(timeStep);
+        public PortLinearization Linearize(double inletPressure, double outletPressure) =>
+            inner.Linearize(inletPressure, outletPressure);
+        public void Correct(double inletPressureCorrection, double outletPressureCorrection) =>
+            inner.Correct(inletPressureCorrection, outletPressureCorrection);
+        public void CompleteStep() => inner.CompleteStep();
     }
 
     [Test]

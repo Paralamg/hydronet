@@ -17,7 +17,11 @@ internal static class WaveTimeStep
     {
         RequirePositive(maxWaveSpeed, nameof(maxWaveSpeed));
         RequirePositive(maxSegmentLength, nameof(maxSegmentLength));
-        var divisions = Math.Max(1, (int)Math.Ceiling(maxWaveSpeed / maxSegmentLength - RatioTolerance));
+        var ratio = Math.Ceiling(maxWaveSpeed / maxSegmentLength - RatioTolerance);
+        if (ratio > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(maxSegmentLength), maxSegmentLength,
+                "Внутренний шаг меньше 1/int.MaxValue с.");
+        var divisions = Math.Max(1, (int)ratio);
         return (divisions, 1.0 / divisions);
     }
 
