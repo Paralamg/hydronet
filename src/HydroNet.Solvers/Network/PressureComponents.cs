@@ -13,7 +13,8 @@ namespace HydroNet.Solvers.Network;
 /// отсечённой закрытой аркой (закрытая арка соединяет её с другой компонентой), на шаге по времени назначается
 /// временная опора — узел графа с наименьшим Id, давление которого МГГ не меняет. Публичный тип границы и
 /// заданный расход опоры сохраняются. Закрытая петля или закрытая арка, оба конца которой остались в одной
-/// компоненте, ничего не отсекает. Остальные компоненты без опоры недопустимы. Опорой служит только
+/// компоненте, ничего не отсекает. Компоненты, связанные закрытыми арками, вместе должны иметь хотя бы одну опору:
+/// иначе в сети нет заданного давления. Остальные компоненты без опоры недопустимы. Опорой служит только
 /// <see cref="WaveTwoPort"/>: другой двухполюсник с накоплением массы внутри отсечённой группы не освобождает её
 /// от временной опоры и от проверки баланса заданных расходов (<see cref="ValidateSupplies"/>).
 /// </remarks>
@@ -50,7 +51,8 @@ internal sealed class PressureComponents
     /// <remarks>Затраты O(N + M + K) времени и памяти для N узлов, M активных и K закрытых арок.</remarks>
     /// <exception cref="ArgumentException">
     /// В представлении нет узлов, в компоненте нет заданного давления (на шаге по времени — также волновой трубы, и
-    /// компонента не отсечена закрытой аркой) либо в отсечённой группе нет узла графа.
+    /// компонента не отсечена закрытой аркой), в компонентах, связанных только закрытыми арками, нет ни одной опоры,
+    /// либо в отсечённой группе нет узла графа.
     /// </exception>
     public static PressureComponents Analyze(ComputationalNetwork network, Branch[] active, int[] closed,
         bool dynamicStep)
@@ -120,15 +122,43 @@ internal sealed class PressureComponents
 
         // Only a component cut off by a closed arc may get a temporary reference: the arc joins it to another one.
         // A closed loop or a closed arc parallel to open ones cuts nothing.
+        // Components joined by closed arcs form a bundle that must hold a support: otherwise the network has no given
+        // pressure at all and would fail only at the opening.
         var cut = new bool[supported.Length];
+        var bundle = new int[supported.Length];
+        for (var c = 0; c < bundle.Length; c++)
+            bundle[c] = c;
         if (dynamicStep)
             foreach (var index in closed)
             {
                 var arc = network.Branches[index];
                 var (start, end) = (component[arc.Start], component[arc.End]);
-                if (start != end)
-                    cut[start] = cut[end] = true;
+                if (start == end)
+                    continue;
+                cut[start] = cut[end] = true;
+                var (a, b) = (Find(bundle, start), Find(bundle, end));
+                if (a != b)
+                    bundle[Math.Max(a, b)] = Math.Min(a, b);
             }
+
+        var bundleSupported = new bool[supported.Length];
+        for (var c = 0; c < supported.Length; c++)
+            if (supported[c])
+                bundleSupported[Find(bundle, c)] = true;
+        for (var c = 0; c < supported.Length; c++)
+        {
+            if (!cut[c] || bundleSupported[Find(bundle, c)])
+                continue;
+            var root = Find(bundle, c);
+            var slots = new List<int>();
+            for (var other = 0; other < supported.Length; other++)
+                if (Find(bundle, other) == root)
+                    for (var k = starts[other]; k < starts[other + 1]; k++)
+                        slots.Add(order[k]);
+            var nodes = ListNodes(network, [.. slots], 0, slots.Count);
+            throw new ArgumentException(
+                $"В частях сети, связанных только закрытыми арками (узлы {nodes}), нет заданного давления.");
+        }
 
         var isReference = new bool[count];
         var groups = new List<(int Start, int End)>();
@@ -162,6 +192,19 @@ internal sealed class PressureComponents
         }
 
         return new PressureComponents(isReference, order, [.. groups], [.. references]);
+    }
+
+    /// <summary>Корень множества компоненты в лесе непересекающихся множеств со сжатием пути.</summary>
+    /// <param name="parent">Родители компонент; корень указывает сам на себя.</param>
+    /// <param name="c">Индекс компоненты.</param>
+    private static int Find(int[] parent, int c)
+    {
+        var root = c;
+        while (parent[root] != root)
+            root = parent[root];
+        while (parent[c] != root)
+            (parent[c], c) = (root, parent[c]);
+        return root;
     }
 
     /// <summary>Показывает, что давление узла — временная опора отсечённой группы.</summary>

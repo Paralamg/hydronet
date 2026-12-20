@@ -287,6 +287,74 @@ public class ValveClosureTests
         Assert.That(solver.Time, Is.Zero);
     }
 
+    // Parts joined only by closed valves need a given pressure somewhere among them: otherwise the network has none
+    // and would fail only at the opening.
+    [Test]
+    public void ClosedValveBetweenUnsupportedPartsFails()
+    {
+        var graph = new Graph();
+        graph.AddNode(new NodeModel(1));
+        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new NodeModel(5));
+        graph.AddArc(new ValveModel(3, 0.2, 100) { IsClosed = true }, 1, 2);
+        graph.AddArc(new ValveModel(4, 0.2, 100) { IsClosed = true }, 2, 5);
+        Fill(graph);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+
+        Assert.That(() => solver.Step(1, Tight),
+            Throws.ArgumentException.With.Message.Contains("нет заданного давления").And.Message.Contains("узлы 1, 2, 5"));
+        Assert.That(solver.Time, Is.Zero);
+    }
+
+    // A chain of cut parts is valid when one of them has a given pressure: each other part gets its own reference.
+    [Test]
+    public void ChainOfCutPartsWithOneSourceSteps()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, High, Oil, 300));
+        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new NodeModel(5));
+        graph.AddArc(new ValveModel(3, 0.2, 100), 1, 2);
+        var last = new ValveModel(4, 0.2, 100);
+        graph.AddArc(last, 2, 5);
+        Fill(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+        ((ValveModel)graph.Arcs[0].Model!).IsClosed = true;
+        last.IsClosed = true;
+
+        solver.Step(1, Tight);
+
+        Assert.That(solver.Time, Is.EqualTo(1));
+        Assert.That(last.InletFlow.MassFlowRate, Is.Zero);
+    }
+
+    // The coupled steady run sees the closed valves through the hydraulics and carries no transport across them.
+    [Test]
+    public void StaticSolverWithClosedValves()
+    {
+        var (graph, first, second, loop) = ParallelGraph();
+        var hydraulic = new HydraulicSolver();
+        var solver = new StaticSolver(new GraphInitializer(Properties), hydraulic, new TransportSolver(Properties));
+        var options = new StaticOptions();
+
+        var result = solver.Solve(graph, options);
+
+        Assert.That(result.UnfedNodes, Is.Empty);
+        Assert.That(first.InletFlow.MassFlowRate, Is.Zero);
+        Assert.That(first.OutletFlow.MassFlowRate, Is.Zero);
+        Assert.That(loop.InletFlow.MassFlowRate, Is.Zero);
+        Assert.That(loop.OutletFlow.MassFlowRate, Is.Zero);
+        Assert.That(second.InletFlow.MassFlowRate, Is.Positive);
+        Assert.That(graph.Nodes[1].Model!.CalcFlow.MassFlowRate,
+            Is.EqualTo(-second.OutletFlow.MassFlowRate).Within(1e-8));
+        Assert.That(graph.Nodes[1].Model!.CalcFlow.Temperature, Is.EqualTo(300).Within(1e-6));
+        Assert.That(hydraulic.CheckResiduals(graph, options.Hydraulic), Is.True);
+        Assert.That(first.IsClosed && loop.IsClosed, Is.True);
+    }
+
     // A closed valve cuts nothing when both its ends stay in one component: a closed loop or a closed valve parallel to
     // an open one leaves the network without a given pressure.
     [TestCase(1, 1)]
