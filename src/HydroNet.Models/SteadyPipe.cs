@@ -7,8 +7,12 @@ namespace HydroNet.Models;
 /// состояния.
 /// </summary>
 /// <param name="pipe">Описание трубы.</param>
-internal sealed class SteadyPipe(PipeModel pipe) : ISegmentedArc
+internal sealed class SteadyPipe(PipeModel pipe) : ISegmentedArc, IRestorableArc
 {
+    public object SaveAcceptedState() => pipe.CaptureProfile();
+
+    public void RestoreAcceptedState(object state) => pipe.RestoreProfile((PipeModel.Profile)state);
+
     /// <inheritdoc/>
     public int SegmentCount => pipe.SegmentCount;
 

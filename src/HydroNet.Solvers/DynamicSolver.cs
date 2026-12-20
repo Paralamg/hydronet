@@ -27,9 +27,8 @@ namespace HydroNet.Solvers;
 /// <see cref="HydraulicSolver.Solve(Graph, HydraulicOptions?, CancellationToken)"/>) записывает описанию трубы новый
 /// стационарный профиль, и волновая расчётная труба этого решателя перестаёт быть источником профиля: это новое
 /// начальное состояние, и <see cref="Step"/> бросает <see cref="InvalidOperationException"/> до повторного
-/// <see cref="Initialize"/>. Известное ограничение: если <see cref="StaticSolver"/> завершился ошибкой после того,
-/// как гидравлический проход уже записал профиль, описание остаётся с новым стационарным профилем (расходы графа
-/// восстанавливаются), поэтому <see cref="Initialize"/> нужно вызвать заново.
+/// <see cref="Initialize"/>. При отказе стационарного расчёта прежний источник профиля восстанавливается,
+/// если стационарная расчётная труба реализует <see cref="IRestorableArc"/>.
 /// </para>
 /// </remarks>
 public sealed class DynamicSolver
@@ -95,6 +94,7 @@ public sealed class DynamicSolver
     /// </exception>
     public void Initialize(Graph graph, WaveOptions options, double time = 0)
     {
+        Reset();
         Guard.IsNotNull(options);
         Guard.IsTrue(double.IsFinite(options.MaxSegmentLength) && options.MaxSegmentLength > 0, nameof(options));
         Initialize(graph, options, time, maxWaveSpeed => WaveTimeStep.Choose(maxWaveSpeed, options.MaxSegmentLength).TimeStep);
@@ -109,6 +109,7 @@ public sealed class DynamicSolver
     /// <param name="time">Начальное время, с.</param>
     internal void InitializeWithTimeStep(Graph graph, double timeStep, double time = 0)
     {
+        Reset();
         Guard.IsTrue(double.IsFinite(timeStep) && timeStep > 0, nameof(timeStep));
         Initialize(graph, new WaveOptions { MaxSegmentLength = double.MaxValue }, time, _ => timeStep);
     }
@@ -121,7 +122,6 @@ public sealed class DynamicSolver
         Guard.IsNotNull(options.Hydraulic, nameof(options));
         HydraulicSolver.ValidateOptions(options.Hydraulic);
         Guard.IsGreaterThan(graph.Nodes.Count, 0, nameof(graph));
-        Reset();
 
         var calculations = new object[graph.Arcs.Count];
         var maxWaveSpeed = 0.0;
@@ -162,8 +162,7 @@ public sealed class DynamicSolver
         if (views.Count > 0 && !hasWaveProfile)
         {
             var steady = ComputationalNetwork.BuildSteady(graph, views);
-            _hydraulic.Solve(steady, options.Hydraulic, CancellationToken.None, restoreWholeGraph: true);
-            steady.WriteResults();
+            _hydraulic.Solve(steady, options.Hydraulic, CancellationToken.None, writeSteadyResults: true);
         }
 
         var network = ComputationalNetwork.Create(graph);
@@ -270,6 +269,7 @@ public sealed class DynamicSolver
         foreach (var wave in _waves)
             wave.Wave.SaveLayer();
         var saved = _restorables.Select(arc => arc.SaveAcceptedState()).ToArray();
+        WaveSpeedWarning[] warnings;
         try
         {
             network.RefreshBoundaries();
@@ -283,6 +283,11 @@ public sealed class DynamicSolver
                     port.CompleteStep();
                 network.WriteResults();
             }
+
+            warnings = [.. _waves.Zip(_grids)
+                .Select(pair => new WaveSpeedWarning(pair.Second.ArcId, pair.Second.WaveSpeed, pair.First.Wave.CurrentWaveSpeed()))
+                .Where(w => Math.Abs(w.CurrentWaveSpeed - w.FrozenWaveSpeed) > _waveSpeedTolerance * w.FrozenWaveSpeed)];
+            token.ThrowIfCancellationRequested();
         }
         catch
         {
@@ -296,9 +301,7 @@ public sealed class DynamicSolver
         }
 
         Time += timeStep;
-        WaveSpeedWarnings = [.. _waves.Zip(_grids)
-            .Select(pair => new WaveSpeedWarning(pair.Second.ArcId, pair.Second.WaveSpeed, pair.First.Wave.CurrentWaveSpeed()))
-            .Where(w => Math.Abs(w.CurrentWaveSpeed - w.FrozenWaveSpeed) > _waveSpeedTolerance * w.FrozenWaveSpeed)];
+        WaveSpeedWarnings = warnings;
     }
 
     /// <summary>

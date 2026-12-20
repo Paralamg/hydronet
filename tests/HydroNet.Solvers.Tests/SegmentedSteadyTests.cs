@@ -124,6 +124,67 @@ public class SegmentedSteadyTests
     }
 
     [Test]
+    public void NegativeInteriorPressureRejectsSolveBeforePublishingParallelPipe()
+    {
+        // The crest pressure is −84 005 Pa, although both segment means remain positive.
+        var (graph, flat) = Connect(ConsumerModel.FromPressure(2, Pin), Horizontal(2000, 1000));
+        var hill = new PipeModel(714, new PipeGeometry(2000, D, 0, 1000,
+            [new(0, 0), new(1000, 130), new(2000, 0)]));
+        hill.InletFlow = hill.OutletFlow = flat.InletFlow;
+        graph.AddArc(hill, 1, 2);
+        var before = States(graph);
+
+        Assert.Throws<InvalidOperationException>(() => new HydraulicSolver().Solve(graph));
+
+        Assert.That(States(graph), Is.EqualTo(before));
+        Assert.That(flat.HasProfile, Is.False);
+        Assert.That(hill.HasProfile, Is.False);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ProfileWriteFailureRestoresEarlierPipe(bool waveActive)
+    {
+        var (graph, pipe) = Connect(ConsumerModel.FromPressure(2, Pin), Horizontal(100, 10), PipeMode.Wave);
+        var solver = new HydraulicSolver();
+        var wave = pipe.NewWave();
+        if (waveActive)
+        {
+            solver.Solve(graph);
+            wave.Build(13 / wave.EstimateWaveSpeed());
+            wave.Activate();
+        }
+        graph.AddArc(new RejectingPipe(714, pipe.InletFlow), 1, 2);
+        var before = States(graph);
+        var pressures = pipe.Pressures;
+
+        Assert.Throws<ArithmeticException>(() => solver.Solve(graph));
+
+        Assert.That(pipe.HasProfile, Is.EqualTo(waveActive));
+        Assert.That(wave.IsFrozen, Is.EqualTo(waveActive));
+        Assert.That(pipe.Pressures, Is.EqualTo(pressures));
+        Assert.That(States(graph), Is.EqualTo(before));
+    }
+
+    private sealed class RejectingPipe(long id, Flow initial) : IArcModel, ISegmentedArc
+    {
+        public long Id => id;
+        public Flow InletFlow { get; set; } = initial;
+        public Flow OutletFlow { get; set; } = initial;
+        public int SegmentCount => 2;
+        public bool HasProfile => false;
+        public double GetOutletTemperature(double t) => t;
+        public IFluidMixture GetOutletMixture(IFluidMixture mixture) => mixture;
+        public ArcParameters SolveSegment(int segment, double p1, double p2, double g) => new(p1 - p2 - g, 1, -1, -1);
+        public double GetSegmentZeroFlowSlope(int segment, double p1, double p2, double scale) => -1;
+        public double GetPointPressure(int point) => throw new InvalidOperationException();
+        public double GetSegmentMassFlowRate(int segment) => throw new InvalidOperationException();
+        public void SetSteadyProfile(IReadOnlyList<double> pressures, IReadOnlyList<double> flows) =>
+            throw new ArithmeticException();
+        public void ClearProfile() { }
+    }
+
+    [Test]
     public void RestoreOnFailure()
     {
         var outlet = ConsumerModel.FromMassFlowRate(2, 1);
@@ -143,14 +204,16 @@ public class SegmentedSteadyTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public void StaticFailureRestoresProfile(bool hadProfile)
+    [TestCase(true, true)]
+    public void StaticFailureRestoresProfile(bool hadProfile, bool waveActive = false)
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, 300));
         graph.AddNode(ConsumerModel.FromMassFlowRate(2, 0));
         var sink = ConsumerModel.FromMassFlowRate(3, 1);
         graph.AddNode(sink);
-        var pipe = new PipeModel(713, Horizontal(100, 20));
+        var pipe = new PipeModel(713, Horizontal(100, 20), waveActive ? PipeMode.Wave : PipeMode.QuasiSteady,
+            new PipeWall(0.005, 2e11, 0.3));
         var hook = new HookArc(714, 100);
         graph.AddArc(pipe, 1, 2);
         graph.AddArc(hook, 2, 3);
@@ -159,6 +222,12 @@ public class SegmentedSteadyTests
         {
             solver.Solve(graph);
             sink.SetBoundary(2);
+        }
+        if (waveActive)
+        {
+            var wave = pipe.NewWave();
+            wave.Build(13 / wave.EstimateWaveSpeed());
+            wave.Activate();
         }
         var pressures = pipe.Pressures.ToArray();
         var flows = pipe.HasProfile
@@ -178,6 +247,7 @@ public class SegmentedSteadyTests
 
         Assert.That(States(graph), Is.EqualTo(before));
         Assert.That(pipe.HasProfile, Is.EqualTo(hadProfile));
+        Assert.That(pipe.HasWaveProfile, Is.EqualTo(waveActive));
         Assert.That(pipe.Pressures, Is.EqualTo(pressures));
         if (hadProfile)
             Assert.That(Enumerable.Range(0, pipe.SegmentCount).Select(pipe.Steady().GetSegmentMassFlowRate), Is.EqualTo(flows));

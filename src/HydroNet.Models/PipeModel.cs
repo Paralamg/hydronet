@@ -208,7 +208,7 @@ public sealed class PipeModel : IPipeArc
         Guard.IsInRange(point, 0, SegmentCount + 1);
         RequireProfile();
         if (WaveSource is { } wave)
-            return Interpolate(wave.Coordinates, wave.AcceptedPressures, _coordinates[point]);
+            return wave.PressureAt(_coordinates[point]);
         return _pressures[point];
     }
 
@@ -221,8 +221,7 @@ public sealed class PipeModel : IPipeArc
         Guard.IsInRange(segment, 0, SegmentCount);
         RequireProfile();
         if (WaveSource is { } wave)
-            return (Interpolate(wave.Coordinates, wave.AcceptedFlows, _coordinates[segment]) +
-                    Interpolate(wave.Coordinates, wave.AcceptedFlows, _coordinates[segment + 1])) / 2;
+            return (wave.FlowAt(_coordinates[segment]) + wave.FlowAt(_coordinates[segment + 1])) / 2;
         return _segmentFlow[segment];
     }
 
@@ -287,6 +286,20 @@ public sealed class PipeModel : IPipeArc
     /// <summary>Волновая труба, принятый слой которой сейчас профиль описания, или <see langword="null"/>.</summary>
     internal WavePipe? WaveSource { get; set; }
 
+    // Стационарная запись заменяет массивы целиком и не меняет слой прежнего источника.
+    internal sealed record Profile(double[] Pressures, double[] PointFlows, double[] SegmentFlows, WavePipe? Source);
+
+    internal Profile CaptureProfile() => new(_pressures, _massFlowRates, _segmentFlow, WaveSource);
+
+    internal void RestoreProfile(Profile profile)
+    {
+        _pressures = profile.Pressures;
+        _massFlowRates = profile.PointFlows;
+        _segmentFlow = profile.SegmentFlows;
+        WaveSource = profile.Source;
+        _hasProfile = _pressures.Length > 0;
+    }
+
     /// <summary>Давления текущего профиля в точках, Па; массив не копируется.</summary>
     internal double[] ProfilePressures => WaveSource?.AcceptedPressures ?? _pressures;
 
@@ -295,9 +308,6 @@ public sealed class PipeModel : IPipeArc
 
     /// <summary>Координаты точек текущего профиля, м; массив не копируется.</summary>
     internal double[] ProfileCoordinateArray => WaveSource?.Coordinates ?? _coordinates;
-
-    private static double Interpolate(double[] coordinates, double[] values, double x) =>
-        ProfileTransfer.Linear(coordinates, values, [x])[0];
 
     internal double Length => _length;
 

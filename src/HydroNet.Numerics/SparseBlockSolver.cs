@@ -39,8 +39,9 @@ public sealed class SparseBlockSolver
 
     /// <summary>Строит разбиение шаблона на блоки.</summary>
     /// <param name="order">Порядок системы n ≥ 0.</param>
-    /// <param name="rowPointers">Начала строк CSR, длина n + 1.</param>
-    /// <param name="columns">Столбцы элементов CSR, упорядоченные внутри строк.</param>
+    /// <param name="rowPointers">Неубывающие указатели строк CSR длины n + 1 от нуля до числа элементов.</param>
+    /// <param name="columns">Индексы столбцов от 0 до n − 1, строго возрастающие внутри каждой строки.</param>
+    /// <exception cref="ArgumentException">Некорректный порядок системы или шаблон CSR.</exception>
     /// <remarks>
     /// Затраты O(n + nnz). Блоки — компоненты связности неориентированного графа шаблона, поэтому в каждом
     /// блоке матрица A(блок, блок) содержит все ненулевые элементы его строк и столбцов.
@@ -51,7 +52,10 @@ public sealed class SparseBlockSolver
         Guard.IsNotNull(rowPointers);
         Guard.IsNotNull(columns);
         Guard.IsEqualTo(rowPointers.Length, order + 1);
+        Guard.IsEqualTo(rowPointers[0], 0, nameof(rowPointers));
         Guard.IsEqualTo(rowPointers[order], columns.Length);
+        for (var row = 0; row < order; row++)
+            Guard.IsGreaterThanOrEqualTo(rowPointers[row + 1], rowPointers[row], nameof(rowPointers));
         Order = order;
         _rowPointers = rowPointers;
         _columns = columns;
@@ -60,8 +64,15 @@ public sealed class SparseBlockSolver
         for (var i = 0; i < order; i++)
             parent[i] = i;
         for (var row = 0; row < order; row++)
+        {
+            var previous = -1;
             for (var k = rowPointers[row]; k < rowPointers[row + 1]; k++)
+            {
+                Guard.IsInRange(columns[k], previous + 1, order, nameof(columns));
                 Union(parent, row, columns[k]);
+                previous = columns[k];
+            }
+        }
 
         var members = new Dictionary<int, List<int>>();
         for (var i = 0; i < order; i++)
@@ -97,7 +108,7 @@ public sealed class SparseBlockSolver
         BlockCount = _blocks.Length + _scalarRows.Length;
         LargestBlock = _blocks.Length > 0 ? _blocks.Max(b => b.Size) : _scalarRows.Length > 0 ? 1 : 0;
         // Scalar blocks cost a division each: threads pay off only for many factorized blocks (measured, part 7).
-        _parallel = BlockCount >= ParallelBlocks && _blocks.Sum(b => b.Size) >= ParallelRows;
+        _parallel = _blocks.Length >= ParallelBlocks && _blocks.Sum(b => b.Size) >= ParallelRows;
     }
 
     /// <summary>Порядок системы.</summary>
@@ -159,16 +170,26 @@ public sealed class SparseBlockSolver
                 throw new InvalidOperationException("Правая часть содержит NaN или бесконечность.");
 
         SolveScalars(values, rightSide, solution, magnitudes);
-        if (_parallel)
+        if (!_parallel)
+        {
+            foreach (var block in _blocks)
+                block.Solve(values, rightSide, solution);
+            return;
+        }
+
+        try
+        {
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, _blocks.Length),
                 range =>
                 {
                     for (var b = range.Item1; b < range.Item2; b++)
                         _blocks[b].Solve(values, rightSide, solution);
                 });
-        else
-            foreach (var block in _blocks)
-                block.Solve(values, rightSide, solution);
+        }
+        catch (AggregateException error) when (error.InnerExceptions.All(e => e is InvalidOperationException))
+        {
+            throw new InvalidOperationException(error.InnerExceptions[0].Message, error);
+        }
     }
 
     /// <summary>Блоки из одного уравнения: x = b/a с той же проверкой, что у <see cref="Block"/>.</summary>

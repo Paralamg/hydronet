@@ -1,4 +1,5 @@
 using CommunityToolkit.Diagnostics;
+using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
 
 namespace HydroNet.Solvers;
@@ -40,9 +41,8 @@ public sealed class StaticSolver
     /// стационарный расчёт записывает описанию новый профиль, и волновая труба перестаёт быть замороженной: это новое
     /// начальное состояние, и <see cref="DynamicSolver.Step"/> бросает
     /// <see cref="InvalidOperationException"/> до повторного <see cref="DynamicSolver.Initialize"/>.
-    /// Если расчёт завершился ошибкой после того, как гидравлический проход уже записал профиль, замороженная
-    /// труба остаётся с новым стационарным профилем (расходы графа восстанавливаются), поэтому
-    /// <see cref="DynamicSolver.Initialize"/> нужно вызвать заново.
+    /// При отказе расчёта прежний источник волнового профиля восстанавливается, если стационарная расчётная
+    /// труба реализует <see cref="IRestorableArc"/>.
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// Недопустимые допуски или данные сети, которые отклоняют <see cref="HydraulicSolver.Solve"/>,
@@ -57,7 +57,7 @@ public sealed class StaticSolver
         options ??= new StaticOptions();
         options.Validate();
         var transport = options.GetCoupledTransport();
-        var original = GraphSnapshot.Capture(graph);
+        var original = GraphSnapshot.Capture(graph, includeWaveSources: true);
         try
         {
             _initializer.Initialize(graph);

@@ -27,6 +27,19 @@ public class SparseBlockSolverTests
         return (rows, [.. columns], [.. values]);
     }
 
+    [TestCase(new[] { 0, 2 }, new[] { 0, 0 })]
+    [TestCase(new[] { 0, 2, 2 }, new[] { 1, 0 })]
+    [TestCase(new[] { 1, 1 }, new[] { 0 })]
+    [TestCase(new[] { 0, 2, 1 }, new[] { 0 })]
+    [TestCase(new[] { 0, -1, 1 }, new[] { 0 })]
+    [TestCase(new[] { 0, 1 }, new[] { -1 })]
+    [TestCase(new[] { 0, 1 }, new[] { 1 })]
+    public void RejectsInvalidCsrPattern(int[] rows, int[] columns)
+    {
+        Assert.That(() => new SparseBlockSolver(rows.Length - 1, rows, columns),
+            Throws.InstanceOf<ArgumentException>());
+    }
+
     [Test]
     public void SplitsIntoComponentsAndMatchesDenseSolution()
     {
@@ -166,6 +179,12 @@ public class SparseBlockSolverTests
 
         var solver = new SparseBlockSolver(n, rows, columns);
         Assert.That(solver.BlockCount, Is.EqualTo(pairs));
+        Assert.That(solver.Solve(values, b), Is.All.EqualTo(1).Within(1e-13));
+
+        // Make the first pair singular, then retry with the original coefficients.
+        values[0] = 0.5;
+        Assert.That(() => solver.Solve(values, b), Throws.InvalidOperationException);
+        values[0] = 3;
         Assert.That(solver.Solve(values, b), Is.All.EqualTo(1).Within(1e-13));
     }
 }

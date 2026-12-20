@@ -320,9 +320,12 @@ internal sealed class BoxPipe : IArcModel, IHydraulicSolver, ITwoPortArc, IResto
             var pivot = _pivots[col];
             if (pivot != col)
                 (b[col], b[pivot]) = (b[pivot], b[col]);
+        }
+
+        // Factorize swaps entire rows, including L. Apply the full permutation before solving L·y = P·b.
+        for (var col = 0; col < n; col++)
             for (var row = col + 1; row < n; row++)
                 b[row] -= a[row, col] * b[col];
-        }
 
         for (var row = n - 1; row >= 0; row--)
         {

@@ -148,6 +148,20 @@ internal sealed class WavePipe : IWaveArc
 
     private int LastPoint => _coordinates.Length - 1;
 
+    internal double PressureAt(double x) => Interpolate(_pressures, x);
+
+    internal double FlowAt(double x) => Interpolate(_massFlowRates, x);
+
+    // Все ячейки, кроме возможного остатка на выходе, имеют длину cΔt.
+    // В узле сетки используем левую ячейку, как при переносе всего профиля.
+    private double Interpolate(double[] values, double x)
+    {
+        var cell = Math.Min((int)(x / _cellLength), LastPoint - 1);
+        if (cell > 0 && x <= _coordinates[cell])
+            cell--;
+        return ProfileTransfer.InSegment(_coordinates, values, cell, x);
+    }
+
     /// <inheritdoc/>
     /// <remarks>Температура и состав — с входа трубы. Затраты O(n) по точкам профиля.</remarks>
     public double EstimateWaveSpeed()

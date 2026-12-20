@@ -364,7 +364,7 @@ internal sealed class ComputationalNetwork
     /// <see cref="ISegmentedArc.SetSteadyProfile"/> и концевые состояния: давления крайних точек и расход
     /// первого сегмента на обоих концах. Внутренние узлы труб и <see cref="TwoPortBranch"/> никуда не пишутся:
     /// двухполюсник пишет концы своей модели сам в <see cref="ITwoPortArc.CompleteStep"/>.
-    /// Значения проверены решателем, поэтому метод не бросает исключений. Затраты O(N + M + S).
+    /// При отказе модели принять результат вызывающий решатель восстанавливает граф. Затраты O(N + M + S).
     /// </remarks>
     public void WriteResults()
     {

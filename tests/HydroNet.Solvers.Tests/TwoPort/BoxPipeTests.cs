@@ -25,6 +25,7 @@ public class BoxPipeTests
     /// flows of the locally solved pipe, including ∂G_вх/∂p_вых and ∂G_вых/∂p_вх, which the network must not drop.
     /// </summary>
     [TestCase(1)]
+    [TestCase(2)]
     [TestCase(4)]
     [TestCase(16)]
     public void EndDerivativesMatchFiniteDifferences(int segments)
@@ -52,6 +53,21 @@ public class BoxPipeTests
         for (var i = 0; i < 4; i++)
             Assert.That(exact[i], Is.EqualTo(fd[i]).Within(1e-6 * Math.Abs(exact[0])), $"entry {i}");
         Assert.That(Math.Abs(y.InletByOutlet), Is.GreaterThan(1e-6 * Math.Abs(y.InletByInlet)), "ends are coupled");
+    }
+
+    [Test]
+    public void PivotedCorrectionSatisfiesLinearizedEquationsAtLowCourantNumber()
+    {
+        var pipe = Box(1, 1000, 2);
+        pipe.InletFlow = new Flow(5e6, 300);
+        pipe.InitializeSteady();
+        pipe.BeginStep(0.5 * pipe.SegmentLength / Speed);
+        var (a, b) = (pipe.Pressures[0], pipe.Pressures[^1]);
+        Assert.That(pipe.Linearize(a, b).LocalResidual, Is.LessThan(1e-6));
+
+        pipe.Correct(1, 0);
+
+        Assert.That(pipe.Linearize(a + 1, b).LocalResidual, Is.LessThan(1e-6));
     }
 
     /// <summary>

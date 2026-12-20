@@ -220,6 +220,35 @@ public class WavePipeTests
     }
 
     [Test]
+    public void SteadyReadsWaveCellsAndRemainderWithoutPerPointAllocations()
+    {
+        var (_, pipe) = Steady(Horizontal(1000, 100), 0, Oil, Wall);
+        var wave = pipe.NewWave();
+        wave.Build(400 / wave.EstimateWaveSpeed());
+        wave.SteadyView.SetSteadyProfile([1000, 1400, 1000, 2000], [0, 20, 60]);
+        wave.Activate();
+        var steady = pipe.Steady();
+        var pressures = new double[11];
+        var flows = new double[10];
+        _ = steady.GetPointPressure(0);
+        _ = steady.GetSegmentMassFlowRate(0);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var k = 10; k >= 0; k--)
+        {
+            pressures[k] = steady.GetPointPressure(k);
+            if (k < 10)
+                flows[k] = steady.GetSegmentMassFlowRate(k);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.That(pressures, Is.EqualTo(new double[] { 1000, 1100, 1200, 1300, 1400, 1300, 1200, 1100, 1000, 1500, 2000 }).Within(1e-10));
+        // Wave point flows are 0, 10, 40, 60 kg/s. Each steady segment uses its endpoint mean.
+        Assert.That(flows, Is.EqualTo(new[] { 1.25, 3.75, 6.25, 8.75, 13.75, 21.25, 28.75, 36.25, 45, 55 }).Within(1e-10));
+        Assert.That(allocated, Is.Zero);
+    }
+
+    [Test]
     public void ProfileCoordinatesFollowWaveGrid()
     {
         var (_, pipe) = Steady(Horizontal(12_300, 1000), 300, Oil, Wall);

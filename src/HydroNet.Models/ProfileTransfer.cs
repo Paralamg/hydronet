@@ -22,10 +22,16 @@ internal static class ProfileTransfer
             var x = to[i];
             while (j < from.Count - 2 && from[j + 1] < x)
                 j++;
-            var (x0, x1) = (from[j], from[j + 1]);
-            var share = x1 > x0 ? Math.Clamp((x - x0) / (x1 - x0), 0, 1) : 0;
-            result[i] = values[j] + share * (values[j + 1] - values[j]);
+            result[i] = InSegment(from, values, j, x);
         }
         return result;
+    }
+
+    /// <summary>Линейная интерполяция на известном сегменте профиля за O(1).</summary>
+    internal static double InSegment(IReadOnlyList<double> coordinates, IReadOnlyList<double> values, int segment, double x)
+    {
+        var (x0, x1) = (coordinates[segment], coordinates[segment + 1]);
+        var share = x1 > x0 ? Math.Clamp((x - x0) / (x1 - x0), 0, 1) : 0;
+        return values[segment] + share * (values[segment + 1] - values[segment]);
     }
 }

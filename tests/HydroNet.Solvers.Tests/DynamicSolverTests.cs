@@ -235,8 +235,25 @@ public class DynamicSolverTests
     {
         var line = PumpLine(300);
         var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = 500 });
+        var before = Bits(line.Graph, solver);
         Assert.Throws<ArgumentException>(() =>
             solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = maxSegmentLength }));
+        Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));
+        Assert.Throws<InvalidOperationException>(() => solver.Step());
+    }
+
+    [Test]
+    public void InvalidReinitializationTimeDisablesPreviousNetwork()
+    {
+        var line = PumpLine(300);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var options = new WaveOptions { MaxSegmentLength = 500 };
+        solver.Initialize(line.Graph, options);
+        Assert.Throws<ArgumentException>(() => solver.Initialize(line.Graph, options, double.NaN));
+        Assert.Throws<InvalidOperationException>(() => solver.Step());
+        solver.Initialize(line.Graph, options);
+        Assert.DoesNotThrow(() => solver.Step());
     }
 
     /// <summary>
@@ -392,6 +409,52 @@ public class DynamicSolverTests
         for (var i = 1; i < x.Count; i++)
             sum += 0.5 * (rho[i - 1] + rho[i]) * (x[i] - x[i - 1]);
         return Area * sum;
+    }
+
+    [TestCase(1)]
+    [TestCase(3)]
+    public void WaveSpeedFailureRollsBackUserStep(int steps)
+    {
+        var (graph, pipe, outlet) = JoukowskyLine(10, 1000);
+        var (reference, _, referenceOutlet) = JoukowskyLine(10, 1000);
+        var properties = new FallibleProperties();
+        pipe.InletFlow = pipe.InletFlow.Bind(properties);
+        pipe.OutletFlow = pipe.OutletFlow.Bind(properties);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var clean = new DynamicSolver(new HydraulicSolver());
+        var options = new WaveOptions { MaxSegmentLength = 500, WaveSpeedTolerance = 0 };
+        solver.Initialize(graph, options);
+        clean.Initialize(reference, options);
+        outlet.SetBoundary(0);
+        referenceOutlet.SetBoundary(0);
+        solver.Step(solver.TimeStep);
+        clean.Step(clean.TimeStep);
+        var before = Bits(graph, solver);
+        var warnings = solver.WaveSpeedWarnings.ToArray();
+        Assert.That(warnings, Is.Not.Empty);
+        var dt = steps * solver.TimeStep;
+
+        properties.Fail = true;
+        Assert.Throws<ArithmeticException>(() => solver.Step(dt));
+        Assert.That(Bits(graph, solver), Is.EqualTo(before));
+        Assert.That(solver.WaveSpeedWarnings, Is.EqualTo(warnings));
+
+        properties.Fail = false;
+        solver.Step(dt);
+        clean.Step(dt);
+        Assert.That(Bits(graph, solver), Is.EqualTo(Bits(reference, clean)));
+        Assert.That(solver.WaveSpeedWarnings, Is.EqualTo(clean.WaveSpeedWarnings));
+    }
+
+    private sealed class FallibleProperties : IFluidPropertiesModel
+    {
+        public bool Fail { get; set; }
+        public void Validate(IFluidMixture mixture) => Properties.Validate(mixture);
+        public IFluidMixture CreateMixture(IReadOnlyDictionary<long, double> fractions) =>
+            Properties.CreateMixture(fractions);
+        public double Temperature(IFluidMixture mixture, double h) => Properties.Temperature(mixture, h);
+        public IFluidState CreateState(IFluidMixture mixture, double p, double t) =>
+            Fail ? throw new ArithmeticException() : Properties.CreateState(mixture, p, t);
     }
 
     [Test]
@@ -563,7 +626,7 @@ public class DynamicSolverTests
 
         Assert.That(line.Pipe.HasWaveProfile, Is.False);
         Assert.Throws<InvalidOperationException>(() => solver.Step(dt, Tight));
-        
+
         solver.InitializeOnGeometryGrid(line.Graph);
         Assert.That(line.Pipe.HasWaveProfile, Is.True);
         Assert.DoesNotThrow(() => solver.Step(solver.TimeStep, Tight));

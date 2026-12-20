@@ -124,30 +124,27 @@ public sealed class HydraulicSolver
         ValidateOptions(options);
 
         var network = ComputationalNetwork.BuildSteady(graph);
-        Solve(network, options, token, restoreWholeGraph: true);
-        network.WriteResults();
+        Solve(network, options, token, writeSteadyResults: true);
     }
 
     /// <summary>Решает МГГ над расчётным представлением и сохраняет давления, расходы арок и реакции в нём.</summary>
     /// <param name="network">Расчётное представление; его граф не меняет топологию.</param>
     /// <param name="options">Допуски и предел итераций.</param>
     /// <param name="token">Токен отмены расчёта.</param>
-    /// <param name="restoreWholeGraph">
-    /// При ошибке после проверки входных данных вернуть все состояния графа копиями с пустым кешем свойств, как
-    /// обещает <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>; иначе — только состояния моделей
-    /// <see cref="ModelBranch"/>, которые меняют итерации (достаточно для шага по времени, O(K) вместо O(N + M)).
+    /// <param name="writeSteadyResults">
+    /// Записать стационарное решение в граф с откатом при ошибке записи. На шаге по времени запись и откат
+    /// всего графа выполняет <see cref="DynamicSolver"/>.
     /// </param>
     /// <remarks>
     /// Алгоритм тот же, что у <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>. Во время итераций
     /// <see cref="ModelBranch"/> пишут состояния своих моделей; остальные состояния графа здесь не меняются. При
-    /// ошибке или отмене состояния восстанавливаются (см. <paramref name="restoreWholeGraph"/>), а
-    /// <paramref name="network"/> не меняется.
+    /// ошибке или отмене состояния моделей <see cref="ModelBranch"/> восстанавливаются.
     /// Шаблон узловой матрицы, анализ блочного решателя и рабочие массивы строятся при первом расчёте
     /// представления и переиспользуются при повторных: итерации памяти не выделяют. Результат в граф пишет
     /// <see cref="ComputationalNetwork.WriteResults"/>; все проверки конечности выполнены здесь.
     /// </remarks>
     internal void Solve(ComputationalNetwork network, HydraulicOptions options, CancellationToken token,
-        bool restoreWholeGraph = false)
+        bool writeSteadyResults = false)
     {
         token.ThrowIfCancellationRequested();
         ValidateOptions(options);
@@ -169,7 +166,7 @@ public sealed class HydraulicSolver
 
         // Only ModelBranch arcs write graph states during iterations; nodes, profiles and two-ports are written
         // after a successful solve (WriteResults, CompleteStep).
-        var whole = restoreWholeGraph ? GraphSnapshot.Capture(network.Graph) : null;
+        var whole = writeSteadyResults ? GraphSnapshot.Capture(network.Graph, includeWaveSources: true) : null;
         var original = whole is null ? network.CaptureModelArcStates() : [];
 
         try
@@ -178,6 +175,8 @@ public sealed class HydraulicSolver
             token.ThrowIfCancellationRequested();
             var reactions = GetReactions();
             CommitResults(reactions);
+            if (writeSteadyResults)
+                network.WriteResults();
         }
         catch
         {

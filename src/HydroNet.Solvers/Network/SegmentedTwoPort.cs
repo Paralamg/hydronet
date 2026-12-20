@@ -153,7 +153,12 @@ internal sealed class SegmentedTwoPort : ITwoPortArc
         var (a, b) = (inletPressureCorrection, outletPressureCorrection);
         var flowCorrection = (b - _alpha[_segments] - _beta[_segments] * a) / _gamma[_segments];
         for (var k = 1; k < _segments; k++)
+        {
             _pressures[k] += _alpha[k] + _beta[k] * a + _gamma[k] * flowCorrection;
+            if (!double.IsFinite(_pressures[k]) || _pressures[k] <= 0)
+                throw new InvalidOperationException(
+                    $"Поправка дала недопустимое давление {_pressures[k]} Па в точке {k} дуги {_arcId}.");
+        }
         for (var k = 1; k < _segments - 1; k++)
             _flows[k] += flowCorrection + _offsets[k];
 
