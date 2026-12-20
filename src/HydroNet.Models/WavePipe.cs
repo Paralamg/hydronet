@@ -18,7 +18,7 @@ namespace HydroNet.Models;
 /// После <see cref="Activate"/> труба — источник профиля описания: его давления и расходы — принятый слой этой
 /// трубы в точках <see cref="Coordinates"/>.
 /// </remarks>
-internal sealed class WavePipe : IWaveArc
+internal sealed class WavePipe : IRangedWaveArc
 {
     private readonly PipeModel _pipe;
     private readonly double _diameter;
@@ -279,24 +279,54 @@ internal sealed class WavePipe : IWaveArc
     /// </remarks>
     public WaveEnds PrepareStep()
     {
+        BeginPreparation();
+        if (_cells > 0)
+            PrepareRange(0, _cells);
+        return FinishPreparation();
+    }
+
+    /// <inheritdoc/>
+    public void BeginPreparation()
+    {
         RequireFrozen();
         _isPrepared = false;
-        for (var k = 0; k < _cells; k++)
+    }
+
+    /// <inheritdoc/>
+    public void PrepareRange(int start, int end)
+    {
+        Guard.IsInRange(start, 0, _cells);
+        Guard.IsInRange(end, start + 1, _cells + 1);
+        for (var k = start; k < end; k++)
         {
             (_startSources[k], _startSlopes[k]) = Source(k, _massFlowRates[k]);
             (_endSources[k], _endSlopes[k]) = Source(k, _massFlowRates[k + 1]);
         }
 
-        for (var i = 1; i < _cells; i++)
-        {
-            var (pressure, flow) = Interior(i);
-            if (!double.IsFinite(pressure) || pressure <= 0 || !double.IsFinite(flow))
-                throw new InvalidOperationException(
-                    $"В точке {i} волновой трубы {_pipe.Id} получено недопустимое давление {pressure} Па или расход {flow} кг/с.");
-            _workPressures[i] = pressure;
-            _workFlows[i] = flow;
-        }
+        for (var i = start + 1; i < end; i++)
+            WriteInterior(i);
+    }
 
+    /// <inheritdoc/>
+    public void PrepareBoundary(int point)
+    {
+        Guard.IsInRange(point, 1, _cells);
+        WriteInterior(point);
+    }
+
+    private void WriteInterior(int i)
+    {
+        var (pressure, flow) = Interior(i);
+        if (!double.IsFinite(pressure) || pressure <= 0 || !double.IsFinite(flow))
+            throw new InvalidOperationException(
+                $"В точке {i} волновой трубы {_pipe.Id} получено недопустимое давление {pressure} Па или расход {flow} кг/с.");
+        _workPressures[i] = pressure;
+        _workFlows[i] = flow;
+    }
+
+    /// <inheritdoc/>
+    public WaveEnds FinishPreparation()
+    {
         WaveEnds ends;
         if (_cells == 0)
             ends = ShortPipeEnds();
