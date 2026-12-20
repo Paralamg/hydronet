@@ -40,7 +40,7 @@ build_variant() {
 }
 build_variant base
 mkdir current forced
-git -C "$root" archive HEAD src | tar -xf - -C current
+git -C "$root" archive "${1:-8b89c53}" src | tar -xf - -C current
 cp -R current/src forced/
 python3 - <<'PY'
 from pathlib import Path

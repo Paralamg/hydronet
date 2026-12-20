@@ -27,19 +27,28 @@
 
 ## Воспроизведение
 
-Стенд HydroBench лежит в соседнем каталоге `../HydroNet-Research/stage-4.1/step-performance`. Команды выполняются из корня HydroNet на macOS с zsh, Python 3 и timeout.
+Стенд HydroBench лежит в соседнем каталоге `../HydroNet-Research/stage-4.1/step-performance`. Для каждой серии начните в корне HydroNet. Требуются macOS, zsh, Python 3, timeout и SDK .NET 10. Основная серия и дополнительная проверка малых сетей используют `8b89c53` по умолчанию.
 
 ```sh
 scripts=$PWD/docs/research/hybrid-wave
 log=$(mktemp)
 zsh "$scripts/prepare.sh" > "$log" && cd "$(head -1 "$log")"
-zsh tools/feature_timing.sh pilot
 zsh tools/feature_timing.sh
 zsh tools/feature_timing.sh small
 python3 "$scripts/summary.py"
 ```
 
-[Подготовка](hybrid-wave/prepare.sh) копирует bench и data, создаёт lineLong и собирает три варианта Release из git archive. База — `24e58a4`, версия основной серии — `8b89c53` (в скрипте HEAD). В текущей версии стенд задаёт MaxDegreeOfParallelism из DEGREE. Значение 1 соответствует serial, 0 — auto. Только в третьей копии DynamicSolver передаёт minimumCells = 0 и splitLongPipes по режиму. В pipes целые трубы распределяются между работниками, в hybrid разрешено деление на диапазоны. Цифра задаёт верхний предел параллелизма.
+Пилот с исходным порогом 4096 и [диагностика разрезов](hybrid-wave/check-cuts.sh) используют отдельную копию. Последняя команда собирает вариант с выводом числа заданий и разрезов при формировании группы и выполняет по одному шагу на конфигурацию.
+
+```sh
+scripts=$PWD/docs/research/hybrid-wave
+log=$(mktemp)
+zsh "$scripts/prepare.sh" afdd858 > "$log" && cd "$(head -1 "$log")"
+zsh tools/feature_timing.sh pilot
+zsh "$scripts/check-cuts.sh"
+```
+
+[Подготовка](hybrid-wave/prepare.sh) копирует bench и data, создаёт lineLong и собирает три варианта Release из git archive. База — `24e58a4`, версия основной серии — `8b89c53` (для другой версии передайте ревизию первым аргументом). В текущей версии стенд задаёт MaxDegreeOfParallelism из DEGREE. Значение 1 соответствует serial, 0 — auto. Только в третьей копии DynamicSolver передаёт minimumCells = 0 и splitLongPipes по режиму. В pipes целые трубы распределяются между работниками, в hybrid разрешено деление на диапазоны. Цифра задаёт верхний предел параллелизма.
 
 [Сценарий](hybrid-wave/feature_timing.sh) заменяет tools/feature_timing.sh. Каждый процесс выполняет один прогрев на отдельной сети и 120 измеряемых шагов с параметрами `--T 1 --warmup 60 --warmup-s 0 --tend 120`. Отключена многоуровневая компиляция (`DOTNET_TieredCompilation=0`), поэтому выключены и повторы прогрева до трёх секунд реального времени. Лимит процесса 300 с. В трёх повторах порядок режимов циклически сдвигается на три позиции. Пилотная серия выполняется отдельно, в итоговые таблицы не входит. Метка variant=baseline в стандартном выводе относится ко всем сборкам без HN_OPT, режим задаётся именем файла и аргументами сценария.
 
