@@ -238,6 +238,23 @@ public class ValveClosureTests
         Assert.That(first.IsClosed && second.IsClosed, Is.True);
     }
 
+    // A temporary reference belongs only to a part cut off by a closed valve: a network that never had a given
+    // pressure is rejected in dynamics as before.
+    [Test]
+    public void DynamicNetworkWithoutPressureFails()
+    {
+        var graph = new Graph();
+        graph.AddNode(new NodeModel(1));
+        graph.AddNode(new NodeModel(2));
+        graph.AddArc(new ValveModel(3, 0.2, 100), 1, 2);
+        Fill(graph);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+
+        Assert.That(() => solver.Step(1, Tight), Throws.ArgumentException.With.Message.Contains("нет заданного давления"));
+        Assert.That(solver.Time, Is.Zero);
+    }
+
     /// <summary>Closed valve, open parallel valve and a closed loop at the low-pressure node, in this order.</summary>
     private static (Graph Graph, ValveModel First, ValveModel Second, ValveModel Loop) ParallelGraph()
     {

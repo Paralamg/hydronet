@@ -9,9 +9,10 @@ namespace HydroNet.Solvers.Network;
 /// <remarks>
 /// Компонента — связная часть расчётных узлов по активным аркам, включая одиночные узлы. Её давления определены,
 /// если в ней есть узел с заданным давлением или, на шаге по времени, волновая труба
-/// (<see cref="WaveTwoPort"/>): характеристики трубы задают давление каждого её конца. Остальным компонентам
-/// на шаге по времени назначается временная опора — узел графа с наименьшим Id, давление которого МГГ не меняет.
-/// Публичный тип границы и заданный расход опоры сохраняются.
+/// (<see cref="WaveTwoPort"/>): характеристики трубы задают давление каждого её конца. Компоненте без них,
+/// отсечённой закрытой аркой (содержащей конец закрытой арки), на шаге по времени назначается временная опора —
+/// узел графа с наименьшим Id, давление которого МГГ не меняет. Публичный тип границы и заданный расход опоры
+/// сохраняются. Остальные компоненты без опоры недопустимы.
 /// </remarks>
 internal sealed class PressureComponents
 {
@@ -36,20 +37,24 @@ internal sealed class PressureComponents
     /// <summary>Находит компоненты по активным аркам и назначает временные опоры.</summary>
     /// <param name="network">Расчётное представление.</param>
     /// <param name="active">Активные (незакрытые) арки представления.</param>
+    /// <param name="closed">Индексы закрытых арок представления.</param>
     /// <param name="dynamicStep">
-    /// Расчёт шага по времени: волновая труба служит опорой своих концов, а группе без опоры назначается временная.
-    /// В стационарном расчёте каждая компонента обязана содержать узел с заданным давлением.
+    /// Расчёт шага по времени: волновая труба служит опорой своих концов, а группе без опоры, отсечённой закрытой
+    /// аркой, назначается временная. В стационарном расчёте каждая компонента обязана содержать узел с заданным
+    /// давлением.
     /// </param>
     /// <returns>Опоры компонент.</returns>
-    /// <remarks>Затраты O(N + M) времени и памяти для N узлов и M активных арок.</remarks>
+    /// <remarks>Затраты O(N + M + K) времени и памяти для N узлов, M активных и K закрытых арок.</remarks>
     /// <exception cref="ArgumentException">
-    /// В представлении нет узлов, в стационарном расчёте в компоненте нет заданного давления либо в отсечённой
-    /// группе нет узла графа.
+    /// В представлении нет узлов, в компоненте нет заданного давления (на шаге по времени — и волновой трубы, и конца
+    /// закрытой арки) либо в отсечённой группе нет узла графа.
     /// </exception>
-    public static PressureComponents Analyze(ComputationalNetwork network, Branch[] active, bool dynamicStep)
+    public static PressureComponents Analyze(ComputationalNetwork network, Branch[] active, int[] closed,
+        bool dynamicStep)
     {
         Guard.IsNotNull(network);
         Guard.IsNotNull(active);
+        Guard.IsNotNull(closed);
         var count = network.NodeCount;
         Guard.IsGreaterThan(count, 0);
 
@@ -110,6 +115,15 @@ internal sealed class PressureComponents
                 if (arc is TwoPortBranch { Element: WaveTwoPort })
                     supported[component[arc.Start]] = supported[component[arc.End]] = true;
 
+        // Only a component cut off by a closed arc may get a temporary reference; it holds an end of that arc.
+        var cut = new bool[supported.Length];
+        if (dynamicStep)
+            foreach (var index in closed)
+            {
+                var arc = network.Branches[index];
+                cut[component[arc.Start]] = cut[component[arc.End]] = true;
+            }
+
         var isReference = new bool[count];
         var groups = new List<(int Start, int End)>();
         var references = new List<int>();
@@ -119,7 +133,7 @@ internal sealed class PressureComponents
                 continue;
             var (start, end) = (starts[c], starts[c + 1]);
             // The first slot holds the lowest index of the component, a graph node if the component has one.
-            if (!dynamicStep)
+            if (!cut[c])
                 throw new ArgumentException(
                     $"В компоненте узла {NodeLabel(network, active, order[start])} нет заданного давления.");
 

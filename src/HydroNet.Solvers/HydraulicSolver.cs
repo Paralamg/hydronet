@@ -166,7 +166,8 @@ public sealed class HydraulicSolver
     /// </param>
     /// <param name="dynamicStep">
     /// Расчёт шага по времени (<see cref="DynamicSolver.Step"/>): компонента с волновой трубой решается без опоры, а
-    /// отсечённой группе без заданного давления и волновых труб назначается временная опора (см. примечания).
+    /// группе без заданного давления и волновых труб, отсечённой закрытой аркой, назначается временная опора
+    /// (см. примечания).
     /// </param>
     /// <remarks>
     /// Алгоритм тот же, что у <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>. Во время итераций
@@ -183,7 +184,8 @@ public sealed class HydraulicSolver
     /// <see cref="ComputationalNetwork.WriteResults"/>; все проверки конечности выполнены здесь.
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// Компонента без опоры давления в стационарном расчёте или несовместимый баланс отсечённой группы на шаге по
+    /// Компонента без опоры давления (в стационарном расчёте — без заданного давления, на шаге по времени — также
+    /// без волновой трубы и не отсечённая закрытой аркой) или несовместимый баланс отсечённой группы на шаге по
     /// времени; остальные причины — как у <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>.
     /// </exception>
     internal void Solve(ComputationalNetwork network, HydraulicOptions options, CancellationToken token,
@@ -202,7 +204,7 @@ public sealed class HydraulicSolver
             if (!ReferenceEquals(_network, network))
                 BindNodes(network);
             SelectBranches(network);
-            var components = PressureComponents.Analyze(network, Arcs, dynamicStep);
+            var components = PressureComponents.Analyze(network, Arcs, _closedIndices, dynamicStep);
             BuildStructure(components);
             (_prepared, _preparedVersion, _preparedDynamic) = (network, network.ClosureVersion, dynamicStep);
         }
