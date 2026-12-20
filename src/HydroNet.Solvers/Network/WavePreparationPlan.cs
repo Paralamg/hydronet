@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using HydroNet.Abstractions.Solvers;
 
 namespace HydroNet.Solvers.Network;
@@ -113,22 +114,59 @@ internal sealed class WavePreparationPlan
             return new(first, pipes, [.. ranges], [.. offsets], Math.Min(degree, offsets.Count - 1));
         }
 
+        private sealed record Failure(int Index, bool SourcesReady, ExceptionDispatchInfo Error);
+
+        private readonly Failure?[] _failures = new Failure?[offsets.Length - 1];
+        private int _rangeLimit;
+
         public void Prepare(CancellationToken token)
         {
-            foreach (var pipe in pipes)
-                pipe.Wave.BeginPreparation();
+            var count = 0;
+            try
+            {
+                for (; count < pipes.Length; count++)
+                    pipes[count].Wave.BeginPreparation();
+            }
+            catch
+            {
+                // Ошибка в предыдущей трубе имеет приоритет над отказом начала подготовки.
+                PreparePrefix(count, token);
+                throw;
+            }
+            PreparePrefix(count, token);
+        }
 
+        private void PreparePrefix(int count, CancellationToken token)
+        {
+            if (count == 0)
+                return;
+
+            _rangeLimit = pipes[count - 1].RangeEnd;
             var options = new ParallelOptions { MaxDegreeOfParallelism = degree, CancellationToken = token };
-            Parallel.For(0, offsets.Length - 1, options, PrepareJob);
+            Failure? failure;
+            try
+            {
+                Parallel.For(0, _failures.Length, options, PrepareJob);
+                token.ThrowIfCancellationRequested();
+                // Задания идут в порядке диапазонов. Все диапазоны левее первого отказа готовы.
+                failure = Array.Find(_failures, static item => item is not null);
+            }
+            finally
+            {
+                Array.Clear(_failures);
+            }
 
             var index = 0;
-            foreach (var pipe in pipes)
+            foreach (var pipe in pipes.AsSpan(0, count))
             {
                 while (index < pipe.RangeEnd)
                 {
-                    var start = ranges[index++].Start;
-                    if (start > 0)
+                    var start = ranges[index].Start;
+                    var failed = failure?.Index == index ? failure : null;
+                    if (start > 0 && failed is not { SourcesReady: false })
                         pipe.Wave.PrepareBoundary(start);
+                    failed?.Error.Throw();
+                    index++;
                 }
                 pipe.Port.SetPreparedEnds(pipe.Wave.FinishPreparation());
             }
@@ -136,10 +174,20 @@ internal sealed class WavePreparationPlan
 
         private void PrepareJob(int job)
         {
-            for (var i = offsets[job]; i < offsets[job + 1]; i++)
+            var end = Math.Min(offsets[job + 1], _rangeLimit);
+            for (var i = offsets[job]; i < end; i++)
             {
                 var range = ranges[i];
-                range.Wave.PrepareRange(range.Start, range.End);
+                var sourcesReady = false;
+                try
+                {
+                    range.Wave.PrepareRange(range.Start, range.End, out sourcesReady);
+                }
+                catch (Exception error)
+                {
+                    _failures[job] = new Failure(i, sourcesReady, ExceptionDispatchInfo.Capture(error));
+                    return;
+                }
             }
         }
     }

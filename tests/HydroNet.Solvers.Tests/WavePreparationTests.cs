@@ -1,3 +1,5 @@
+using HydroNet.Abstractions.Fluids;
+using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Models;
 using HydroNet.Network;
@@ -51,15 +53,110 @@ public class WavePreparationTests
     public void ReinitializeReplacesPlan()
     {
         var solver = new DynamicSolver(new HydraulicSolver());
-        var old = Line(true);
+        var old = ObservedLine(true);
         solver.Initialize(old.Graph, Options(2));
-        var before = Bits(old.Graph, solver);
-        var next = Line(false);
+        var before = old.Pipe.ProfileBits();
+        var state = Bits(old.Graph, solver);
+        var next = ObservedLine();
         solver.Initialize(next.Graph, Options(4));
         next.Outlet.SetBoundary(0);
         solver.Step(solver.TimeStep);
-        Assert.That(Bits(old.Graph, solver)[..^1], Is.EqualTo(before[..^1]));
+        Assert.That(old.Pipe.Preparations, Is.Zero);
+        Assert.That(next.Pipe.Preparations, Is.EqualTo(1));
+        Assert.That(old.Pipe.ProfileBits(), Is.EqualTo(before));
+        Assert.That(Bits(old.Graph, solver)[..^1], Is.EqualTo(state[..^1]));
         Assert.That(solver.Grids, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public void FirstFailureFollowsPipeAndPointOrder()
+    {
+        var firstError = new InvalidOperationException("boundary");
+        var failures = 0;
+        var a = new Probe(8)
+        {
+            OnRange = start =>
+            {
+                if (start > 0)
+                {
+                    Interlocked.Increment(ref failures);
+                    throw new InvalidOperationException("interior");
+                }
+            },
+            OnBoundary = _ => throw firstError
+        };
+        var b = new Probe(4) { OnBegin = () => throw new InvalidOperationException("later pipe") };
+        var plan = WavePreparationPlan.Build([a.Port(), b.Port()], [a.Grid, b.Grid], 2, 1);
+        var thrown = Assert.Catch(() => plan.BeginStep(1, default));
+        Assert.That(thrown, Is.SameAs(firstError));
+        Assert.That(failures, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void SourceFailureSkipsUnreadyBoundary()
+    {
+        var failure = new InvalidOperationException();
+        var probe = new Probe(8)
+        {
+            OnSources = start =>
+            {
+                if (start > 0)
+                    throw failure;
+            }
+        };
+        var plan = WavePreparationPlan.Build([probe.Port()], [probe.Grid], 2, 1);
+        Assert.That(Assert.Catch(() => plan.BeginStep(1, default)), Is.SameAs(failure));
+        Assert.That(probe.Boundaries, Is.Empty);
+    }
+
+    [Test]
+    public void CancelAndRetry() => CheckRetry(true);
+
+    [Test]
+    public void FailSecondInnerStepAndRetry() => CheckRetry(false);
+
+    private static void CheckRetry(bool cancel)
+    {
+        var line = ObservedLine();
+        var clean = ObservedLine();
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var reference = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(line.Graph, Options(2));
+        reference.Initialize(clean.Graph, Options(2));
+        line.Outlet.SetBoundary(0);
+        clean.Outlet.SetBoundary(0);
+        var before = Bits(line.Graph, solver);
+        var profile = line.Pipe.ProfileBits();
+        var duration = 2 * solver.TimeStep;
+        using var source = new CancellationTokenSource();
+        var failure = new InvalidOperationException();
+        line.Pipe.OnRange = start =>
+        {
+            if (start != 0 || line.Pipe.Preparations != 2)
+                return;
+            if (cancel)
+                source.Cancel();
+            else
+                throw failure;
+        };
+
+        var thrown = Assert.Catch(() => solver.Step(duration, token: source.Token));
+        if (cancel)
+        {
+            Assert.That(thrown, Is.TypeOf<OperationCanceledException>());
+            Assert.That(((OperationCanceledException)thrown!).CancellationToken, Is.EqualTo(source.Token));
+        }
+        else
+            Assert.That(thrown, Is.SameAs(failure));
+        Assert.That(line.Pipe.ActiveWorkers, Is.Zero);
+        Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));
+        Assert.That(line.Pipe.ProfileBits(), Is.EqualTo(profile));
+
+        solver.Step(duration);
+        reference.Step(duration);
+        Assert.That(Bits(line.Graph, solver), Is.EqualTo(Bits(clean.Graph, reference)));
+        Assert.That(line.Pipe.ProfileBits(), Is.EqualTo(clean.Pipe.ProfileBits()));
+        Assert.That(WarningBits(solver), Is.EqualTo(WarningBits(reference)));
     }
 
     [Test]
@@ -90,7 +187,7 @@ public class WavePreparationTests
     private static WaveOptions Options(int degree) =>
         new() { MaxSegmentLength = 2, MaxDegreeOfParallelism = degree, WaveSpeedTolerance = 0 };
 
-    private static (Graph Graph, ConsumerModel Outlet) Line(bool mixed)
+    private static (Graph Graph, ConsumerModel Outlet) Line(bool mixed, ObservedPipe? observed = null)
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
@@ -99,11 +196,83 @@ public class WavePreparationTests
         {
             var outlet = ConsumerModel.FromMassFlowRate(i + 2, 10);
             graph.AddNode(outlet);
-            graph.AddArc(WavePipe(i + 10, Horizontal(lengths[i], lengths[i])), 1, i + 2);
+            IPipeArc pipe = lengths[i] == 10000 && observed is not null
+                ? observed
+                : WavePipe(i + 10, Horizontal(lengths[i], lengths[i]));
+            graph.AddArc(pipe, 1, i + 2);
         }
         Bind(graph);
         new HydraulicSolver().Solve(graph, Tight);
         return (graph, (ConsumerModel)graph.Nodes[^1].Model!);
+    }
+
+    private static (Graph Graph, ConsumerModel Outlet, ObservedPipe Pipe) ObservedLine(bool mixed = false)
+    {
+        var pipe = new ObservedPipe(WavePipe(mixed ? 12 : 10, Horizontal(10000, 10000)));
+        var (graph, outlet) = Line(mixed, pipe);
+        return (graph, outlet, pipe);
+    }
+
+    private sealed class ObservedPipe(PipeModel pipe) : IPipeArc, IRangedWaveArc
+    {
+        private IRangedWaveArc _wave = null!;
+        private int _activeWorkers;
+        public int ActiveWorkers => Volatile.Read(ref _activeWorkers);
+        public int Preparations { get; private set; }
+        public Action<int>? OnRange { get; set; }
+        public long[] ProfileBits() =>
+            pipe.Pressures.Concat(pipe.MassFlowRates).Select(BitConverter.DoubleToInt64Bits).ToArray();
+
+        public object CreateCalculation(CalculationKind kind)
+        {
+            var calculation = pipe.CreateCalculation(kind);
+            if (calculation is not IRangedWaveArc wave)
+                return calculation;
+            _wave = wave;
+            return this;
+        }
+
+        public void BeginPreparation()
+        {
+            Preparations++;
+            _wave.BeginPreparation();
+        }
+
+        public void PrepareRange(int start, int end, out bool sourcesReady)
+        {
+            Interlocked.Increment(ref _activeWorkers);
+            try
+            {
+                _wave.PrepareRange(start, end, out sourcesReady);
+                OnRange?.Invoke(start);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeWorkers);
+            }
+        }
+
+        public long Id => pipe.Id;
+        public Flow InletFlow { get => pipe.InletFlow; set => pipe.InletFlow = value; }
+        public Flow OutletFlow { get => pipe.OutletFlow; set => pipe.OutletFlow = value; }
+        public bool HasProfile => pipe.HasProfile;
+        public bool HasWaveProfile => pipe.HasWaveProfile;
+        public IFluidMixture GetOutletMixture(IFluidMixture mixture) => pipe.GetOutletMixture(mixture);
+        public double GetOutletTemperature(double temperature) => pipe.GetOutletTemperature(temperature);
+        public bool IsWave => _wave.IsWave;
+        public bool IsFrozen => _wave?.IsFrozen == true;
+        public bool HasDecoupledEnds => _wave.HasDecoupledEnds;
+        public double EstimateWaveSpeed() => _wave.EstimateWaveSpeed();
+        public WaveGrid Build(double timeStep) => _wave.Build(timeStep);
+        public ISegmentedArc SteadyView => _wave.SteadyView;
+        public void SaveLayer() => _wave.SaveLayer();
+        public void RestoreLayer() => _wave.RestoreLayer();
+        public double CurrentWaveSpeed() => _wave.CurrentWaveSpeed();
+        public void Activate() => _wave.Activate();
+        public WaveEnds PrepareStep() => _wave.PrepareStep();
+        public void CompleteStep(double p, double g, double q, double h) => _wave.CompleteStep(p, g, q, h);
+        public void PrepareBoundary(int point) => _wave.PrepareBoundary(point);
+        public WaveEnds FinishPreparation() => _wave.FinishPreparation();
     }
 
     private sealed class OtherPort(List<string> calls) : ITwoPortArc
@@ -129,15 +298,33 @@ public class WavePreparationTests
             return new WaveTwoPort(graph.Arcs[0].Model!, this);
         }
 
-        public void BeginPreparation() => calls?.Add($"begin {name}");
-        public void PrepareRange(int start, int end)
+        public Action? OnBegin { get; init; }
+        public Action<int>? OnSources { get; init; }
+        public Action<int>? OnRange { get; init; }
+        public Action<int>? OnBoundary { get; init; }
+
+        public void BeginPreparation()
         {
+            OnBegin?.Invoke();
+            calls?.Add($"begin {name}");
+        }
+
+        public void PrepareRange(int start, int end, out bool sourcesReady)
+        {
+            sourcesReady = false;
+            OnSources?.Invoke(start);
+            sourcesReady = true;
+            OnRange?.Invoke(start);
             Starts.Add(start);
             for (var i = start; i < end; i++)
                 Interlocked.Increment(ref Visits[i]);
         }
 
-        public void PrepareBoundary(int point) => Boundaries.Add(point);
+        public void PrepareBoundary(int point)
+        {
+            OnBoundary?.Invoke(point);
+            Boundaries.Add(point);
+        }
 
         public WaveEnds FinishPreparation()
         {

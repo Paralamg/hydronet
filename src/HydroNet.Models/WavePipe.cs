@@ -281,7 +281,7 @@ internal sealed class WavePipe : IRangedWaveArc
     {
         BeginPreparation();
         if (_cells > 0)
-            PrepareRange(0, _cells);
+            PrepareRange(0, _cells, out _);
         return FinishPreparation();
     }
 
@@ -293,8 +293,9 @@ internal sealed class WavePipe : IRangedWaveArc
     }
 
     /// <inheritdoc/>
-    public void PrepareRange(int start, int end)
+    public void PrepareRange(int start, int end, out bool sourcesReady)
     {
+        sourcesReady = false;
         Guard.IsInRange(start, 0, _cells);
         Guard.IsInRange(end, start + 1, _cells + 1);
         for (var k = start; k < end; k++)
@@ -303,6 +304,7 @@ internal sealed class WavePipe : IRangedWaveArc
             (_endSources[k], _endSlopes[k]) = Source(k, _massFlowRates[k + 1]);
         }
 
+        sourcesReady = true;
         for (var i = start + 1; i < end; i++)
             WriteInterior(i);
     }
