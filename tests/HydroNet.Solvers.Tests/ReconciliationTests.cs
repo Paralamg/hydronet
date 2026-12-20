@@ -18,7 +18,9 @@ namespace HydroNet.Solvers.Tests;
 /// and the per-segment speeds (this moves them from the deab317 values by up to 2.6e4 Pa and 4.7 kg/s). The valve
 /// scenario was recorded once more when the wave calculation started from the discrete equilibrium of the wave grids
 /// (a shift of 4e-5 Pa; on grids equal to the geometry the steady profile of the pump line already is that
-/// equilibrium).
+/// equilibrium). Both transient scenarios were recorded again when the interior points of the method of
+/// characteristics started solving the trapezoid friction exactly with λ frozen at a predicted flow (a shift of up to
+/// 1.2e4 Pa in the pump line and 6.2e3 Pa in the valve scenario).
 /// Set the environment variable <c>HYDRONET_RECORD_RECONCILIATION</c> to a directory to write
 /// fresh files there instead of comparing.
 /// </remarks>

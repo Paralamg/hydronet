@@ -31,6 +31,7 @@ internal sealed class WavePipe : IWaveArc
     private double[] _coordinates = [];
     private double[] _heights = [];
     private IFluidState[] _cellStates = [];
+    private double[] _staticSources = [];
     private double[] _pressures = [];
     private double[] _massFlowRates = [];
     private double[] _workPressures = [];
@@ -199,6 +200,9 @@ internal sealed class WavePipe : IWaveArc
         _coordinates = coordinates;
         _heights = heights;
         _cellStates = states;
+        _staticSources = new double[cells];
+        for (var k = 0; k < cells; k++)
+            _staticSources[k] = Source(k, 0).Value;
         _pressures = pressures;
         _massFlowRates = flows;
         _workPressures = new double[points];
@@ -244,10 +248,7 @@ internal sealed class WavePipe : IWaveArc
         _isPrepared = false;
         for (var i = 1; i < _cells; i++)
         {
-            var (forward, left) = Forward(i);
-            var (backward, right) = Backward(i);
-            var flow = (forward - backward) / (left + right);
-            var pressure = (right * forward + left * backward) / (left + right);
+            var (pressure, flow) = Interior(i);
             if (!double.IsFinite(pressure) || pressure <= 0 || !double.IsFinite(flow))
                 throw new InvalidOperationException(
                     $"В точке {i} волновой трубы {_pipe.Id} получено недопустимое давление {pressure} Па или расход {flow} кг/с.");
@@ -295,6 +296,42 @@ internal sealed class WavePipe : IWaveArc
             (c.InletFlow * m.Rhs - m.InletFlow * c.Rhs) / det,
             (-c.InletFlow * m.InletPressure + m.InletFlow * c.InletPressure) / det,
             (-c.InletFlow * m.OutletPressure + m.InletFlow * c.OutletPressure) / det);
+    }
+
+    // Interior point: predictor with the new-point friction linearized about the accepted flow, then the
+    // trapezoid solved exactly for m with λ frozen at the predicted flow (m + K m|m| = q).
+    private (double Pressure, double Flow) Interior(int i)
+    {
+        var wave = _waveSpeed / _area;
+        var half = 0.5 * _timeStep;
+        var footForward = _massFlowRates[i - 1];
+        var footBackward = _massFlowRates[i + 1];
+        var accepted = _massFlowRates[i];
+        var plus = _pressures[i - 1] + wave * (footForward + half * Source(i - 1, footForward).Value);
+        var minus = _pressures[i + 1] - wave * (footBackward + half * Source(i, footBackward).Value);
+        var (source1, slope1) = Source(i - 1, accepted);
+        var (source2, slope2) = Source(i, accepted);
+        var forward = plus + wave * half * (source1 - slope1 * accepted);
+        var backward = minus - wave * half * (source2 - slope2 * accepted);
+        var left = wave * (1 - half * slope1);
+        var right = wave * (1 - half * slope2);
+        if (!double.IsFinite(left) || left <= 0 || !double.IsFinite(right) || right <= 0)
+            throw new InvalidOperationException(
+                $"Сопротивление характеристики в точке {i} волновой трубы {_pipe.Id} недопустимо.");
+        var predicted = (forward - backward) / (left + right);
+        var square = predicted * Math.Abs(predicted);
+        if (square == 0)
+            return ((right * forward + left * backward) / (left + right), predicted);
+
+        var static1 = _staticSources[i - 1];
+        var static2 = _staticSources[i];
+        var k1 = (Source(i - 1, predicted).Value - static1) / square;
+        var k2 = (Source(i, predicted).Value - static2) / square;
+        var friction = -half * (k1 + k2) / 2;
+        var q = ((plus - minus) / wave + half * (static1 + static2)) / 2;
+        var flow = friction > 0 ? 2 * q / (1 + Math.Sqrt(1 + 4 * friction * Math.Abs(q))) : q;
+        var pressure = plus - wave * (flow - half * (static1 + k1 * flow * Math.Abs(flow)));
+        return (pressure, flow);
     }
 
     // C+ characteristic into point `point` from point - 1 over cell point - 1 (Cr = 1: the foot is the neighbour).
