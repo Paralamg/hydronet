@@ -26,6 +26,8 @@ internal sealed class ComputationalNetwork
     private readonly List<ModelBranch> _modelBranches = [];
     private readonly List<SegmentedPipe> _pipes = [];
     private readonly List<SegmentedTwoPort> _steadyPipes = [];
+    private readonly List<bool> _closed = [];
+    private readonly List<(int Branch, IClosableArc Arc)> _closables = [];
 
     private ComputationalNetwork(Graph graph) => Graph = graph;
 
@@ -71,6 +73,40 @@ internal sealed class ComputationalNetwork
     /// <param name="b">Индекс арки.</param>
     public double BranchOutletFlow(int b) => _branchOutletFlows[b];
 
+    /// <summary>
+    /// Показывает, что арка закрыта (<see cref="IClosableArc.IsClosed"/>) в режиме, запомненном при добавлении арки
+    /// или последнем <see cref="RefreshClosures"/>.
+    /// </summary>
+    /// <param name="b">Индекс арки.</param>
+    internal bool IsClosed(int b) => _closed[b];
+
+    /// <summary>
+    /// Версия режима закрытия арок: растёт при каждой смене режима в <see cref="RefreshClosures"/>. Структура
+    /// узловой системы, построенная для этого представления и этой версии, действительна.
+    /// </summary>
+    internal long ClosureVersion { get; private set; }
+
+    /// <summary>Перечитывает режим закрытия арок из их моделей <see cref="IClosableArc"/>.</summary>
+    /// <remarks>
+    /// Если режим хотя бы одной арки изменился, <see cref="ClosureVersion"/> увеличивается на единицу. Затраты O(K)
+    /// для K арок с закрываемой моделью.
+    /// </remarks>
+    internal void RefreshClosures()
+    {
+        var changed = false;
+        foreach (var (branch, arc) in _closables)
+        {
+            var closed = arc.IsClosed;
+            if (closed == _closed[branch])
+                continue;
+            _closed[branch] = closed;
+            changed = true;
+        }
+
+        if (changed)
+            ClosureVersion++;
+    }
+
     /// <summary>Возвращает индекс расчётного узла для узла графа.</summary>
     /// <param name="node">Узел графа.</param>
     /// <exception cref="ArgumentException">Узел не принадлежит графу.</exception>
@@ -105,6 +141,10 @@ internal sealed class ComputationalNetwork
         _branches.Add(branch);
         _branchFlows.Add(inletFlow);
         _branchOutletFlows.Add(outletFlow);
+        var closable = branch is ModelBranch { Model: IClosableArc arc } ? arc : null;
+        _closed.Add(closable?.IsClosed ?? false);
+        if (closable is not null)
+            _closables.Add((_branches.Count - 1, closable));
         if (branch is ModelBranch model)
         {
             _modelArcs.Add((model.ArcId, model.Model));

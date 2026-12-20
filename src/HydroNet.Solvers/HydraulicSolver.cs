@@ -18,9 +18,12 @@ public sealed class HydraulicSolver
 
     /// <summary>
     /// Представление, для которого шаблон, разложение и рабочие массивы построены и проверены (связь узлов со
-    /// заданным давлением); повторный расчёт того же представления их переиспользует.
+    /// заданным давлением); повторный расчёт того же представления в том же режиме закрытия их переиспользует.
     /// </summary>
     private ComputationalNetwork? _prepared;
+
+    /// <summary>Версия режима закрытия (<see cref="ComputationalNetwork.ClosureVersion"/>) структуры <see cref="_prepared"/>.</summary>
+    private long _preparedVersion;
 
     /// <summary>
     /// Активные арки расчётного представления в порядке добавления: все, кроме закрытых (<see cref="IClosableArc"/>).
@@ -54,7 +57,7 @@ public sealed class HydraulicSolver
     /// <summary>Вектор заданных массовых расходов в кг/с в порядке <see cref="NodesWithKnownFlow"/>. Подача в сеть положительна.</summary>
     private double[] NodeFlowRateFromFlowRate { get; set; } = [];
 
-    /// <summary>Узловая система с шаблоном, построенным в <see cref="Initialize"/>.</summary>
+    /// <summary>Узловая система с шаблоном, построенным в <see cref="InitializeBranches"/>.</summary>
     private NodalSystem? _system;
 
     /// <summary>Решатель узловой системы по независимым блокам шаблона.</summary>
@@ -72,7 +75,10 @@ public sealed class HydraulicSolver
     /// <summary>Линеаризации концевых расходов всех арок текущей итерации.</summary>
     private PortLinearization[] _ports = [];
 
-    /// <summary>Рабочие массивы итерации, созданные в <see cref="Initialize"/>: итерации МГГ памяти не выделяют.</summary>
+    /// <summary>
+    /// Рабочие массивы итерации, созданные в <see cref="Initialize"/> и <see cref="InitializeBranches"/>: итерации МГГ
+    /// памяти не выделяют.
+    /// </summary>
     private double[] _balance = [], _rightSide = [], _pressureCorrection = [], _inletCorrection = [], _outletCorrection = [];
 
     /// <summary>Компенсированные суммы расходов по расчётным узлам; обнуляются перед каждым использованием.</summary>
@@ -151,7 +157,9 @@ public sealed class HydraulicSolver
     /// <see cref="ModelBranch"/> пишут состояния своих моделей; остальные состояния графа здесь не меняются. При
     /// ошибке или отмене состояния моделей <see cref="ModelBranch"/> восстанавливаются.
     /// Шаблон узловой матрицы, анализ блочного решателя и рабочие массивы строятся при первом расчёте
-    /// представления и переиспользуются при повторных: итерации памяти не выделяют. Результат в граф пишет
+    /// представления и переиспользуются при повторных: итерации памяти не выделяют. При смене режима закрытия
+    /// (<see cref="ComputationalNetwork.ClosureVersion"/>) того же представления заново строятся только активные
+    /// арки, шаблон, разбиение на блоки и рабочие массивы арок за O(N + M log M). Результат в граф пишет
     /// <see cref="ComputationalNetwork.WriteResults"/>; все проверки конечности выполнены здесь.
     /// </remarks>
     internal void Solve(ComputationalNetwork network, HydraulicOptions options, CancellationToken token,
@@ -160,14 +168,18 @@ public sealed class HydraulicSolver
         token.ThrowIfCancellationRequested();
         ValidateOptions(options);
 
-        // The structure depends only on the topology and the boundary types, which a network keeps for its whole
-        // life (RefreshBoundaries rejects a changed type), so repeated steps reuse the template and the analysis.
-        if (!ReferenceEquals(_prepared, network))
+        // The structure depends on the topology and the boundary types, which a network keeps for its whole life
+        // (RefreshBoundaries rejects a changed type), and on the closure mode. Repeated steps in one mode reuse the
+        // template and the analysis; a new mode of the same network rebuilds only what depends on the active arcs.
+        if (!ReferenceEquals(_prepared, network) || _preparedVersion != network.ClosureVersion)
         {
             _prepared = null;
-            Initialize(network);
+            if (ReferenceEquals(_network, network))
+                InitializeBranches();
+            else
+                Initialize(network);
             CheckPressureBoundaries();
-            _prepared = network;
+            (_prepared, _preparedVersion) = (network, network.ClosureVersion);
         }
 
         foreach (var branch in Arcs)
@@ -587,8 +599,11 @@ public sealed class HydraulicSolver
         return new PortLinearization(predicted, predicted, byStart, byEnd, byStart, byEnd, Math.Abs(law.Factor));
     }
 
-    /// <summary>Узловая система последнего <see cref="Initialize"/>; для тестов.</summary>
+    /// <summary>Узловая система последней построенной структуры (<see cref="InitializeBranches"/>); для тестов.</summary>
     internal NodalSystem? System => _system;
+
+    /// <summary>Число независимых блоков линейного решателя последней построенной структуры; для тестов.</summary>
+    internal int BlockCount => _linearSolver?.BlockCount ?? 0;
 
     private double InverseFlowDerivative(int index, LawBranch arc, ArcParameters law, HydraulicOptions options)
     {
@@ -828,8 +843,8 @@ public sealed class HydraulicSolver
     /// </summary>
     /// <param name="network">Расчётное представление графа.</param>
     /// <remarks>
-    /// Режим закрытия арок читается здесь (<see cref="SelectBranches"/>): закрытые арки не входят в шаблон узловой
-    /// матрицы. Время и дополнительная память пропорциональны числу расчётных узлов и арок.
+    /// Арки и всё, что от них зависит, строит <see cref="InitializeBranches"/> по текущему режиму закрытия
+    /// представления. Время и дополнительная память пропорциональны числу расчётных узлов и арок.
     /// </remarks>
     internal void Initialize(ComputationalNetwork network)
     {
@@ -848,7 +863,6 @@ public sealed class HydraulicSolver
 
         _network = network;
         NodesCount = network.NodeCount;
-        SelectBranches(network);
         NodesWithKnownFlow = [.. nodesWithKnownFlow];
         _knownFlowRows = knownFlowRows;
 
@@ -858,12 +872,25 @@ public sealed class HydraulicSolver
         _balance = new double[NodesWithKnownFlowCount];
         _rightSide = new double[NodesWithKnownFlowCount];
         _pressureCorrection = new double[NodesWithKnownFlowCount];
-        _inletCorrection = new double[ArcsCount];
-        _outletCorrection = new double[ArcsCount];
         _sums = new CompensatedSum[NodesCount];
         _reactions = new double[NodesCount];
+        InitializeBranches();
+    }
 
-        _system = new NodalSystem(knownFlowRows, NodesWithKnownFlowCount, Arcs);
+    /// <summary>
+    /// Выбирает активные арки по текущему режиму закрытия представления <see cref="_network"/> и строит шаблон
+    /// узловой матрицы, разбиение на блоки и рабочие массивы арок.
+    /// </summary>
+    /// <remarks>
+    /// Узлы и их строки (<see cref="Initialize"/>) не меняются. Закрытые арки не входят в шаблон. Затраты
+    /// O(N + M log M), как у построения <see cref="NodalSystem"/>.
+    /// </remarks>
+    private void InitializeBranches()
+    {
+        SelectBranches(_network!);
+        _inletCorrection = new double[ArcsCount];
+        _outletCorrection = new double[ArcsCount];
+        _system = new NodalSystem(_knownFlowRows, NodesWithKnownFlowCount, Arcs);
         _linearSolver = new SparseBlockSolver(_system.RowCount, _system.RowPointers, _system.Columns);
         _inletFlows = new double[ArcsCount];
         _outletFlows = new double[ArcsCount];
@@ -875,13 +902,13 @@ public sealed class HydraulicSolver
     /// Выбирает активные арки в исходном порядке и запоминает индексы активных и закрытых арок представления.
     /// </summary>
     /// <param name="network">Расчётное представление графа.</param>
-    /// <remarks>Закрыта арка модели <see cref="IClosableArc"/> с <see cref="IClosableArc.IsClosed"/>. Затраты O(M).</remarks>
+    /// <remarks>Режим закрытия читается из маски <see cref="ComputationalNetwork.IsClosed"/>. Затраты O(M).</remarks>
     private void SelectBranches(ComputationalNetwork network)
     {
         var branches = network.Branches;
         var closed = 0;
-        foreach (var branch in branches)
-            if (IsClosed(branch))
+        for (var index = 0; index < branches.Count; index++)
+            if (network.IsClosed(index))
                 closed++;
 
         var arcs = new Branch[branches.Count - closed];
@@ -891,7 +918,7 @@ public sealed class HydraulicSolver
         for (var index = 0; index < branches.Count; index++)
         {
             var branch = branches[index];
-            if (IsClosed(branch))
+            if (network.IsClosed(index))
             {
                 closedIndices[shut++] = index;
                 continue;
@@ -905,8 +932,6 @@ public sealed class HydraulicSolver
         _activeIndices = activeIndices;
         _closedIndices = closedIndices;
     }
-
-    private static bool IsClosed(Branch branch) => branch is ModelBranch { Model: IClosableArc { IsClosed: true } };
 
     private static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)
     {

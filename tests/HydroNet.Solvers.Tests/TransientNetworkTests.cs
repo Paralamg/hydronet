@@ -289,8 +289,12 @@ public class TransientNetworkTests
         Assert.That(Math.Abs(line.Pump.SolveHydraulic().Factor), Is.LessThan(1e-4));
     }
 
-    /// <summary>Producer — wave pipe — valve — wave pipe — pressure consumer.</summary>
-    private static (Graph Graph, PipeModel Upstream, ValveModel Valve, PipeModel Downstream) ValveBetweenPipes(double resistance)
+    /// <summary>
+    /// Producer — wave pipe — valve — wave pipe — pressure consumer; with <paramref name="bypass"/>, a second valve 21 of
+    /// the same resistance in parallel to the first one, returned as <c>graph.Arcs[3].Model</c>.
+    /// </summary>
+    private static (Graph Graph, PipeModel Upstream, ValveModel Valve, PipeModel Downstream) ValveBetweenPipes(double resistance,
+        bool bypass = false)
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
@@ -303,9 +307,91 @@ public class TransientNetworkTests
         graph.AddArc(upstream, 1, 2);
         graph.AddArc(valve, 2, 3);
         graph.AddArc(downstream, 3, 4);
+        if (bypass)
+            graph.AddArc(new ValveModel(21, Diameter, resistance), 2, 3);
         Bind(graph);
         new HydraulicSolver().Solve(graph, Tight);
         return (graph, upstream, valve, downstream);
+    }
+
+    // Closes the valve between two long wave pipes and opens it again on one solver. Without a bypass the closure splits
+    // the two free nodes into two pressure blocks; the open bypass keeps one block and carries the whole flow. The
+    // first closed layer is the valve step of ValveResistanceStep with the new flow equal to the bypass flow.
+    [TestCase(false, TestName = "ValveClosureBetweenPipes_NoBypass")]
+    [TestCase(true, TestName = "ValveClosureBetweenPipes_Bypass")]
+    public void ValveClosureBetweenPipes(bool bypass)
+    {
+        // ξ = 3000 keeps the flow and thus the closing jump moderate.
+        var (graph, upstream, valve, downstream) = ValveBetweenPipes(3000, bypass);
+        var hydraulic = new HydraulicSolver();
+        var solver = new DynamicSolver(hydraulic);
+        solver.InitializeOnGeometryGrid(graph);
+        var dt = SafeStep(solver);
+        var n = upstream.SegmentCount;
+
+        solver.Step(dt, Tight);
+        Assert.That(hydraulic.BlockCount, Is.EqualTo(1), "open valve");
+        var g0 = upstream.OutletFlow.MassFlowRate;
+        var up0 = upstream.Pressures.ToArray();
+        var down0 = downstream.Pressures.ToArray();
+
+        valve.IsClosed = true;
+        solver.Step(dt, Tight);
+        var bypassFlow = bypass ? graph.Arcs[3].Model!.InletFlow.MassFlowRate : 0;
+        var rise = upstream.Pressures[^1] - up0[^1];
+        var fall = down0[0] - downstream.Pressures[0];
+        TestContext.Out.WriteLine($"G0 = {g0:G8} kg/s, bypass {bypassFlow:G8} kg/s, rise {rise:G6} Pa, fall {fall:G6} Pa");
+        Assert.That(hydraulic.BlockCount, Is.EqualTo(bypass ? 1 : 2));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.Zero);
+        Assert.That(valve.OutletFlow.MassFlowRate, Is.Zero);
+        Assert.That(valve.InletFlow.Pressure, Is.EqualTo(upstream.OutletFlow.Pressure));
+        Assert.That(valve.OutletFlow.Pressure, Is.EqualTo(downstream.InletFlow.Pressure));
+        Assert.That(upstream.OutletFlow.MassFlowRate, Is.EqualTo(bypassFlow).Within(1e-9));
+        Assert.That(downstream.InletFlow.MassFlowRate, Is.EqualTo(bypassFlow).Within(1e-9));
+        var (cu, cd) = (SegmentSpeeds(upstream, Diameter, Wall)[^1], SegmentSpeeds(downstream, Diameter, Wall)[0]);
+        var (ru, rd) = (CharacteristicResistance(upstream, n - 1, cu, g0, dt, Diameter),
+            CharacteristicResistance(downstream, 0, cd, g0, dt, Diameter));
+        Assert.That(rise, Is.EqualTo(ru * (g0 - bypassFlow)).Within(0.01 * rise));
+        Assert.That(fall, Is.EqualTo(rd * (g0 - bypassFlow)).Within(0.01 * fall));
+
+        // Another step in the same mode reuses the structure.
+        var closedSystem = hydraulic.System;
+        solver.Step(dt, Tight);
+        Assert.That(hydraulic.System, Is.SameAs(closedSystem));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.Zero);
+
+        valve.IsClosed = false;
+        solver.Step(dt, Tight);
+        Assert.That(hydraulic.System, Is.Not.SameAs(closedSystem));
+        Assert.That(hydraulic.BlockCount, Is.EqualTo(1));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.GreaterThan(0));
+        Assert.That(upstream.OutletFlow.MassFlowRate,
+            Is.EqualTo(valve.InletFlow.MassFlowRate + (bypass ? graph.Arcs[3].Model!.InletFlow.MassFlowRate : 0)).Within(1e-9));
+        Assert.That(Math.Abs(valve.SolveHydraulic().Factor), Is.LessThan(1e-4));
+    }
+
+    // Two parallel valves swap their states in one command: the number of closed arcs stays the same, yet the active
+    // path changes and the structure must follow it.
+    [Test]
+    public void SwapParallelValves()
+    {
+        var (graph, upstream, first, downstream) = ValveBetweenPipes(3000, bypass: true);
+        var second = (ValveModel)graph.Arcs[3].Model!;
+        second.IsClosed = true;
+        var solver = Start(graph);
+        var dt = SafeStep(solver);
+        solver.Step(dt, Tight);
+        Assert.That(second.InletFlow.MassFlowRate, Is.Zero);
+        Assert.That(first.InletFlow.MassFlowRate, Is.GreaterThan(0));
+
+        (first.IsClosed, second.IsClosed) = (true, false);
+        solver.Step(dt, Tight);
+        Assert.That(first.OutletFlow.MassFlowRate, Is.Zero);
+        Assert.That(first.InletFlow.MassFlowRate, Is.Zero);
+        Assert.That(second.InletFlow.MassFlowRate, Is.GreaterThan(0));
+        Assert.That(upstream.OutletFlow.MassFlowRate, Is.EqualTo(second.InletFlow.MassFlowRate).Within(1e-9));
+        Assert.That(downstream.InletFlow.MassFlowRate, Is.EqualTo(second.OutletFlow.MassFlowRate).Within(1e-9));
+        Assert.That(Math.Abs(second.SolveHydraulic().Factor), Is.LessThan(1e-4));
     }
 
     [Test]
