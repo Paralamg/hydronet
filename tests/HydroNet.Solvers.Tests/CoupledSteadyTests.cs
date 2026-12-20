@@ -442,7 +442,7 @@ public class CoupledSteadyTests
         public long Id => pipe.Id;
         public Flow InletFlow { get => pipe.InletFlow; set => pipe.InletFlow = value; }
         public Flow OutletFlow { get => pipe.OutletFlow; set => pipe.OutletFlow = value; }
-        public ArcParameters SolveHydraulic() => pipe.SolveHydraulic();
+        public ArcParameters SolveHydraulic() => pipe.SolveSingleSegment();
         public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
         public double GetOutletTemperature(double inletTemperature)
         {

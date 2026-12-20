@@ -1,0 +1,20 @@
+namespace HydroNet.Solvers;
+
+/// <summary>Параметры волнового расчёта <see cref="DynamicSolver"/>.</summary>
+public sealed record WaveOptions
+{
+    /// <summary>
+    /// Наибольшая длина ячейки волновой сетки Δx_max на всю сеть, м; положительная и конечная. Задаёт точность:
+    /// внутренний шаг Δt = 1/k с выбирается так, что ячейка самой быстрой трубы c_max·Δt не длиннее этого значения.
+    /// </summary>
+    public required double MaxSegmentLength { get; init; }
+
+    /// <summary>
+    /// Относительное отклонение скорости волны при текущем давлении от замороженной, выше которого труба попадает
+    /// в предупреждения после шага; неотрицательное и конечное.
+    /// </summary>
+    public double WaveSpeedTolerance { get; init; } = 0.01;
+
+    /// <summary>Допуски МГГ для стационарного прохода, находящего начальное равновесие волновых сеток.</summary>
+    public HydraulicOptions Hydraulic { get; init; } = new();
+}

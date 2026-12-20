@@ -1,73 +1,128 @@
 namespace HydroNet.Abstractions.Solvers;
 
-/// <summary>Замыкания концов волновой дуги на шаг по времени: инварианты характеристик и линейные сопротивления.</summary>
-/// <param name="InletInvariant">
-/// Инвариант C⁻₀ на входе, Па: давление узла A′, к которому ведёт входная арка A → A′.
-/// </param>
-/// <param name="InletResistance">Сопротивление входной арки R = c₀/S, Па·с/кг.</param>
-/// <param name="OutletInvariant">
-/// Инвариант C⁺_N на выходе, Па: давление узла B′, от которого ведёт выходная арка B′ → B.
-/// </param>
-/// <param name="OutletResistance">Сопротивление выходной арки R = c_{N−1}/S, Па·с/кг.</param>
+/// <summary>
+/// Линейный закон концов волновой дуги на внутренний шаг: массовые расходы концов как функции давлений концов,
+/// G_вх = <see cref="InletFlow"/> + <see cref="InletByInlet"/>·p_вх + <see cref="InletByOutlet"/>·p_вых и
+/// G_вых = <see cref="OutletFlow"/> + <see cref="OutletByInlet"/>·p_вх + <see cref="OutletByOutlet"/>·p_вых.
+/// </summary>
+/// <param name="InletFlow">Свободный член расхода входа, кг/с.</param>
+/// <param name="InletByInlet">∂G_вх/∂p_вх, кг/(с·Па).</param>
+/// <param name="InletByOutlet">∂G_вх/∂p_вых, кг/(с·Па); ноль у дуги с развязанными концами.</param>
+/// <param name="OutletFlow">Свободный член расхода выхода, кг/с.</param>
+/// <param name="OutletByInlet">∂G_вых/∂p_вх, кг/(с·Па); ноль у дуги с развязанными концами.</param>
+/// <param name="OutletByOutlet">∂G_вых/∂p_вых, кг/(с·Па).</param>
 /// <remarks>
-/// Законы концевых арок: p_вх − C⁻₀ = R_вх·G_вх и C⁺_N − p_вых = R_вых·G_вых, где массовые расходы G, кг/с,
-/// положительны от начала дуги к концу.
+/// Закон точный на шаге: трение в новом слое разложено около расхода принятого слоя, поэтому сеть из волновых
+/// дуг линейна. Массовые расходы положительны от начала дуги к концу, давления абсолютные.
 /// </remarks>
-public readonly record struct WaveClosures(
-    double InletInvariant,
-    double InletResistance,
-    double OutletInvariant,
-    double OutletResistance);
+public readonly record struct WaveEnds(
+    double InletFlow,
+    double InletByInlet,
+    double InletByOutlet,
+    double OutletFlow,
+    double OutletByInlet,
+    double OutletByOutlet);
 
-/// <summary>Дуга, которая на шаге по времени считается методом характеристик на двух слоях профиля.</summary>
+/// <summary>Сетка волновой трубы, построенная под внутренний шаг волнового расчёта.</summary>
+/// <param name="ArcId">Идентификатор дуги.</param>
+/// <param name="WaveSpeed">Замороженная скорость волны c трубы, м/с.</param>
+/// <param name="SegmentLength">Длина ячейки метода характеристик cΔt, м.</param>
+/// <param name="CharacteristicSegments">Число ячеек метода характеристик N.</param>
+/// <param name="RemainderLength">Длина сегмента Прейсмана (остатка или всей короткой трубы), м; ноль, если его нет.</param>
+public sealed record WaveGrid(long ArcId, double WaveSpeed, double SegmentLength, int CharacteristicSegments,
+    double RemainderLength);
+
+/// <summary>
+/// Волновая расчётная труба: метод характеристик с трением по трапеции на ячейках cΔt (Cr = 1) и, если длина не
+/// кратна ячейке, сегмент Прейсмана; два слоя профиля и замороженные свойства среды.
+/// </summary>
 /// <remarks>
-/// Принятый слой — давления и расходы, на которых закончился последний успешный шаг. Рабочий слой заполняет
-/// <see cref="PrepareStep"/>; <see cref="CompleteStep"/> дописывает в него концы и обменивает слои. Если шаг
-/// сети отклонён между этими вызовами, принятый слой не изменён, а рабочий перезапишется при следующей
-/// попытке. Давления абсолютные, Па; массовый расход, кг/с, положителен от начала дуги к концу.
+/// Порядок: <see cref="EstimateWaveSpeed"/> → <see cref="Build"/> → <see cref="Activate"/> → шаги
+/// (<see cref="PrepareStep"/> → решение сети → <see cref="CompleteStep"/>)*. Принятый слой — давления и расходы
+/// последнего успешного шага. <see cref="PrepareStep"/> заполняет рабочий слой, <see cref="CompleteStep"/>
+/// дописывает концы и обменивает слои; если шаг сети отклонён между ними, принятый слой не изменён. Давления
+/// абсолютные, Па; массовый расход, кг/с, положителен от начала дуги к концу.
 /// </remarks>
 public interface IWaveArc
 {
     /// <summary>Показывает, что дуга считается волновой моделью на шаге по времени.</summary>
     bool IsWave { get; }
 
-    /// <summary>
-    /// Показывает, что свойства заморожены успешным <see cref="FreezeProperties"/> и дуга готова к шагам.
-    /// </summary>
+    /// <summary>Показывает, что труба построена, активна и готова к шагам.</summary>
     /// <remarks>
     /// Пока значение <see langword="true"/>, откат профиля выполняют два слоя дуги, а не снимки стационарного
-    /// профиля. Новый стационарный профиль или его очистка снимает заморозку.
+    /// профиля. Новый стационарный профиль описания трубы, его очистка или активация другой волновой расчётной
+    /// трубы того же описания снимает это состояние.
     /// </remarks>
     bool IsFrozen { get; }
 
     /// <summary>
-    /// Замораживает свойства среды и скорость волны по сегментам текущего профиля и делает его принятым слоем.
+    /// Возвращает скорость волны c трубы при среднем давлении текущего профиля описания, м/с. Если профиль описания
+    /// — принятый слой активной волновой трубы, возвращает её замороженную c: сетка трубы при том же шаге не
+    /// меняется. Ничего не меняет.
     /// </summary>
-    /// <remarks>Повторный вызов замораживает свойства заново по текущему принятому слою.</remarks>
     /// <exception cref="InvalidOperationException">
-    /// Профиль не задан, дуга не волновая или волновая модель недопустима для среды и стенки.
+    /// Профиль не задан, нет состава или модели среды, или волновая модель недопустима для среды и стенки.
     /// </exception>
-    void FreezeProperties();
-
-    /// <summary>Возвращает наибольший шаг по времени, допустимый условием Куранта для принятого слоя, с.</summary>
-    /// <exception cref="InvalidOperationException">Свойства не заморожены.</exception>
-    double GetMaxTimeStep();
+    double EstimateWaveSpeed();
 
     /// <summary>
-    /// Считает внутренние точки нового слоя в рабочий буфер и возвращает замыкания концов. Принятый слой не меняется.
+    /// Строит сетку под шаг Δt, замораживает свойства среды по сегментам и переносит на сетку профиль описания как
+    /// принятый слой. Источником профиля описания труба не становится до <see cref="Activate"/>.
     /// </summary>
-    /// <param name="timeStep">Шаг по времени Δt, с; положительный и не больше <see cref="GetMaxTimeStep"/>.</param>
-    /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен, неположителен или превышает допустимый.</exception>
-    /// <exception cref="InvalidOperationException">
-    /// Свойства не заморожены, либо в новом слое неположительное или неконечное давление или неконечный расход.
-    /// </exception>
-    WaveClosures PrepareStep(double timeStep);
+    /// <param name="timeStep">Внутренний шаг Δt, с, положительный и конечный.</param>
+    /// <returns>Построенная сетка.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен или неположителен.</exception>
+    /// <exception cref="InvalidOperationException">Как у <see cref="EstimateWaveSpeed"/>.</exception>
+    WaveGrid Build(double timeStep);
 
-    /// <summary>Записывает значения концов в рабочий слой и делает его принятым.</summary>
+    /// <summary>
+    /// Стационарное представление построенной трубы: сегменты её сетки (ячейки МХ и сегмент Прейсмана) с законами
+    /// при замороженных свойствах. Стационарное решение на этих сегментах — точное равновесие волновой схемы.
+    /// <see cref="ISegmentedArc.SetSteadyProfile"/> пишет принятый слой трубы, а не профиль описания;
+    /// <see cref="ISegmentedArc.ClearProfile"/> не поддерживается.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Труба не построена.</exception>
+    ISegmentedArc SteadyView { get; }
+
+    /// <summary>Запоминает копию принятого слоя (давления и расходы точек сетки).</summary>
+    /// <exception cref="InvalidOperationException">Труба не построена.</exception>
+    void SaveLayer();
+
+    /// <summary>
+    /// Возвращает принятый слой к копии последнего <see cref="SaveLayer"/>; подготовленный шаг отменяется.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Слой не сохранён.</exception>
+    void RestoreLayer();
+
+    /// <summary>
+    /// Скорость волны при среднем давлении принятого слоя, м/с; для сравнения с замороженной c сетки.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Труба не построена.</exception>
+    double CurrentWaveSpeed();
+
+    /// <summary>Делает построенную трубу источником профиля описания.</summary>
+    /// <exception cref="InvalidOperationException">Труба не построена.</exception>
+    void Activate();
+
+    /// <summary>Концы развязаны: есть хотя бы одна ячейка метода характеристик. Определено после <see cref="Build"/>.</summary>
+    bool HasDecoupledEnds { get; }
+
+    /// <summary>
+    /// Считает внутренние точки нового слоя в рабочий буфер и возвращает закон концов. Принятый слой не меняется.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// Труба не активна, либо в новом слое неположительное или неконечное давление или неконечный расход.
+    /// </exception>
+    WaveEnds PrepareStep();
+
+    /// <summary>Записывает значения концов в рабочий слой, восстанавливает стык и делает рабочий слой принятым.</summary>
     /// <param name="inletPressure">Давление на входе, Па.</param>
     /// <param name="inletMassFlowRate">Массовый расход на входе, кг/с.</param>
     /// <param name="outletPressure">Давление на выходе, Па.</param>
     /// <param name="outletMassFlowRate">Массовый расход на выходе, кг/с.</param>
-    /// <exception cref="InvalidOperationException">Шаг не подготовлен методом <see cref="PrepareStep"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Шаг не подготовлен методом <see cref="PrepareStep"/> или давление стыка недопустимо.
+    /// </exception>
     void CompleteStep(double inletPressure, double inletMassFlowRate, double outletPressure, double outletMassFlowRate);
 }

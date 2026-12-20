@@ -1,24 +1,25 @@
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
+using HydroNet.Solvers.Network;
 
 namespace HydroNet.Solvers;
 
 /// <summary>
 /// Значения и привязки расчётных состояний графа без кешей свойств среды, а также стационарные профили
-/// дуг <see cref="ISegmentedArc"/> (или их отсутствие).
+/// описаний труб <see cref="IPipeArc"/> и дуг <see cref="ISegmentedArc"/> (или их отсутствие).
 /// </summary>
 /// <remarks>
-/// Профиль замороженной волновой дуги (<see cref="IWaveArc.IsFrozen"/>) не снимается и не восстанавливается:
-/// её откат выполняют два слоя, а восстановление стационарного профиля сняло бы заморозку.
+/// При стационарной записи сохраняется также источник волнового профиля, если стационарная расчётная
+/// труба реализует <see cref="IRestorableArc"/>. На шаге по времени слои сохраняет сам решатель.
 /// </remarks>
 internal sealed class GraphSnapshot
 {
     private readonly Flow[] _nodes;
     private readonly (Flow Inlet, Flow Outlet)[] _arcs;
-    private readonly Profile?[] _profiles;
+    private readonly Action?[] _restoreProfiles;
 
-    private GraphSnapshot(Graph graph)
+    private GraphSnapshot(Graph graph, bool includeWaveSources)
     {
         _nodes = new Flow[graph.Nodes.Count];
         for (int i = 0; i < _nodes.Length; i++)
@@ -36,14 +37,24 @@ internal sealed class GraphSnapshot
             _arcs[i] = (model.InletFlow.Copy(), model.OutletFlow.Copy());
         }
 
-        _profiles = new Profile?[graph.Arcs.Count];
-        for (int i = 0; i < _profiles.Length; i++)
-            if (graph.Arcs[i].Model is ISegmentedArc pipe and not IWaveArc { IsFrozen: true })
-                _profiles[i] = Profile.Capture(pipe);
+        _restoreProfiles = new Action?[graph.Arcs.Count];
+        for (int i = 0; i < _restoreProfiles.Length; i++)
+        {
+            var model = graph.Arcs[i].Model!;
+            var active = model is IPipeArc { HasWaveProfile: true };
+            if ((active && !includeWaveSources) || model is IWaveArc { IsFrozen: true })
+                continue;
+            if (PipeCalculations.For(model, CalculationKind.Steady) is not ISegmentedArc pipe)
+                continue;
+            if (model is IPipeArc && pipe is IRestorableArc restorable)
+                _restoreProfiles[i] = CaptureAcceptedState(restorable);
+            else if (!active)
+                _restoreProfiles[i] = CaptureProfile(pipe);
+        }
     }
 
     /// <summary>Снимает копию за время и память, линейные по числу узлов, дуг и точек профилей.</summary>
-    public static GraphSnapshot Capture(Graph graph) => new(graph);
+    public static GraphSnapshot Capture(Graph graph, bool includeWaveSources = false) => new(graph, includeWaveSources);
 
     /// <summary>Возвращает исходные состояния узлов, концов дуг и профили при неизменной топологии.</summary>
     public void Restore(Graph graph)
@@ -55,7 +66,7 @@ internal sealed class GraphSnapshot
             var model = graph.Arcs[i].Model!;
             model.InletFlow = _arcs[i].Inlet.Copy();
             model.OutletFlow = _arcs[i].Outlet.Copy();
-            _profiles[i]?.Restore((ISegmentedArc)model);
+            _restoreProfiles[i]?.Invoke();
         }
     }
 
@@ -94,30 +105,24 @@ internal sealed class GraphSnapshot
         }
     }
 
-    /// <summary>Профиль сегментированной дуги; пустые массивы при <see cref="HasProfile"/> = false.</summary>
-    private sealed record Profile(bool HasProfile, double[] Pressures, double[] Flows)
+    private static Action CaptureAcceptedState(IRestorableArc pipe)
     {
-        public static Profile Capture(ISegmentedArc pipe)
-        {
-            if (!pipe.HasProfile)
-                return new Profile(false, [], []);
+        var state = pipe.SaveAcceptedState();
+        return () => pipe.RestoreAcceptedState(state);
+    }
 
-            var count = pipe.SegmentCount;
-            var pressures = new double[count + 1];
-            var flows = new double[count];
-            for (int k = 0; k <= count; k++)
-                pressures[k] = pipe.GetPointPressure(k);
-            for (int k = 0; k < count; k++)
-                flows[k] = pipe.GetSegmentMassFlowRate(k);
-            return new Profile(true, pressures, flows);
-        }
+    private static Action CaptureProfile(ISegmentedArc pipe)
+    {
+        if (!pipe.HasProfile)
+            return pipe.ClearProfile;
 
-        public void Restore(ISegmentedArc pipe)
-        {
-            if (HasProfile)
-                pipe.SetSteadyProfile(Pressures, Flows);
-            else
-                pipe.ClearProfile();
-        }
+        var count = pipe.SegmentCount;
+        var pressures = new double[count + 1];
+        var flows = new double[count];
+        for (int k = 0; k <= count; k++)
+            pressures[k] = pipe.GetPointPressure(k);
+        for (int k = 0; k < count; k++)
+            flows[k] = pipe.GetSegmentMassFlowRate(k);
+        return () => pipe.SetSteadyProfile(pressures, flows);
     }
 }

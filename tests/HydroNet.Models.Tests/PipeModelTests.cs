@@ -31,7 +31,7 @@ public class PipeModelTests
     {
         var pipe = CreatePipe(FlowAt(reynolds));
 
-        var equation = pipe.SolveHydraulic();
+        var equation = pipe.SolveSingleSegment();
         var pressureDrop = InletPressure - OutletPressure - equation.Factor;
 
         Assert.That(pressureDrop, Is.EqualTo(expectedDrop).Within(1e-8));
@@ -47,24 +47,24 @@ public class PipeModelTests
     {
         var flowRate = FlowAt(reynolds);
         var pipe = CreatePipe(flowRate);
-        var equation = pipe.SolveHydraulic();
+        var equation = pipe.SolveSingleSegment();
 
         var flowStep = Math.Abs(flowRate) * 1e-4;
         // Гидростатический перепад компенсирован, чтобы не терять точность при малом трении.
-        var plus = CreatePipe(flowRate + flowStep, InletPressure - 100062).SolveHydraulic().Factor;
-        var minus = CreatePipe(flowRate - flowStep, InletPressure - 100062).SolveHydraulic().Factor;
+        var plus = CreatePipe(flowRate + flowStep, InletPressure - 100062).SolveSingleSegment().Factor;
+        var minus = CreatePipe(flowRate - flowStep, InletPressure - 100062).SolveSingleSegment().Factor;
         var flowDerivative = (plus - minus) / (2 * flowStep);
 
         pipe.InletFlow = pipe.InletFlow with { Pressure = InletPressure + 1 };
-        var inletPlus = pipe.SolveHydraulic().Factor;
+        var inletPlus = pipe.SolveSingleSegment().Factor;
         pipe.InletFlow = pipe.InletFlow with { Pressure = InletPressure - 1 };
-        var inletMinus = pipe.SolveHydraulic().Factor;
+        var inletMinus = pipe.SolveSingleSegment().Factor;
         pipe.InletFlow = pipe.InletFlow with { Pressure = InletPressure };
 
         pipe.OutletFlow = pipe.OutletFlow with { Pressure = OutletPressure + 1 };
-        var outletPlus = pipe.SolveHydraulic().Factor;
+        var outletPlus = pipe.SolveSingleSegment().Factor;
         pipe.OutletFlow = pipe.OutletFlow with { Pressure = OutletPressure - 1 };
-        var outletMinus = pipe.SolveHydraulic().Factor;
+        var outletMinus = pipe.SolveSingleSegment().Factor;
 
         Assert.That(flowDerivative, Is.EqualTo(equation.FlowRateDerivative).Within(1e-4).Percent);
         Assert.That((inletPlus - inletMinus) / 2, Is.EqualTo(equation.InletPressureDerivative).Within(1e-9));
@@ -76,7 +76,7 @@ public class PipeModelTests
     {
         var pipe = CreatePipe(0);
 
-        Assert.That(pipe.SolveHydraulic().FlowRateDerivative, Is.Zero);
+        Assert.That(pipe.SolveSingleSegment().FlowRateDerivative, Is.Zero);
         Assert.That(pipe.InletFlow, Is.EqualTo(Oil.At(InletPressure, 0)));
         Assert.That(pipe.OutletFlow, Is.EqualTo(Oil.At(OutletPressure, 0)));
     }
@@ -215,27 +215,6 @@ public class PipeModelTests
         Assert.That(actual.FlowRateDerivative, Is.EqualTo(dG).Within(Step(dG)));
         Assert.That(actual.InletPressureDerivative, Is.EqualTo(dIn).Within(Step(dIn)));
         Assert.That(actual.OutletPressureDerivative, Is.EqualTo(dOut).Within(Step(dOut)));
-    }
-
-    [Test]
-    public void SingleSegmentMatchesLegacyLaw()
-    {
-        var pipe = CreateSegmented(5000, 1000);
-        pipe.InletFlow = pipe.InletFlow with { Pressure = 1.2e6, MassFlowRate = 5 };
-        pipe.OutletFlow = pipe.OutletFlow with { Pressure = 0.9e6, MassFlowRate = 5 };
-
-        Assert.That(pipe.SolveSegment(0, 1.2e6, 0.9e6, 5), Is.EqualTo(pipe.SolveHydraulic()));
-        Assert.That(((IZeroFlowLinearization)pipe).GetZeroFlowSlope(1e5),
-            Is.EqualTo(pipe.GetSegmentZeroFlowSlope(0, 1.2e6, 0.9e6, 1e5)));
-    }
-
-    [Test]
-    public void MultiSegmentPipeRejectsWholePipeSolve()
-    {
-        var pipe = CreateSegmented(250);
-
-        Assert.Throws<InvalidOperationException>(() => pipe.SolveHydraulic());
-        Assert.Throws<InvalidOperationException>(() => ((IZeroFlowLinearization)pipe).GetZeroFlowSlope(1e5));
     }
 
     [Test]
