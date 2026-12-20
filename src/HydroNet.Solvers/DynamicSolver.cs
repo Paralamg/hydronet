@@ -43,6 +43,10 @@ public sealed class DynamicSolver
     private ITwoPortArc[] _ports = [];
     private WaveGrid[] _grids = [];
     private IRestorableArc[] _restorables = [];
+    // Rollback buffers of the user step, reused by every Step of one initialization.
+    private GraphSnapshot? _snapshot;
+    private ComputationalNetwork.State? _state;
+    private object[] _saved = [];
     private double _waveSpeedTolerance;
     private int _nodeCount;
     private int _arcCount;
@@ -206,6 +210,7 @@ public sealed class DynamicSolver
         _ports = [.. ports];
         _grids = [.. grids];
         _restorables = [.. ports.OfType<IRestorableArc>()];
+        (_snapshot, _state, _saved) = (null, null, new object[_restorables.Length]);
         _waveSpeedTolerance = options.WaveSpeedTolerance;
         WaveSpeedWarnings = [];
         _nodeCount = graph.Nodes.Count;
@@ -264,11 +269,17 @@ public sealed class DynamicSolver
         token.ThrowIfCancellationRequested();
 
         // The user step is atomic: everything that survives an inner step is saved here and restored on any failure.
-        var graph = GraphSnapshot.Capture(_graph!);
-        var state = network.CaptureState();
+        if (_snapshot is null)
+            _snapshot = GraphSnapshot.Capture(_graph!);
+        else
+            _snapshot.Recapture(_graph!);
+        var graph = _snapshot;
+        var state = _state = network.CaptureState(_state);
         foreach (var wave in _waves)
             wave.Wave.SaveLayer();
-        var saved = _restorables.Select(arc => arc.SaveAcceptedState()).ToArray();
+        var saved = _saved;
+        for (var i = 0; i < _restorables.Length; i++)
+            saved[i] = _restorables[i].SaveAcceptedState();
         WaveSpeedWarning[] warnings;
         try
         {
@@ -284,9 +295,7 @@ public sealed class DynamicSolver
                 network.WriteResults();
             }
 
-            warnings = [.. _waves.Zip(_grids)
-                .Select(pair => new WaveSpeedWarning(pair.Second.ArcId, pair.Second.WaveSpeed, pair.First.Wave.CurrentWaveSpeed()))
-                .Where(w => Math.Abs(w.CurrentWaveSpeed - w.FrozenWaveSpeed) > _waveSpeedTolerance * w.FrozenWaveSpeed)];
+            warnings = CollectWarnings();
             token.ThrowIfCancellationRequested();
         }
         catch
@@ -304,6 +313,19 @@ public sealed class DynamicSolver
         WaveSpeedWarnings = warnings;
     }
 
+    private WaveSpeedWarning[] CollectWarnings()
+    {
+        List<WaveSpeedWarning>? warnings = null;
+        for (var i = 0; i < _waves.Length; i++)
+        {
+            var grid = _grids[i];
+            var current = _waves[i].Wave.CurrentWaveSpeed();
+            if (Math.Abs(current - grid.WaveSpeed) > _waveSpeedTolerance * grid.WaveSpeed)
+                (warnings ??= []).Add(new WaveSpeedWarning(grid.ArcId, grid.WaveSpeed, current));
+        }
+        return warnings is null ? [] : [.. warnings];
+    }
+
     /// <summary>
     /// Трубы, у которых после последнего шага скорость волны при среднем давлении принятого слоя отличается от
     /// замороженной больше <see cref="WaveOptions.WaveSpeedTolerance"/>; пусто до первого шага.
@@ -318,6 +340,7 @@ public sealed class DynamicSolver
         _ports = [];
         _grids = [];
         _restorables = [];
+        (_snapshot, _state, _saved) = (null, null, []);
         WaveSpeedWarnings = [];
     }
 

@@ -378,6 +378,94 @@ public class WavePipeTests
         AssertEquilibrium(Steady(Horizontal(10_000, 1000), massFlowRate, Oil, Wall).Pipe);
 
     [Test]
+    public void PrepareStepMatchesDirectCellSourcesBitwise()
+    {
+        var geometry = new PipeGeometry(6000, Diameter, Roughness, 1000,
+            [new ElevationPoint(0, 0), new ElevationPoint(2000, 12), new ElevationPoint(5000, -3),
+                new ElevationPoint(6000, 5)]);
+        var (_, pipe) = Steady(geometry, 50, Oil, Wall);
+        var wave = pipe.NewWave();
+        var dt = 1000 / wave.EstimateWaveSpeed();
+        var grid = wave.Build(dt);
+        wave.Activate();
+        Assert.That(grid.RemainderLength, Is.Zero);
+
+        var steady = wave.SteadyView;
+        // Point flows 2, 0, 10, 30, -10, -2, 54 kg/s cover both directions and all three regimes.
+        steady.SetSteadyProfile(pipe.Pressures, [2, -2, 22, 38, -58, 54]);
+        var pressure = pipe.Pressures;
+        var flow = pipe.MassFlowRates;
+        var impedance = grid.WaveSpeed / pipe.Area;
+        var half = dt / 2;
+        var last = grid.CharacteristicSegments;
+        var gravity = Enumerable.Range(0, last).Select(k => Source(k, 0).Value).ToArray();
+
+        var ends = wave.PrepareStep();
+        var inlet = Characteristic(0, 1);
+        var outlet = Characteristic(last, last - 1);
+        EqualBits(ends.InletFlow, -(pressure[1] - inlet.Impulse) / inlet.Resistance, nameof(ends.InletFlow));
+        EqualBits(ends.InletByInlet, 1 / inlet.Resistance, nameof(ends.InletByInlet));
+        EqualBits(ends.InletByOutlet, 0, nameof(ends.InletByOutlet));
+        EqualBits(ends.OutletFlow, (pressure[last - 1] + outlet.Impulse) / outlet.Resistance, nameof(ends.OutletFlow));
+        EqualBits(ends.OutletByOutlet, -1 / outlet.Resistance, nameof(ends.OutletByOutlet));
+        EqualBits(ends.OutletByInlet, 0, nameof(ends.OutletByInlet));
+
+        wave.CompleteStep(pressure[0], ends.InletFlow + ends.InletByInlet * pressure[0],
+            pressure[last], ends.OutletFlow + ends.OutletByOutlet * pressure[last]);
+        var actualPressures = pipe.Pressures;
+        var actualFlows = pipe.MassFlowRates;
+        for (var i = 1; i < last; i++)
+        {
+            var (p, g) = Interior(i);
+            EqualBits(actualPressures[i], p, $"Pressure at {i}");
+            EqualBits(actualFlows[i], g, $"Mass flow at {i}");
+        }
+
+        (double Value, double Slope) Source(int cell, double g)
+        {
+            // The steady view uses MassFlowLaws.Pipe directly with the frozen cell state.
+            var law = steady.SolveSegment(cell, pressure[cell], pressure[cell], g);
+            var scale = pipe.Area / grid.SegmentLength;
+            return (scale * law.Factor, scale * law.FlowRateDerivative);
+        }
+
+        (double Impulse, double Resistance) Characteristic(int point, int foot)
+        {
+            var cell = Math.Min(point, foot);
+            var (source, slope) = Source(cell, flow[point]);
+            var impulse = flow[foot] + half * Source(cell, flow[foot]).Value + half * (source - slope * flow[point]);
+            return (impedance * impulse, impedance * (1 - half * slope));
+        }
+
+        // Reference MOC step before caching: evaluate the pipe law six times per interior point.
+        (double Pressure, double Flow) Interior(int i)
+        {
+            var plus = pressure[i - 1] + impedance * (flow[i - 1] + half * Source(i - 1, flow[i - 1]).Value);
+            var minus = pressure[i + 1] - impedance * (flow[i + 1] + half * Source(i, flow[i + 1]).Value);
+            var (s1, d1) = Source(i - 1, flow[i]);
+            var (s2, d2) = Source(i, flow[i]);
+            var forward = plus + impedance * half * (s1 - d1 * flow[i]);
+            var backward = minus - impedance * half * (s2 - d2 * flow[i]);
+            var left = impedance * (1 - half * d1);
+            var right = impedance * (1 - half * d2);
+            var predicted = (forward - backward) / (left + right);
+            var square = predicted * Math.Abs(predicted);
+            if (square == 0)
+                return ((right * forward + left * backward) / (left + right), predicted);
+
+            var k1 = (Source(i - 1, predicted).Value - gravity[i - 1]) / square;
+            var k2 = (Source(i, predicted).Value - gravity[i]) / square;
+            var friction = -half * (k1 + k2) / 2;
+            var q = ((plus - minus) / impedance + half * (gravity[i - 1] + gravity[i])) / 2;
+            var g = friction > 0 ? 2 * q / (1 + Math.Sqrt(1 + 4 * friction * Math.Abs(q))) : q;
+            return (plus - impedance * (g - half * (gravity[i - 1] + k1 * g * Math.Abs(g))), g);
+        }
+
+        static void EqualBits(double actual, double expected, string label) =>
+            Assert.That(BitConverter.DoubleToInt64Bits(actual), Is.EqualTo(BitConverter.DoubleToInt64Bits(expected)), label);
+    }
+
+    [Test]
     public void ClosureResistanceMatchesFrictionSlope()
     {
         const double segmentLength = 1000, epsilon = 1e-3;
