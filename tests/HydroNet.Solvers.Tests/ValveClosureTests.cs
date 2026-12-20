@@ -284,6 +284,25 @@ public class ValveClosureTests
         Assert.That(solver.Time, Is.Zero);
     }
 
+    // A closed valve cuts nothing when both its ends stay in one component: a closed loop or a closed valve parallel to
+    // an open one leaves the network without a given pressure.
+    [TestCase(1, 1)]
+    [TestCase(1, 2)]
+    public void ClosedValveInsideComponentGivesNoReference(long start, long end)
+    {
+        var graph = new Graph();
+        graph.AddNode(new NodeModel(1));
+        graph.AddNode(new NodeModel(2));
+        graph.AddArc(new ValveModel(3, 0.2, 100), 1, 2);
+        graph.AddArc(new ValveModel(4, 0.2, 100) { IsClosed = true }, start, end);
+        Fill(graph);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+
+        Assert.That(() => solver.Step(1, Tight), Throws.ArgumentException.With.Message.Contains("нет заданного давления"));
+        Assert.That(solver.Time, Is.Zero);
+    }
+
     /// <summary>
     /// Pressure source 1 — valve 3 — supply 20 (10 kg/s) — pump 4 — consumer 10 (10 kg/s); nodes are added as 20, 10.
     /// </summary>

@@ -10,9 +10,10 @@ namespace HydroNet.Solvers.Network;
 /// Компонента — связная часть расчётных узлов по активным аркам, включая одиночные узлы. Её давления определены,
 /// если в ней есть узел с заданным давлением или, на шаге по времени, волновая труба
 /// (<see cref="WaveTwoPort"/>): характеристики трубы задают давление каждого её конца. Компоненте без них,
-/// отсечённой закрытой аркой (содержащей конец закрытой арки), на шаге по времени назначается временная опора —
-/// узел графа с наименьшим Id, давление которого МГГ не меняет. Публичный тип границы и заданный расход опоры
-/// сохраняются. Остальные компоненты без опоры недопустимы.
+/// отсечённой закрытой аркой (закрытая арка соединяет её с другой компонентой), на шаге по времени назначается
+/// временная опора — узел графа с наименьшим Id, давление которого МГГ не меняет. Публичный тип границы и
+/// заданный расход опоры сохраняются. Закрытая петля или закрытая арка, оба конца которой остались в одной
+/// компоненте, ничего не отсекает. Остальные компоненты без опоры недопустимы.
 /// </remarks>
 internal sealed class PressureComponents
 {
@@ -46,8 +47,8 @@ internal sealed class PressureComponents
     /// <returns>Опоры компонент.</returns>
     /// <remarks>Затраты O(N + M + K) времени и памяти для N узлов, M активных и K закрытых арок.</remarks>
     /// <exception cref="ArgumentException">
-    /// В представлении нет узлов, в компоненте нет заданного давления (на шаге по времени — и волновой трубы, и конца
-    /// закрытой арки) либо в отсечённой группе нет узла графа.
+    /// В представлении нет узлов, в компоненте нет заданного давления (на шаге по времени — также волновой трубы, и
+    /// компонента не отсечена закрытой аркой) либо в отсечённой группе нет узла графа.
     /// </exception>
     public static PressureComponents Analyze(ComputationalNetwork network, Branch[] active, int[] closed,
         bool dynamicStep)
@@ -115,13 +116,16 @@ internal sealed class PressureComponents
                 if (arc is TwoPortBranch { Element: WaveTwoPort })
                     supported[component[arc.Start]] = supported[component[arc.End]] = true;
 
-        // Only a component cut off by a closed arc may get a temporary reference; it holds an end of that arc.
+        // Only a component cut off by a closed arc may get a temporary reference: the arc joins it to another one.
+        // A closed loop or a closed arc parallel to open ones cuts nothing.
         var cut = new bool[supported.Length];
         if (dynamicStep)
             foreach (var index in closed)
             {
                 var arc = network.Branches[index];
-                cut[component[arc.Start]] = cut[component[arc.End]] = true;
+                var (start, end) = (component[arc.Start], component[arc.End]);
+                if (start != end)
+                    cut[start] = cut[end] = true;
             }
 
         var isReference = new bool[count];
