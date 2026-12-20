@@ -29,9 +29,12 @@ internal sealed class WaveTwoPort(IArcModel model, IWaveArc wave) : ITwoPortArc
     /// Вызывает <see cref="IWaveArc.PrepareStep"/>: внутренние точки нового слоя считаются здесь, O(S). Шаг задан
     /// при построении трубы и должен совпадать с <paramref name="timeStep"/>.
     /// </remarks>
-    public void BeginStep(double timeStep)
+    public void BeginStep(double timeStep) => SetPreparedEnds(Wave.PrepareStep());
+
+    /// <summary>Принимает закон концов и начальное приближение расходов и давлений принятого слоя.</summary>
+    internal void SetPreparedEnds(WaveEnds ends)
     {
-        _ends = Wave.PrepareStep();
+        _ends = ends;
         (_inletPressure, _inletFlow) = (model.InletFlow.Pressure, model.InletFlow.MassFlowRate);
         (_outletPressure, _outletFlow) = (model.OutletFlow.Pressure, model.OutletFlow.MassFlowRate);
     }

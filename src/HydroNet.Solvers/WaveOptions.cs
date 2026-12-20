@@ -15,6 +15,12 @@ public sealed record WaveOptions
     /// </summary>
     public double WaveSpeedTolerance { get; init; } = 0.01;
 
+    /// <summary>
+    /// Верхняя граница числа потоков подготовки волновых труб. Ноль означает автоматический выбор,
+    /// единица задаёт последовательный расчёт. Для малых групп труб подготовка всегда последовательна.
+    /// </summary>
+    public int MaxDegreeOfParallelism { get; init; }
+
     /// <summary>Допуски МГГ для стационарного прохода, находящего начальное равновесие волновых сеток.</summary>
     public HydraulicOptions Hydraulic { get; init; } = new();
 }

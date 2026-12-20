@@ -41,6 +41,8 @@ public sealed class DynamicSolver
     private ComputationalNetwork? _network;
     private WaveTwoPort[] _waves = [];
     private ITwoPortArc[] _ports = [];
+    private WavePreparationPlan? _preparation;
+    internal int PreparationBoundaryCount => _preparation?.BoundaryCount ?? 0;
     private WaveGrid[] _grids = [];
     private IRestorableArc[] _restorables = [];
     // Rollback buffers of the user step, reused by every Step of one initialization.
@@ -123,6 +125,7 @@ public sealed class DynamicSolver
         Guard.IsNotNull(graph);
         Guard.IsTrue(double.IsFinite(time), nameof(time));
         Guard.IsTrue(double.IsFinite(options.WaveSpeedTolerance) && options.WaveSpeedTolerance >= 0, nameof(options));
+        Guard.IsGreaterThanOrEqualTo(options.MaxDegreeOfParallelism, 0);
         Guard.IsNotNull(options.Hydraulic, nameof(options));
         HydraulicSolver.ValidateOptions(options.Hydraulic);
         Guard.IsGreaterThan(graph.Nodes.Count, 0, nameof(graph));
@@ -201,14 +204,19 @@ public sealed class DynamicSolver
                 network.AddBranch(new ModelBranch(start, end, model));
         }
 
+        var portArray = ports.ToArray();
+        var gridArray = grids.ToArray();
+        var preparation = WavePreparationPlan.Build(portArray, gridArray, options.MaxDegreeOfParallelism);
+
         // The network is complete and valid before any pipe description changes its profile source.
         foreach (var wave in waves)
             wave.Wave.Activate();
         _graph = graph;
         _network = network;
         _waves = [.. waves];
-        _ports = [.. ports];
-        _grids = [.. grids];
+        _ports = portArray;
+        _grids = gridArray;
+        _preparation = preparation;
         _restorables = [.. ports.OfType<IRestorableArc>()];
         (_snapshot, _state, _saved) = (null, null, new object[_restorables.Length]);
         _waveSpeedTolerance = options.WaveSpeedTolerance;
@@ -230,7 +238,7 @@ public sealed class DynamicSolver
     /// Шаг пользователя делится на m = T/Δt внутренних шагов. Границы узлов перечитываются один раз в начале и
     /// постоянны на всех внутренних шагах: быстрые события (закрытие крана, останов насоса) нужно проходить мелким
     /// шагом пользователя. Внутренний шаг: <see cref="ITwoPortArc.BeginStep"/> всех двухполюсников (у волновых
-    /// дуг — <see cref="IWaveArc.PrepareStep"/>); МГГ по представлению шага; <see cref="ITwoPortArc.CompleteStep"/>,
+    /// дуг — <see cref="IWaveArc.PrepareStep"/> или подготовка по диапазонам <see cref="IRangedWaveArc"/>); МГГ по представлению шага; <see cref="ITwoPortArc.CompleteStep"/>,
     /// запись узлов графа и остальных дуг. После последнего <see cref="Time"/> += T и пересчитывается
     /// <see cref="WaveSpeedWarnings"/>. Шаг атомарен: при исключении или отмене на любом внутреннем шаге принятые
     /// слои волновых труб, состояния двухполюсников (<see cref="IRestorableArc"/>), состояние сети, узлы и дуги графа
@@ -287,8 +295,7 @@ public sealed class DynamicSolver
             for (var i = 0; i < count; i++)
             {
                 token.ThrowIfCancellationRequested();
-                foreach (var port in _ports)
-                    port.BeginStep(inner);
+                _preparation!.BeginStep(inner, token);
                 _hydraulic.Solve(network, options, token);
                 foreach (var port in _ports)
                     port.CompleteStep();
@@ -338,6 +345,7 @@ public sealed class DynamicSolver
         _network = null;
         _waves = [];
         _ports = [];
+        _preparation = null;
         _grids = [];
         _restorables = [];
         (_snapshot, _state, _saved) = (null, null, []);

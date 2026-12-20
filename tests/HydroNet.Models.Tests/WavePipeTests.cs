@@ -25,6 +25,59 @@ public class WavePipeTests
     private static readonly double Area = Math.PI * Diameter * Diameter / 4;
 
     [Test]
+    public void RangePreparationMatchesSerial([Values(0.5, 1.0, 1.5, 8.0, 8.5)] double lengthInCells,
+        [Values(50.0, -50.0)] double flow)
+    {
+        var (_, pipe) = Steady(Horizontal(1000, 100), flow, Oil, Wall);
+        var serial = pipe.NewWave();
+        var ranged = (IRangedWaveArc)pipe.NewWave();
+        var step = pipe.Length / lengthInCells / serial.EstimateWaveSpeed();
+        serial.Build(step);
+        var grid = ranged.Build(step);
+        var n = grid.CharacteristicSegments;
+        Assert.That(n, Is.EqualTo((int)lengthInCells));
+        Assert.That(grid.RemainderLength > 0, Is.EqualTo(lengthInCells > n));
+
+        serial.Activate();
+        var expected = serial.PrepareStep();
+        serial.CompleteStep(5.1e6, flow + 1, 5e6, flow);
+        var pressures = pipe.Pressures;
+        var flows = pipe.MassFlowRates;
+
+        ranged.Activate();
+        ranged.BeginPreparation();
+        if (n >= 3)
+        {
+            ranged.PrepareRange(0, 1);
+            ranged.PrepareRange(1, n - 1);
+            ranged.PrepareRange(n - 1, n);
+            ranged.PrepareBoundary(1);
+            ranged.PrepareBoundary(n - 1);
+        }
+        else if (n > 0)
+            ranged.PrepareRange(0, n);
+        var actual = ranged.FinishPreparation();
+        AssertBits(actual.InletFlow, expected.InletFlow);
+        AssertBits(actual.InletByInlet, expected.InletByInlet);
+        AssertBits(actual.InletByOutlet, expected.InletByOutlet);
+        AssertBits(actual.OutletFlow, expected.OutletFlow);
+        AssertBits(actual.OutletByInlet, expected.OutletByInlet);
+        AssertBits(actual.OutletByOutlet, expected.OutletByOutlet);
+
+        ranged.CompleteStep(5.1e6, flow + 1, 5e6, flow);
+        var actualPressures = pipe.Pressures;
+        var actualFlows = pipe.MassFlowRates;
+        for (var i = 0; i < pressures.Count; i++)
+        {
+            AssertBits(actualPressures[i], pressures[i]);
+            AssertBits(actualFlows[i], flows[i]);
+        }
+
+        static void AssertBits(double actual, double expected) =>
+            Assert.That(BitConverter.DoubleToInt64Bits(actual), Is.EqualTo(BitConverter.DoubleToInt64Bits(expected)));
+    }
+
+    [Test]
     public void WaveSpeedFormula()
     {
         var model = new OilPropertiesModel([Oil]);
