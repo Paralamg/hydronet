@@ -96,6 +96,50 @@ public class MassFlowLawsTests
         }
     }
 
+    // Re ≈ 440·|G| here: zero, below the cut-off |Re| = 1, laminar, Dunlop transition and Isaev turbulence, both ways.
+    [TestCase(0.0)]
+    [TestCase(1e-4)]
+    [TestCase(2.25)]
+    [TestCase(-2.25)]
+    [TestCase(4.6)]
+    [TestCase(6.75)]
+    [TestCase(-6.75)]
+    [TestCase(22.5)]
+    [TestCase(-22.5)]
+    [TestCase(450.0)]
+    public void FrozenFrictionEqualsPipeLawBitwise(double g)
+    {
+        var oil = Properties.CreateState(Mix, 1e6, 293.15);
+        var friction = new FrozenPipeFriction(oil, 0.1, 250, 0.0001, 12, 1.15);
+        var (residual, slope) = friction.At(g);
+        var law = MassFlowLaws.Pipe(0, g, oil, 0.1, 250, 0.0001, 12, 1.15);
+        Assert.That(BitConverter.DoubleToInt64Bits(residual), Is.EqualTo(BitConverter.DoubleToInt64Bits(law.Factor)));
+        Assert.That(BitConverter.DoubleToInt64Bits(slope),
+            Is.EqualTo(BitConverter.DoubleToInt64Bits(law.FlowRateDerivative)));
+    }
+
+    [TestCase(0.5)]
+    [TestCase(1.0)]
+    [TestCase(1500.0)]
+    [TestCase(2000.0)]
+    [TestCase(2000.5)]
+    [TestCase(3999.9)]
+    [TestCase(4000.0)]
+    [TestCase(1e5)]
+    [TestCase(1e8)]
+    public void PreparedResistanceEqualsDirectBitwise(double reynolds)
+    {
+        foreach (var relative in new[] { 0.0, 1e-5, 2e-3 })
+        {
+            var prepared = PipeHydraulicResistance.Prepare(relative);
+            var (value, derivative) = PipeHydraulicResistance.Evaluate(reynolds, prepared);
+            var (expected, expectedDerivative) = PipeHydraulicResistance.Evaluate(reynolds, relative);
+            Assert.That(BitConverter.DoubleToInt64Bits(value), Is.EqualTo(BitConverter.DoubleToInt64Bits(expected)));
+            Assert.That(BitConverter.DoubleToInt64Bits(derivative),
+                Is.EqualTo(BitConverter.DoubleToInt64Bits(expectedDerivative)));
+        }
+    }
+
     private static double Scale(double x) => 1e-5 * Math.Max(1, Math.Abs(x));
 
     private static double Difference(Func<double, double> f, double x)

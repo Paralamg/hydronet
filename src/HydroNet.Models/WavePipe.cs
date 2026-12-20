@@ -35,6 +35,13 @@ internal sealed class WavePipe : IWaveArc
     private double[] _heights = [];
     private IFluidState[] _cellStates = [];
     private double[] _staticSources = [];
+    private FrozenPipeFriction[] _cellFriction = [];
+    // Sources of the MOC cells and their flow slopes at the accepted flows of the cell's start and end points,
+    // computed once per step: each is used by two points (or a point and an end characteristic).
+    private double[] _startSources = [];
+    private double[] _startSlopes = [];
+    private double[] _endSources = [];
+    private double[] _endSlopes = [];
     private double[] _pressures = [];
     private double[] _massFlowRates = [];
     private double[] _workPressures = [];
@@ -64,8 +71,10 @@ internal sealed class WavePipe : IWaveArc
     public void SaveLayer()
     {
         RequireBuilt();
-        _savedPressures = (double[])_pressures.Clone();
-        _savedFlows = (double[])_massFlowRates.Clone();
+        if (_savedPressures?.Length != _pressures.Length || _savedFlows?.Length != _massFlowRates.Length)
+            (_savedPressures, _savedFlows) = (new double[_pressures.Length], new double[_massFlowRates.Length]);
+        Array.Copy(_pressures, _savedPressures, _pressures.Length);
+        Array.Copy(_massFlowRates, _savedFlows, _massFlowRates.Length);
     }
 
     public void RestoreLayer()
@@ -217,9 +226,15 @@ internal sealed class WavePipe : IWaveArc
         _coordinates = coordinates;
         _heights = heights;
         _cellStates = states;
+        _cellFriction = new FrozenPipeFriction[cells];
+        for (var k = 0; k < cells; k++)
+            _cellFriction[k] = new FrozenPipeFriction(states[k], _diameter, _cellLength, _roughness,
+                heights[k + 1] - heights[k], _resistanceMultiplier);
         _staticSources = new double[cells];
         for (var k = 0; k < cells; k++)
             _staticSources[k] = Source(k, 0).Value;
+        (_startSources, _startSlopes) = (new double[cells], new double[cells]);
+        (_endSources, _endSlopes) = (new double[cells], new double[cells]);
         _pressures = pressures;
         _massFlowRates = flows;
         _workPressures = new double[points];
@@ -258,11 +273,20 @@ internal sealed class WavePipe : IWaveArc
     }
 
     /// <inheritdoc/>
-    /// <remarks>Затраты O(N) по ячейкам и O(1) на сегмент Прейсмана.</remarks>
+    /// <remarks>
+    /// Затраты O(N) по ячейкам: закон трения ячейки — дважды при расходах принятого слоя на её концах и дважды на
+    /// внутреннюю точку при прогнозном расходе; O(1) на сегмент Прейсмана.
+    /// </remarks>
     public WaveEnds PrepareStep()
     {
         RequireFrozen();
         _isPrepared = false;
+        for (var k = 0; k < _cells; k++)
+        {
+            (_startSources[k], _startSlopes[k]) = Source(k, _massFlowRates[k]);
+            (_endSources[k], _endSlopes[k]) = Source(k, _massFlowRates[k + 1]);
+        }
+
         for (var i = 1; i < _cells; i++)
         {
             var (pressure, flow) = Interior(i);
@@ -324,10 +348,10 @@ internal sealed class WavePipe : IWaveArc
         var footForward = _massFlowRates[i - 1];
         var footBackward = _massFlowRates[i + 1];
         var accepted = _massFlowRates[i];
-        var plus = _pressures[i - 1] + wave * (footForward + half * Source(i - 1, footForward).Value);
-        var minus = _pressures[i + 1] - wave * (footBackward + half * Source(i, footBackward).Value);
-        var (source1, slope1) = Source(i - 1, accepted);
-        var (source2, slope2) = Source(i, accepted);
+        var plus = _pressures[i - 1] + wave * (footForward + half * _startSources[i - 1]);
+        var minus = _pressures[i + 1] - wave * (footBackward + half * _endSources[i]);
+        var (source1, slope1) = (_endSources[i - 1], _endSlopes[i - 1]);
+        var (source2, slope2) = (_startSources[i], _startSlopes[i]);
         var forward = plus + wave * half * (source1 - slope1 * accepted);
         var backward = minus - wave * half * (source2 - slope2 * accepted);
         var left = wave * (1 - half * slope1);
@@ -354,24 +378,28 @@ internal sealed class WavePipe : IWaveArc
     // C+ characteristic into point `point` from point - 1 over cell point - 1 (Cr = 1: the foot is the neighbour).
     private (double Invariant, double Resistance) Forward(int point)
     {
-        var (impulse, resistance) = Characteristic(point, point - 1, _massFlowRates[point - 1]);
+        var cell = point - 1;
+        var (impulse, resistance) = Characteristic(point, _massFlowRates[point - 1], _startSources[cell],
+            _endSources[cell], _endSlopes[cell]);
         return (_pressures[point - 1] + impulse, resistance);
     }
 
     // C- characteristic into point `point` from point + 1 over cell point.
     private (double Invariant, double Resistance) Backward(int point)
     {
-        var (impulse, resistance) = Characteristic(point, point, _massFlowRates[point + 1]);
+        var cell = point;
+        var (impulse, resistance) = Characteristic(point, _massFlowRates[point + 1], _endSources[cell],
+            _startSources[cell], _startSlopes[cell]);
         return (_pressures[point + 1] - impulse, resistance);
     }
 
-    private (double Impulse, double Resistance) Characteristic(int point, int cell, double footFlow)
+    // footSource is the cell source at the foot's accepted flow; source and slope are at the point's accepted flow.
+    private (double Impulse, double Resistance) Characteristic(int point, double footFlow, double footSource,
+        double source, double slope)
     {
         var wave = _waveSpeed / _area;
         var half = 0.5 * _timeStep;
         var accepted = _massFlowRates[point];
-        var (footSource, _) = Source(cell, footFlow);
-        var (source, slope) = Source(cell, accepted);
         var resistance = wave * (1 - half * slope);
         if (!double.IsFinite(resistance) || resistance <= 0)
             throw new InvalidOperationException(
@@ -381,10 +409,9 @@ internal sealed class WavePipe : IWaveArc
 
     private (double Value, double Slope) Source(int cell, double flow)
     {
-        var law = MassFlowLaws.Pipe(0, flow, _cellStates[cell], _diameter, _cellLength,
-            _roughness, _heights[cell + 1] - _heights[cell], _resistanceMultiplier);
+        var (residual, flowDerivative) = _cellFriction[cell].At(flow);
         var scale = _area / _cellLength;
-        return (scale * law.Factor, scale * law.FlowRateDerivative);
+        return (scale * residual, scale * flowDerivative);
     }
 
     /// <inheritdoc/>

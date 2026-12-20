@@ -1,5 +1,6 @@
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Solvers;
+using System.Runtime.CompilerServices;
 
 namespace HydroNet.Models;
 
@@ -32,22 +33,48 @@ internal static class MassFlowLaws
     {
         var density = oil.Density;
         var viscosity = oil.KinematicViscosity;
-        var area = Math.PI * d * d / 4;
-        var velocity = g / (density * area);
-        var reynolds = Math.Abs(velocity) * d / viscosity;
+        var area = PipeArea(d);
+        var (velocity, reynolds) = PipeKinematics(g, density, viscosity, d, area);
         var (lambda, derivative) = PipeHydraulicResistance.Evaluate(reynolds, roughness / d);
-        var scale = multiplier * length / (2 * d);
-        var dynamicPressure = scale * density * velocity * Math.Abs(velocity);
-        var hydrostatic = density * Gravity * dz;
-        var residual = dp - hydrostatic - dynamicPressure * lambda;
+        var scale = PipeScale(d, length, multiplier);
+        var hydrostatic = Hydrostatic(density, dz);
+        var (residual, dynamicPressure, reTerm, flowDerivative) =
+            PipeFriction(dp, velocity, reynolds, lambda, derivative, density, area, scale, hydrostatic);
 
         // При заданном G величина ρu|u| пропорциональна 1/ρ, а Re — 1/(ρν).
-        var reTerm = reynolds * derivative;
         var densityTerm = (dynamicPressure * (lambda + reTerm) - hydrostatic)
                           * oil.DensityPressureDerivative / density;
         var viscosityTerm = dynamicPressure * reTerm * oil.KinematicViscosityPressureDerivative / viscosity;
-        var flowDerivative = -scale * Math.Abs(velocity) / area * (2 * lambda + reTerm);
         return Equation(residual, densityTerm + viscosityTerm, flowDerivative);
+    }
+
+    // The pieces of the pipe law shared with FrozenPipeFriction: the same operations in the same order give the
+    // same bits whether the constants are computed per call or once per segment.
+    internal static double PipeArea(double d) => Math.PI * d * d / 4;
+
+    internal static double PipeScale(double d, double length, double multiplier) => multiplier * length / (2 * d);
+
+    internal static double Hydrostatic(double density, double dz) => density * Gravity * dz;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static (double Velocity, double Reynolds) PipeKinematics(double g, double density, double viscosity,
+        double d, double area)
+    {
+        var velocity = g / (density * area);
+        return (velocity, Math.Abs(velocity) * d / viscosity);
+    }
+
+    /// <summary>Невязка при перепаде dp, Па, динамическое давление, Re·dλ/dRe и производная по расходу, Па·с/кг.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static (double Residual, double DynamicPressure, double ReTerm, double FlowDerivative) PipeFriction(
+        double dp, double velocity, double reynolds, double lambda, double derivative, double density, double area,
+        double scale, double hydrostatic)
+    {
+        var dynamicPressure = scale * density * velocity * Math.Abs(velocity);
+        var residual = dp - hydrostatic - dynamicPressure * lambda;
+        var reTerm = reynolds * derivative;
+        var flowDerivative = -scale * Math.Abs(velocity) / area * (2 * lambda + reTerm);
+        return (residual, dynamicPressure, reTerm, flowDerivative);
     }
 
     /// <summary>Задвижка с диаметром прохода d в м и безразмерным коэффициентом сопротивления loss.</summary>
