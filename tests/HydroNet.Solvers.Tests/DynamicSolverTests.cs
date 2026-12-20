@@ -858,6 +858,71 @@ public class DynamicSolverTests
         Assert.That(Bits(graph, solver), Is.EqualTo(Bits(control, clean)));
     }
 
+    // The step with the open valve 10 and a new sink pressure is cancelled in its second inner step, after the first one
+    // has moved node 4. The retry behind the closed valve keeps node 4 as a temporary reference at its pressure of the
+    // accepted layer, so the computational network must roll back together with the graph.
+    [Test]
+    public void CancelledStepKeepsAcceptedPressureOfTemporaryReference()
+    {
+        var (graph, pipe, hook, sink, branch, withdrawal) = CutCancellationNetwork();
+        var (control, _, _, controlSink, controlBranch, controlWithdrawal) = CutCancellationNetwork();
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var clean = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+        clean.InitializeOnGeometryGrid(control);
+        var dt = solver.TimeStep;
+        solver.Step(dt, Tight);
+        clean.Step(dt, Tight);
+        var before = Bits(graph, solver);
+        Assert.That(branch.InletFlow.MassFlowRate, Is.EqualTo(1).Within(1e-9));
+
+        sink.SetBoundary(Pin - 3e5);
+        var outlet = pipe.OutletFlow.Pressure;
+        using var during = new CancellationTokenSource();
+        hook.OnSolve = () =>
+        {
+            if (pipe.OutletFlow.Pressure != outlet)
+                during.Cancel();
+        };
+        Assert.Throws<OperationCanceledException>(() => solver.Step(2 * dt, Tight, during.Token));
+        Assert.That(during.IsCancellationRequested, Is.True, "cancelled after the first inner step was written");
+        Assert.That(Bits(graph, solver), Is.EqualTo(before));
+
+        hook.OnSolve = null;
+        controlSink.SetBoundary(Pin - 3e5);
+        (branch.IsClosed, controlBranch.IsClosed) = (true, true);
+        withdrawal.SetBoundary(0);
+        controlWithdrawal.SetBoundary(0);
+        solver.Step(2 * dt, Tight);
+        clean.Step(2 * dt, Tight);
+        Assert.That(Bits(graph, solver), Is.EqualTo(Bits(control, clean)));
+    }
+
+    /// <summary>
+    /// <see cref="CancellationNetwork"/> plus consumer 4 (1 kg/s) behind valve 10 from node 2; sink 3 is returned.
+    /// </summary>
+    private static (Graph Graph, PipeModel Pipe, HookArc Hook, ConsumerModel Sink, ValveModel Branch,
+        ConsumerModel Withdrawal) CutCancellationNetwork()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(2, 0));
+        var sink = ConsumerModel.FromPressure(3, Pin - 2e5);
+        graph.AddNode(sink);
+        var withdrawal = ConsumerModel.FromMassFlowRate(4, 1);
+        graph.AddNode(withdrawal);
+        var pipe = WavePipe(7, Horizontal(10_000, 1000));
+        var hook = new HookArc(8, 500);
+        var branch = new ValveModel(10, Diameter, 100);
+        graph.AddArc(pipe, 1, 2);
+        graph.AddArc(hook, 2, 3);
+        graph.AddArc(new ValveModel(9, Diameter, 100), 2, 3);
+        graph.AddArc(branch, 2, 4);
+        Bind(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+        return (graph, pipe, hook, sink, branch, withdrawal);
+    }
+
     /// <summary>Network of <see cref="RollbackOnCancellation"/> with a valve parallel to the hook arc.</summary>
     private static (Graph Graph, PipeModel Pipe, HookArc Hook, ValveModel Valve) CancellationNetwork()
     {
