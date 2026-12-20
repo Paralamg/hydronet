@@ -24,11 +24,8 @@ internal static class PipeHydraulicResistance
     // Возвращает λ и dλ/d|Re|. Отсечка |Re| = 1 соответствует модели Южанина.
     internal static (double Value, double Derivative) Evaluate(double reynolds, double relativeRoughness)
     {
-        if (reynolds < 1.0)
-            return (64.0, 0.0);
-
         if (reynolds < LaminarLimit)
-            return (64.0 / reynolds, -64.0 / (reynolds * reynolds));
+            return EvaluateLaminar(reynolds);
 
         var roughnessTerm = RoughnessTerm(relativeRoughness);
         if (reynolds >= TurbulentLimit)
@@ -40,17 +37,17 @@ internal static class PipeHydraulicResistance
     /// <summary>То же, что <see cref="Evaluate(double, double)"/>, с подготовленными величинами шероховатости.</summary>
     internal static (double Value, double Derivative) Evaluate(double reynolds, in Prepared prepared)
     {
-        if (reynolds < 1.0)
-            return (64.0, 0.0);
-
         if (reynolds < LaminarLimit)
-            return (64.0 / reynolds, -64.0 / (reynolds * reynolds));
+            return EvaluateLaminar(reynolds);
 
         if (reynolds >= TurbulentLimit)
             return EvaluateIsaev(reynolds, prepared.RoughnessTerm);
 
         return EvaluateDunlop(reynolds, (prepared.RightValue, prepared.RightDerivative));
     }
+
+    private static (double Value, double Derivative) EvaluateLaminar(double reynolds) =>
+        reynolds < 1.0 ? (64.0, 0.0) : (64.0 / reynolds, -64.0 / (reynolds * reynolds));
 
     private static double RoughnessTerm(double relativeRoughness) => Math.Pow(relativeRoughness / 3.7, 1.1);
 
