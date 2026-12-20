@@ -138,8 +138,12 @@ internal sealed class PressureComponents
             var (start, end) = (starts[c], starts[c + 1]);
             // The first slot holds the lowest index of the component, a graph node if the component has one.
             if (!cut[c])
-                throw new ArgumentException(
-                    $"В компоненте узла {NodeLabel(network, active, order[start])} нет заданного давления.");
+            {
+                var nodes = ListNodes(network, order, start, end);
+                throw new ArgumentException(nodes.Length > 0
+                    ? $"В компоненте (узлы {nodes}) нет заданного давления."
+                    : $"В компоненте узла {NodeLabel(network, active, order[start])} нет заданного давления.");
+            }
 
             var reference = -1;
             for (var k = start; k < end; k++)
@@ -184,18 +188,32 @@ internal sealed class PressureComponents
             if (Math.Abs(imbalance) <= tolerance)
                 continue;
 
-            var ids = new List<long>(end - start);
-            for (var k = start; k < end; k++)
-                if (network.GraphNode(_order[k]) is { } node)
-                    ids.Add(node.Id);
-            ids.Sort();
-            var listed = string.Join(", ", ids.Take(MaxListedNodes));
-            if (ids.Count > MaxListedNodes)
-                listed += $" и ещё {ids.Count - MaxListedNodes}";
+            var nodes = ListNodes(network, _order, start, end);
             throw new ArgumentException(
-                $"Отсечённая часть сети без заданного давления и волновых труб (узлы {listed}) имеет дисбаланс " +
+                $"Отсечённая часть сети без заданного давления и волновых труб (узлы {nodes}) имеет дисбаланс " +
                 $"внешних расходов {imbalance:G6} кг/с.");
         }
+    }
+
+    /// <summary>
+    /// Id узлов графа компоненты по возрастанию через запятую, не больше <see cref="MaxListedNodes"/>, с числом
+    /// остальных; пустая строка, если узлов графа в компоненте нет.
+    /// </summary>
+    /// <param name="network">Расчётное представление.</param>
+    /// <param name="order">Индексы расчётных узлов, сгруппированные по компонентам.</param>
+    /// <param name="start">Первая позиция компоненты в <paramref name="order"/>.</param>
+    /// <param name="end">Позиция после последней.</param>
+    private static string ListNodes(ComputationalNetwork network, int[] order, int start, int end)
+    {
+        var ids = new List<long>(end - start);
+        for (var k = start; k < end; k++)
+            if (network.GraphNode(order[k]) is { } node)
+                ids.Add(node.Id);
+        ids.Sort();
+        var listed = string.Join(", ", ids.Take(MaxListedNodes));
+        if (ids.Count > MaxListedNodes)
+            listed += $" и ещё {ids.Count - MaxListedNodes}";
+        return listed;
     }
 
     /// <summary>Идентификатор узла графа или «#индекс (дуга id)» для дополнительного расчётного узла.</summary>

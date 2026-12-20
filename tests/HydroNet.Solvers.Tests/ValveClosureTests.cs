@@ -101,12 +101,15 @@ public class ValveClosureTests
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, High, Oil, 300));
+        graph.AddNode(new NodeModel(5));
         graph.AddNode(new NodeModel(2));
         var valve = new ValveModel(3, 0.2, 100) { IsClosed = true };
-        graph.AddArc(valve, 1, 2);
+        graph.AddArc(valve, 1, 5);
+        graph.AddArc(new ValveModel(4, 0.2, 100), 5, 2);
         Fill(graph);
 
-        Assert.Throws<ArgumentException>(() => new HydraulicSolver().Solve(graph, Tight));
+        Assert.That(() => new HydraulicSolver().Solve(graph, Tight),
+            Throws.ArgumentException.With.Message.Contains("нет заданного давления").And.Message.Contains("узлы 2, 5"));
     }
 
     // A node cut off with a zero supply keeps the pressure of the last accepted layer, whatever happens at the source;
@@ -299,7 +302,8 @@ public class ValveClosureTests
         var solver = new DynamicSolver(new HydraulicSolver());
         solver.InitializeOnGeometryGrid(graph);
 
-        Assert.That(() => solver.Step(1, Tight), Throws.ArgumentException.With.Message.Contains("нет заданного давления"));
+        Assert.That(() => solver.Step(1, Tight),
+            Throws.ArgumentException.With.Message.Contains("нет заданного давления").And.Message.Contains("узлы 1, 2"));
         Assert.That(solver.Time, Is.Zero);
     }
 
