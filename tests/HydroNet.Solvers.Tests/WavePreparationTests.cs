@@ -43,6 +43,22 @@ public class WavePreparationTests
     }
 
     [Test]
+    public void OrdinaryWaveBetweenGroupsConsumesItsOwnGrid()
+    {
+        var calls = new List<string>();
+        var a = new Probe(8, calls, "A");
+        var ordinary = new OrdinaryProbe(3, calls);
+        var b = new Probe(13, calls, "B");
+        WavePreparationPlan.Build([a.Port(), ordinary.Port(), b.Port()], [a.Grid, ordinary.Grid, b.Grid], 2, 1)
+            .BeginStep(1, default);
+
+        string[] expected = ["begin A", "finish A", "ordinary", "begin B", "finish B"];
+        Assert.That(calls, Is.EqualTo(expected));
+        Assert.That(a.Visits, Is.All.EqualTo(1));
+        Assert.That(b.Visits, Is.All.EqualTo(1));
+    }
+
+    [Test]
     public void InvalidDegree()
     {
         var solver = new DynamicSolver(new HydraulicSolver());
@@ -131,6 +147,47 @@ public class WavePreparationTests
         var plan = WavePreparationPlan.Build([probe.Port()], [probe.Grid], 2, 1);
         Assert.That(Assert.Catch(() => plan.BeginStep(1, default)), Is.SameAs(failure));
         Assert.That(probe.Boundaries, Is.Empty);
+    }
+
+    [Test]
+    public void CancellationWaitsForWorkersBeforeRestoringLayer()
+    {
+        var line = ObservedLine();
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.Initialize(line.Graph, Options(2));
+        Assert.That(solver.PreparationBoundaryCount, Is.Positive);
+        using var source = new CancellationTokenSource();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(10);
+        var first = 0;
+        var released = false;
+        line.Pipe.OnRange = _ =>
+        {
+            if (Interlocked.Exchange(ref first, 1) != 0)
+                return;
+            entered.Set();
+            released = release.Wait(timeout);
+        };
+        var cancel = Task.Factory.StartNew(() =>
+        {
+            if (!entered.Wait(timeout))
+                throw new TimeoutException();
+            try
+            {
+                source.Cancel();
+            }
+            finally
+            {
+                release.Set();
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        var thrown = Assert.Catch(() => solver.Step(solver.TimeStep, token: source.Token));
+        Assert.That(cancel.Wait(timeout), Is.True);
+        Assert.That(released, Is.True);
+        Assert.That(thrown, Is.TypeOf<OperationCanceledException>());
+        Assert.That(line.Pipe.WorkersAtRestore, Is.Zero);
     }
 
     [Test]
@@ -290,7 +347,14 @@ public class WavePreparationTests
         public WaveGrid Build(double timeStep) => _wave.Build(timeStep);
         public ISegmentedArc SteadyView => _wave.SteadyView;
         public void SaveLayer() => _wave.SaveLayer();
-        public void RestoreLayer() => _wave.RestoreLayer();
+        public int? WorkersAtRestore { get; private set; }
+
+        public void RestoreLayer()
+        {
+            WorkersAtRestore ??= ActiveWorkers;
+            _wave.RestoreLayer();
+        }
+
         public double CurrentWaveSpeed() => _wave.CurrentWaveSpeed();
         public void Activate() => _wave.Activate();
         public WaveEnds PrepareStep() => _wave.PrepareStep();
@@ -308,19 +372,44 @@ public class WavePreparationTests
         public void CompleteStep() => throw new NotSupportedException();
     }
 
-    private sealed class Probe(int count, List<string>? calls = null, string name = "") : IRangedWaveArc
+    private class OrdinaryProbe(int count, List<string>? calls) : IWaveArc
     {
         public WaveGrid Grid => new(1, 1, 1, count, 0);
-        public int[] Visits { get; } = new int[count];
-        public List<int> Boundaries { get; } = [];
-        public System.Collections.Concurrent.ConcurrentBag<int> Starts { get; } = [];
-        public bool Finished { get; private set; }
+        protected List<string>? Calls { get; } = calls;
 
         public WaveTwoPort Port()
         {
             var (graph, _) = Line(false);
             return new WaveTwoPort(graph.Arcs[0].Model!, this);
         }
+
+        public bool IsWave => true;
+        public bool IsFrozen => true;
+        public bool HasDecoupledEnds => true;
+        public double EstimateWaveSpeed() => 1;
+        public WaveGrid Build(double timeStep) => Grid;
+        public ISegmentedArc SteadyView => throw new NotSupportedException();
+        public void SaveLayer() => throw new NotSupportedException();
+        public void RestoreLayer() => throw new NotSupportedException();
+        public double CurrentWaveSpeed() => 1;
+        public void Activate() => throw new NotSupportedException();
+        public virtual WaveEnds PrepareStep()
+        {
+            Calls?.Add("ordinary");
+            return default;
+        }
+
+        public void CompleteStep(double p, double g, double q, double h) => throw new NotSupportedException();
+    }
+
+    private sealed class Probe(int count, List<string>? calls = null, string name = "")
+        : OrdinaryProbe(count, calls), IRangedWaveArc
+    {
+        public override WaveEnds PrepareStep() => throw new NotSupportedException();
+        public int[] Visits { get; } = new int[count];
+        public List<int> Boundaries { get; } = [];
+        public System.Collections.Concurrent.ConcurrentBag<int> Starts { get; } = [];
+        public bool Finished { get; private set; }
 
         public Action? OnBegin { get; init; }
         public Action<int>? OnSources { get; init; }
@@ -330,7 +419,7 @@ public class WavePreparationTests
         public void BeginPreparation()
         {
             OnBegin?.Invoke();
-            calls?.Add($"begin {name}");
+            Calls?.Add($"begin {name}");
         }
 
         public void PrepareRange(int start, int end, out bool sourcesReady)
@@ -352,22 +441,9 @@ public class WavePreparationTests
 
         public WaveEnds FinishPreparation()
         {
-            calls?.Add($"finish {name}");
+            Calls?.Add($"finish {name}");
             Finished = true;
             return default;
         }
-
-        public bool IsWave => true;
-        public bool IsFrozen => true;
-        public bool HasDecoupledEnds => true;
-        public double EstimateWaveSpeed() => 1;
-        public WaveGrid Build(double timeStep) => Grid;
-        public ISegmentedArc SteadyView => throw new NotSupportedException();
-        public void SaveLayer() => throw new NotSupportedException();
-        public void RestoreLayer() => throw new NotSupportedException();
-        public double CurrentWaveSpeed() => 1;
-        public void Activate() => throw new NotSupportedException();
-        public WaveEnds PrepareStep() => throw new NotSupportedException();
-        public void CompleteStep(double p, double g, double q, double h) => throw new NotSupportedException();
     }
 }
