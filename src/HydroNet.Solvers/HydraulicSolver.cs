@@ -22,8 +22,16 @@ public sealed class HydraulicSolver
     /// </summary>
     private ComputationalNetwork? _prepared;
 
-    /// <summary>Арки расчётного представления в порядке добавления.</summary>
+    /// <summary>
+    /// Активные арки расчётного представления в порядке добавления: все, кроме закрытых (<see cref="IClosableArc"/>).
+    /// </summary>
     private Branch[] Arcs { get; set; } = [];
+
+    /// <summary>Индекс арки расчётного представления по индексу активной арки в <see cref="Arcs"/>.</summary>
+    private int[] _activeIndices = [];
+
+    /// <summary>Индексы закрытых арок расчётного представления в порядке возрастания.</summary>
+    private int[] _closedIndices = [];
 
     /// <summary>Индексы расчётных узлов с заданным расходом в порядке возрастания.</summary>
     private int[] NodesWithKnownFlow { get; set; } = [];
@@ -31,7 +39,7 @@ public sealed class HydraulicSolver
     /// <summary>Число расчётных узлов.</summary>
     private int NodesCount { get; set; }
 
-    /// <summary>Число расчётных арок.</summary>
+    /// <summary>Число активных расчётных арок.</summary>
     private int ArcsCount => Arcs.Length;
 
     /// <summary>Число узлов с заданным расходом.</summary>
@@ -89,6 +97,9 @@ public sealed class HydraulicSolver
     /// В качестве приближений используются текущие давления узлов с заданным расходом и расходы в начале дуг.
     /// Вблизи нулевого расхода модель может предоставить секущую через <see cref="IZeroFlowLinearization"/>.
     /// При двух заданных давлениях и нулевой невязке поправка не нужна.
+    /// Закрытая дуга (<see cref="IClosableArc.IsClosed"/>) исключается из уравнений: оба её конца получают
+    /// точно 0 кг/с и давления своих узлов. Каждая компонента сети без закрытых дуг должна содержать узел с
+    /// заданным давлением.
     /// Для сходимости проверяются невязки и поправки давлений и расходов.
     /// Каждая арка видна узловой системе как двухполюсник (<see cref="PortLinearization"/>): дуга с законом через
     /// адаптер ĝ = G − F/F_G, Y = −[F_нач, F_кон]/F_G, элемент <see cref="ITwoPortArc"/> — своей линеаризацией
@@ -111,7 +122,7 @@ public sealed class HydraulicSolver
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// Недопустимые допуски, модель дуги не поддерживает ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>,
-    /// у дуги или узла нет модели, в связной компоненте нет узла с заданным давлением, задан неконечный расход
+    /// у дуги или узла нет модели, в связной компоненте без закрытых дуг нет узла с заданным давлением, задан неконечный расход
     /// или неположительное давление, на концах дуги разные температуры или составы, состав не привязан к модели
     /// среды или несовместим с её каталогом.
     /// </exception>
@@ -211,6 +222,8 @@ public sealed class HydraulicSolver
     /// Один вызов <see cref="IHydraulicSolver.SolveHydraulic"/> на дугу с равными расходами на концах и
     /// O(N + M) операций для N узлов и M дуг помимо проверки составов на концах дуг.
     /// Обход не прерывается на первой дуге с неравными расходами, поэтому невязка давления учитывает все дуги.
+    /// Закрытая дуга (<see cref="IClosableArc.IsClosed"/>) закона не вычисляет: любой ненулевой расход на её
+    /// конце даёт <see langword="false"/>, давления концов сверяются с узлами.
     /// Труба <see cref="ISegmentedArc"/> проверяется по профилю: закон каждого сегмента, совпадение крайних
     /// точек с концами трубы и баланс во внутренних точках, O(S) для S сегментов. Расход концов должен
     /// совпадать с расходом первого сегмента. Многосегментная труба без профиля не проходит проверку.
@@ -256,6 +269,13 @@ public sealed class HydraulicSolver
                 throw new ArgumentException($"На конце дуги {arc.Id} отсутствует модель узла.");
             pressure = Math.Max(pressure, Math.Abs(inlet.Pressure - arc.Start.Model.CalcFlow.Pressure));
             pressure = Math.Max(pressure, Math.Abs(outlet.Pressure - arc.End.Model.CalcFlow.Pressure));
+
+            // A closed arc has no law: it is consistent only with an exact zero at both ends.
+            if (arc.Model is IClosableArc { IsClosed: true })
+            {
+                inconsistentMass |= inlet.MassFlowRate != 0 || outlet.MassFlowRate != 0;
+                continue;
+            }
 
             // Unequal or non-finite end rates make the mass residual infinite, while the remaining
             // arcs are still traversed so that the pressure diagnostics stay complete.
@@ -410,7 +430,8 @@ public sealed class HydraulicSolver
 
         for (var index = 0; index < ArcsCount; index++)
         {
-            var (inlet, outlet) = (network.BranchFlow(index), network.BranchOutletFlow(index));
+            var branch = _activeIndices[index];
+            var (inlet, outlet) = (network.BranchFlow(branch), network.BranchOutletFlow(branch));
             if (!double.IsFinite(inlet) || !double.IsFinite(outlet))
                 throw new ArgumentException($"У дуги {Arcs[index].ArcId} задан неконечный начальный расход.");
 
@@ -783,6 +804,7 @@ public sealed class HydraulicSolver
     /// <summary>Сохраняет давления, реакции и расходы арок в расчётном представлении.</summary>
     /// <remarks>
     /// Для заданного расхода невязка проверена отдельно, само задание не округляем до −BG.
+    /// Закрытые арки получают точный ноль на обоих концах, даже если итераций не потребовалось.
     /// </remarks>
     private void CommitResults(double[] reactions)
     {
@@ -795,12 +817,20 @@ public sealed class HydraulicSolver
         }
 
         for (var index = 0; index < ArcsCount; index++)
-            network.SetBranchFlows(index, _inletFlows[index], _outletFlows[index]);
+            network.SetBranchFlows(_activeIndices[index], _inletFlows[index], _outletFlows[index]);
+        foreach (var index in _closedIndices)
+            network.SetBranchFlows(index, 0, 0);
     }
 
-    /// <summary>Сохраняет порядок узлов и арок расчётного представления, выделяет узлы с заданным расходом и создаёт рабочие векторы.</summary>
+    /// <summary>
+    /// Сохраняет порядок узлов и активных арок расчётного представления, выделяет узлы с заданным расходом и
+    /// создаёт рабочие векторы.
+    /// </summary>
     /// <param name="network">Расчётное представление графа.</param>
-    /// <remarks>Время и дополнительная память пропорциональны числу расчётных узлов и арок.</remarks>
+    /// <remarks>
+    /// Режим закрытия арок читается здесь (<see cref="SelectBranches"/>): закрытые арки не входят в шаблон узловой
+    /// матрицы. Время и дополнительная память пропорциональны числу расчётных узлов и арок.
+    /// </remarks>
     internal void Initialize(ComputationalNetwork network)
     {
         Guard.IsNotNull(network);
@@ -818,7 +848,7 @@ public sealed class HydraulicSolver
 
         _network = network;
         NodesCount = network.NodeCount;
-        Arcs = network.Branches.ToArray();
+        SelectBranches(network);
         NodesWithKnownFlow = [.. nodesWithKnownFlow];
         _knownFlowRows = knownFlowRows;
 
@@ -840,6 +870,43 @@ public sealed class HydraulicSolver
         _laws = new ArcParameters[ArcsCount];
         _ports = new PortLinearization[ArcsCount];
     }
+
+    /// <summary>
+    /// Выбирает активные арки в исходном порядке и запоминает индексы активных и закрытых арок представления.
+    /// </summary>
+    /// <param name="network">Расчётное представление графа.</param>
+    /// <remarks>Закрыта арка модели <see cref="IClosableArc"/> с <see cref="IClosableArc.IsClosed"/>. Затраты O(M).</remarks>
+    private void SelectBranches(ComputationalNetwork network)
+    {
+        var branches = network.Branches;
+        var closed = 0;
+        foreach (var branch in branches)
+            if (IsClosed(branch))
+                closed++;
+
+        var arcs = new Branch[branches.Count - closed];
+        var activeIndices = new int[arcs.Length];
+        var closedIndices = new int[closed];
+        var (active, shut) = (0, 0);
+        for (var index = 0; index < branches.Count; index++)
+        {
+            var branch = branches[index];
+            if (IsClosed(branch))
+            {
+                closedIndices[shut++] = index;
+                continue;
+            }
+
+            arcs[active] = branch;
+            activeIndices[active++] = index;
+        }
+
+        Arcs = arcs;
+        _activeIndices = activeIndices;
+        _closedIndices = closedIndices;
+    }
+
+    private static bool IsClosed(Branch branch) => branch is ModelBranch { Model: IClosableArc { IsClosed: true } };
 
     private static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)
     {

@@ -1,4 +1,5 @@
 using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
 using HydroNet.Solvers;
 using NUnit.Framework;
@@ -143,5 +144,37 @@ public class ValveModelTests
         Assert.Catch<ArgumentException>(() => changed.ResistanceCoefficient = 0);
         Assert.Catch<ArgumentException>(() => changed.ResistanceCoefficient = double.NaN);
         Assert.That(changed.ResistanceCoefficient, Is.EqualTo(0.5));
+    }
+
+    [Test]
+    public void ClosedValvePreservesStateAndCoefficient()
+    {
+        const double pressure = 300_000;
+        var flow = 850 * 0.02;
+        var valve = new ValveModel(1, diameter: 0.2, resistanceCoefficient: 100)
+        {
+            InletFlow = Oil.At(pressure, flow),
+            OutletFlow = Oil.At(pressure - 1000, flow)
+        };
+        Assert.That(valve.IsClosed, Is.False);
+
+        valve.IsClosed = true;
+        valve.ResistanceCoefficient = 400;
+
+        Assert.That(valve.IsClosed, Is.True);
+        Assert.That(valve, Is.InstanceOf<IClosableArc>());
+        Assert.That(((IClosableArc)valve).IsClosed, Is.True);
+        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(flow));
+        Assert.That(valve.OutletFlow.MassFlowRate, Is.EqualTo(flow));
+        Assert.That(valve.ResistanceCoefficient, Is.EqualTo(400));
+        Assert.Throws<InvalidOperationException>(() => valve.SolveHydraulic());
+
+        valve.IsClosed = false;
+        var fresh = new ValveModel(2, diameter: 0.2, resistanceCoefficient: 400)
+        {
+            InletFlow = valve.InletFlow,
+            OutletFlow = valve.OutletFlow
+        };
+        Assert.That(valve.SolveHydraulic(), Is.EqualTo(fresh.SolveHydraulic()));
     }
 }
