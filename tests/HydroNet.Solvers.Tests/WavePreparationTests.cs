@@ -93,6 +93,30 @@ public class WavePreparationTests
     }
 
     [Test]
+    public void FirstInteriorFailureWinsAfterSuccessfulBoundaries()
+    {
+        var firstError = new InvalidOperationException("point 5");
+        var laterError = new InvalidOperationException("point 7");
+        var failures = 0;
+        var probe = new Probe(8)
+        {
+            OnRange = start =>
+            {
+                if (start is 4 or 6)
+                {
+                    Interlocked.Increment(ref failures);
+                    throw start == 4 ? firstError : laterError;
+                }
+            }
+        };
+        var plan = WavePreparationPlan.Build([probe.Port()], [probe.Grid], 2, 1);
+        var thrown = Assert.Catch(() => plan.BeginStep(1, default));
+        Assert.That(failures, Is.EqualTo(2));
+        Assert.That(probe.Boundaries, Is.EqualTo(new[] { 2, 4 }));
+        Assert.That(thrown, Is.SameAs(firstError));
+    }
+
+    [Test]
     public void SourceFailureSkipsUnreadyBoundary()
     {
         var failure = new InvalidOperationException();
