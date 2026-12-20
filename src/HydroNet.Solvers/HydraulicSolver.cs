@@ -10,28 +10,51 @@ namespace HydroNet.Solvers;
 /// <summary>Решает стационарную гидравлическую задачу методом глобального градиента.</summary>
 public sealed class HydraulicSolver
 {
-    /// <summary>Строка узла среди узлов с заданным расходом или −1 для заданного давления, по индексу расчётного узла.</summary>
+    /// <summary>
+    /// Строка узла среди узлов со свободным давлением или −1 для заданного давления и временной опоры, по индексу
+    /// расчётного узла.
+    /// </summary>
     private int[] _knownFlowRows = [];
 
     /// <summary>Расчётное представление текущего вызова.</summary>
     private ComputationalNetwork? _network;
 
     /// <summary>
-    /// Представление, для которого шаблон, разложение и рабочие массивы построены и проверены (связь узлов со
-    /// заданным давлением); повторный расчёт того же представления их переиспользует.
+    /// Представление, для которого опоры компонент, шаблон, разложение и рабочие массивы построены и проверены;
+    /// повторный расчёт того же представления в том же режиме их переиспользует.
     /// </summary>
     private ComputationalNetwork? _prepared;
 
-    /// <summary>Арки расчётного представления в порядке добавления.</summary>
+    /// <summary>Версия режима закрытия (<see cref="ComputationalNetwork.ClosureVersion"/>) структуры <see cref="_prepared"/>.</summary>
+    private long _preparedVersion;
+
+    /// <summary>Структура <see cref="_prepared"/> построена для шага по времени.</summary>
+    private bool _preparedDynamic;
+
+    /// <summary>Опоры компонент структуры <see cref="_prepared"/>; <see langword="null"/> после прямого <see cref="Initialize"/>.</summary>
+    private PressureComponents? _components;
+
+    /// <summary>Временные опоры отсечённых групп в порядке <see cref="PressureComponents.References"/>.</summary>
+    private int[] _references = [];
+
+    /// <summary>
+    /// Активные арки расчётного представления в порядке добавления: все, кроме закрытых (<see cref="IClosableArc"/>).
+    /// </summary>
     private Branch[] Arcs { get; set; } = [];
 
-    /// <summary>Индексы расчётных узлов с заданным расходом в порядке возрастания.</summary>
+    /// <summary>Индекс арки расчётного представления по индексу активной арки в <see cref="Arcs"/>.</summary>
+    private int[] _activeIndices = [];
+
+    /// <summary>Индексы закрытых арок расчётного представления в порядке возрастания.</summary>
+    private int[] _closedIndices = [];
+
+    /// <summary>Индексы расчётных узлов со свободным давлением (строк МГГ) в порядке возрастания.</summary>
     private int[] NodesWithKnownFlow { get; set; } = [];
 
     /// <summary>Число расчётных узлов.</summary>
     private int NodesCount { get; set; }
 
-    /// <summary>Число расчётных арок.</summary>
+    /// <summary>Число активных расчётных арок.</summary>
     private int ArcsCount => Arcs.Length;
 
     /// <summary>Число узлов с заданным расходом.</summary>
@@ -46,7 +69,7 @@ public sealed class HydraulicSolver
     /// <summary>Вектор заданных массовых расходов в кг/с в порядке <see cref="NodesWithKnownFlow"/>. Подача в сеть положительна.</summary>
     private double[] NodeFlowRateFromFlowRate { get; set; } = [];
 
-    /// <summary>Узловая система с шаблоном, построенным в <see cref="Initialize"/>.</summary>
+    /// <summary>Узловая система с шаблоном, построенным в <see cref="BuildStructure"/>.</summary>
     private NodalSystem? _system;
 
     /// <summary>Решатель узловой системы по независимым блокам шаблона.</summary>
@@ -64,7 +87,10 @@ public sealed class HydraulicSolver
     /// <summary>Линеаризации концевых расходов всех арок текущей итерации.</summary>
     private PortLinearization[] _ports = [];
 
-    /// <summary>Рабочие массивы итерации, созданные в <see cref="Initialize"/>: итерации МГГ памяти не выделяют.</summary>
+    /// <summary>
+    /// Рабочие массивы итерации, созданные в <see cref="BindNodes"/> и <see cref="BuildStructure"/>: итерации МГГ
+    /// памяти не выделяют. Небаланс <see cref="_balance"/> содержит строки МГГ, затем временные опоры.
+    /// </summary>
     private double[] _balance = [], _rightSide = [], _pressureCorrection = [], _inletCorrection = [], _outletCorrection = [];
 
     /// <summary>Компенсированные суммы расходов по расчётным узлам; обнуляются перед каждым использованием.</summary>
@@ -89,6 +115,9 @@ public sealed class HydraulicSolver
     /// В качестве приближений используются текущие давления узлов с заданным расходом и расходы в начале дуг.
     /// Вблизи нулевого расхода модель может предоставить секущую через <see cref="IZeroFlowLinearization"/>.
     /// При двух заданных давлениях и нулевой невязке поправка не нужна.
+    /// Закрытая дуга (<see cref="IClosableArc.IsClosed"/>) исключается из уравнений: оба её конца получают
+    /// точно 0 кг/с и давления своих узлов. Каждая компонента, оставшаяся после исключения закрытых задвижек,
+    /// должна содержать узел с заданным давлением.
     /// Для сходимости проверяются невязки и поправки давлений и расходов.
     /// Каждая арка видна узловой системе как двухполюсник (<see cref="PortLinearization"/>): дуга с законом через
     /// адаптер ĝ = G − F/F_G, Y = −[F_нач, F_кон]/F_G, элемент <see cref="ITwoPortArc"/> — своей линеаризацией
@@ -111,8 +140,8 @@ public sealed class HydraulicSolver
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// Недопустимые допуски, модель дуги не поддерживает ни <see cref="ISegmentedArc"/>, ни <see cref="IHydraulicSolver"/>,
-    /// у дуги или узла нет модели, в связной компоненте нет узла с заданным давлением, задан неконечный расход
-    /// или неположительное давление, на концах дуги разные температуры или составы, состав не привязан к модели
+    /// у дуги или узла нет модели, в компоненте, оставшейся после исключения закрытых задвижек, нет заданного давления
+    /// (в сообщении — Id её узлов), задан неконечный расход или неположительное давление, на концах дуги разные температуры или составы, состав не привязан к модели
     /// среды или несовместим с её каталогом.
     /// </exception>
     /// <exception cref="InvalidOperationException">Не удалось вычислить допустимую поправку или достичь заданной точности.</exception>
@@ -135,34 +164,61 @@ public sealed class HydraulicSolver
     /// Записать стационарное решение в граф с откатом при ошибке записи. На шаге по времени запись и откат
     /// всего графа выполняет <see cref="DynamicSolver"/>.
     /// </param>
+    /// <param name="dynamicStep">
+    /// Расчёт шага по времени (<see cref="DynamicSolver.Step"/>): компонента с волновой трубой решается без опоры, а
+    /// группе без заданного давления и волновых труб, отсечённой закрытой аркой, назначается временная опора
+    /// (см. примечания).
+    /// </param>
     /// <remarks>
     /// Алгоритм тот же, что у <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>. Во время итераций
     /// <see cref="ModelBranch"/> пишут состояния своих моделей; остальные состояния графа здесь не меняются. При
     /// ошибке или отмене состояния моделей <see cref="ModelBranch"/> восстанавливаются.
-    /// Шаблон узловой матрицы, анализ блочного решателя и рабочие массивы строятся при первом расчёте
-    /// представления и переиспользуются при повторных: итерации памяти не выделяют. Результат в граф пишет
+    /// Опоры компонент (<see cref="PressureComponents"/>), шаблон узловой матрицы, анализ блочного решателя и
+    /// рабочие массивы строятся при первом расчёте представления и переиспользуются при повторных: итерации памяти
+    /// не выделяют. При смене режима закрытия (<see cref="ComputationalNetwork.ClosureVersion"/>) или вида расчёта
+    /// того же представления заново строятся активные арки, опоры, строки свободных давлений, шаблон, разбиение на
+    /// блоки и рабочие массивы за O(N + M log M). Временная опора исключена из строк МГГ: её давление — текущее
+    /// давление узла в представлении (принятый слой), заданный расход не заменяется реакцией, а её итоговый
+    /// баланс входит в критерий сходимости. Совместимость заданных расходов отсечённых групп проверяется при
+    /// каждом вызове с допуском <see cref="HydraulicOptions.FlowRateAccuracy"/>; дисбаланс в пределах допуска остаётся
+    /// невязкой строки временной опоры, и при дисбалансе, близком к допуску, МГГ может не сойтись с
+    /// <see cref="InvalidOperationException"/> вместо <see cref="ArgumentException"/>. Опорой компоненты на шаге
+    /// по времени служит только волновая труба (<see cref="WaveTwoPort"/>): двухполюсник с собственным
+    /// накоплением массы в отсечённой группе её не заменяет, и группа получает временную опору и проверку
+    /// баланса заданных расходов. Результат в граф пишет
     /// <see cref="ComputationalNetwork.WriteResults"/>; все проверки конечности выполнены здесь.
     /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// Компонента без опоры давления (в стационарном расчёте — без заданного давления, на шаге по времени — также
+    /// без волновой трубы и не отсечённая закрытой аркой) или несовместимый баланс отсечённой группы на шаге по
+    /// времени; остальные причины — как у <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>.
+    /// </exception>
     internal void Solve(ComputationalNetwork network, HydraulicOptions options, CancellationToken token,
-        bool writeSteadyResults = false)
+        bool writeSteadyResults = false, bool dynamicStep = false)
     {
         token.ThrowIfCancellationRequested();
         ValidateOptions(options);
 
-        // The structure depends only on the topology and the boundary types, which a network keeps for its whole
-        // life (RefreshBoundaries rejects a changed type), so repeated steps reuse the template and the analysis.
-        if (!ReferenceEquals(_prepared, network))
+        // The structure depends on the topology and the boundary types, which a network keeps for its whole life
+        // (RefreshBoundaries rejects a changed type), on the closure mode and on the kind of solve. Repeated steps in
+        // one mode reuse the template and the analysis; a new mode of the same network keeps the node arrays.
+        if (!ReferenceEquals(_prepared, network) || _preparedVersion != network.ClosureVersion ||
+            _preparedDynamic != dynamicStep)
         {
             _prepared = null;
-            Initialize(network);
-            CheckPressureBoundaries();
-            _prepared = network;
+            if (!ReferenceEquals(_network, network))
+                BindNodes(network);
+            SelectBranches(network);
+            var components = PressureComponents.Analyze(network, Arcs, _closedIndices, dynamicStep);
+            BuildStructure(components);
+            (_prepared, _preparedVersion, _preparedDynamic) = (network, network.ClosureVersion, dynamicStep);
         }
 
         foreach (var branch in Arcs)
             if (branch is TwoPortBranch { Element: SegmentedTwoPort pipe })
                 pipe.FlowRateAccuracy = options.FlowRateAccuracy;
         CloneConditionsFromNetwork();
+        _components?.ValidateSupplies(network, options.FlowRateAccuracy);
 
         // Only ModelBranch arcs write graph states during iterations; nodes, profiles and two-ports are written
         // after a successful solve (WriteResults, CompleteStep).
@@ -211,6 +267,8 @@ public sealed class HydraulicSolver
     /// Один вызов <see cref="IHydraulicSolver.SolveHydraulic"/> на дугу с равными расходами на концах и
     /// O(N + M) операций для N узлов и M дуг помимо проверки составов на концах дуг.
     /// Обход не прерывается на первой дуге с неравными расходами, поэтому невязка давления учитывает все дуги.
+    /// Закрытая дуга (<see cref="IClosableArc.IsClosed"/>) закона не вычисляет: любой ненулевой расход на её
+    /// конце даёт <see langword="false"/>, давления концов сверяются с узлами.
     /// Труба <see cref="ISegmentedArc"/> проверяется по профилю: закон каждого сегмента, совпадение крайних
     /// точек с концами трубы и баланс во внутренних точках, O(S) для S сегментов. Расход концов должен
     /// совпадать с расходом первого сегмента. Многосегментная труба без профиля не проходит проверку.
@@ -256,6 +314,13 @@ public sealed class HydraulicSolver
                 throw new ArgumentException($"На конце дуги {arc.Id} отсутствует модель узла.");
             pressure = Math.Max(pressure, Math.Abs(inlet.Pressure - arc.Start.Model.CalcFlow.Pressure));
             pressure = Math.Max(pressure, Math.Abs(outlet.Pressure - arc.End.Model.CalcFlow.Pressure));
+
+            // A closed arc has no law: it is consistent only with an exact zero at both ends.
+            if (arc.Model is IClosableArc { IsClosed: true })
+            {
+                inconsistentMass |= inlet.MassFlowRate != 0 || outlet.MassFlowRate != 0;
+                continue;
+            }
 
             // Unequal or non-finite end rates make the mass residual infinite, while the remaining
             // arcs are still traversed so that the pressure diagnostics stay complete.
@@ -337,66 +402,25 @@ public sealed class HydraulicSolver
         return (pressure, mass, consistent);
     }
 
-    private void CheckPressureBoundaries()
-    {
-        Guard.IsGreaterThan(NodesCount, 0);
-        var neighbors = new List<int>[NodesCount];
-        for (var i = 0; i < NodesCount; i++)
-            neighbors[i] = [];
-        foreach (var arc in Arcs)
-        {
-            neighbors[arc.Start].Add(arc.End);
-            neighbors[arc.End].Add(arc.Start);
-        }
-
-        var visited = new bool[NodesCount];
-        var pending = new Queue<int>();
-        for (var i = 0; i < NodesCount; i++)
-            if (_knownFlowRows[i] < 0)
-            {
-                visited[i] = true;
-                pending.Enqueue(i);
-            }
-
-        while (pending.TryDequeue(out var node))
-        {
-            foreach (var neighbor in neighbors[node])
-                if (!visited[neighbor])
-                {
-                    visited[neighbor] = true;
-                    pending.Enqueue(neighbor);
-                }
-        }
-
-        var unanchored = Array.IndexOf(visited, false);
-        if (unanchored >= 0)
-            throw new ArgumentException($"В компоненте узла {NodeLabel(unanchored)} нет заданного давления.");
-    }
-
     /// <summary>Идентификатор узла графа или «#индекс (дуга id)» для дополнительного расчётного узла.</summary>
-    private string NodeLabel(int index)
-    {
-        if (_network!.GraphNode(index) is { } node)
-            return node.Id.ToString();
-        var owner = Arcs.FirstOrDefault(arc => arc.Start == index || arc.End == index);
-        return owner is null ? $"#{index}" : $"#{index} (дуга {owner.ArcId})";
-    }
+    private string NodeLabel(int index) => PressureComponents.NodeLabel(_network!, Arcs, index);
 
     private void CloneConditionsFromNetwork()
     {
         var network = _network!;
         for (var index = 0; index < NodesCount; index++)
         {
+            // A temporary reference keeps its pressure of the accepted layer and its given flow.
             var pressure = network.Pressure(index);
             var row = _knownFlowRows[index];
-            if (row >= 0)
+            if (!network.IsPressureKnown(index))
             {
                 var flow = network.ExternalFlow(index);
                 if (!double.IsFinite(flow))
                     throw new ArgumentException($"У узла {NodeLabel(index)} задан неконечный расход.");
 
-                NodePressureFromFlowRate[row] = pressure;
-                NodeFlowRateFromFlowRate[row] = flow;
+                if (row >= 0)
+                    (NodePressureFromFlowRate[row], NodeFlowRateFromFlowRate[row]) = (pressure, flow);
             }
 
             if (!double.IsFinite(pressure) || pressure <= 0)
@@ -410,7 +434,8 @@ public sealed class HydraulicSolver
 
         for (var index = 0; index < ArcsCount; index++)
         {
-            var (inlet, outlet) = (network.BranchFlow(index), network.BranchOutletFlow(index));
+            var branch = _activeIndices[index];
+            var (inlet, outlet) = (network.BranchFlow(branch), network.BranchOutletFlow(branch));
             if (!double.IsFinite(inlet) || !double.IsFinite(outlet))
                 throw new ArgumentException($"У дуги {Arcs[index].ArcId} задан неконечный начальный расход.");
 
@@ -566,8 +591,11 @@ public sealed class HydraulicSolver
         return new PortLinearization(predicted, predicted, byStart, byEnd, byStart, byEnd, Math.Abs(law.Factor));
     }
 
-    /// <summary>Узловая система последнего <see cref="Initialize"/>; для тестов.</summary>
+    /// <summary>Узловая система последней построенной структуры (<see cref="BuildStructure"/>); для тестов.</summary>
     internal NodalSystem? System => _system;
+
+    /// <summary>Число независимых блоков линейного решателя последней построенной структуры; для тестов.</summary>
+    internal int BlockCount => _linearSolver?.BlockCount ?? 0;
 
     private double InverseFlowDerivative(int index, LawBranch arc, ArcParameters law, HydraulicOptions options)
     {
@@ -673,7 +701,9 @@ public sealed class HydraulicSolver
         return sums;
     }
 
-    /// <returns>Небаланс в рабочем массиве решателя, действительный до следующей итерации.</returns>
+    /// <returns>
+    /// Небаланс строк МГГ, затем временных опор, в рабочем массиве решателя, действительный до следующей итерации.
+    /// </returns>
     private double[] GetFlowRateBalance()
     {
         var sums = SumArcFlows();
@@ -683,6 +713,15 @@ public sealed class HydraulicSolver
             var sum = sums[NodesWithKnownFlow[row]];
             sum.Add(NodeFlowRateFromFlowRate[row]);
             balance[row] = sum.Value;
+        }
+
+        // The excluded balance of a temporary reference closes only through its given flow.
+        for (var k = 0; k < _references.Length; k++)
+        {
+            var node = _references[k];
+            var sum = sums[node];
+            sum.Add(_network!.ExternalFlow(node));
+            balance[NodesWithKnownFlowCount + k] = sum.Value;
         }
         return balance;
     }
@@ -769,7 +808,7 @@ public sealed class HydraulicSolver
         var reactions = _reactions;
         for (var index = 0; index < NodesCount; index++)
         {
-            if (_knownFlowRows[index] >= 0)
+            if (!_network!.IsPressureKnown(index))
                 continue;
             var flow = -sums[index].Value;
             if (!double.IsFinite(flow))
@@ -782,7 +821,9 @@ public sealed class HydraulicSolver
 
     /// <summary>Сохраняет давления, реакции и расходы арок в расчётном представлении.</summary>
     /// <remarks>
-    /// Для заданного расхода невязка проверена отдельно, само задание не округляем до −BG.
+    /// Для заданного расхода, в том числе у временной опоры, невязка проверена отдельно, само задание не округляем
+    /// до −BG.
+    /// Закрытые арки получают точный ноль на обоих концах, даже если итераций не потребовалось.
     /// </remarks>
     private void CommitResults(double[] reactions)
     {
@@ -790,55 +831,124 @@ public sealed class HydraulicSolver
         for (var index = 0; index < NodesCount; index++)
         {
             network.SetPressure(index, NodesPressure[index]);
-            if (_knownFlowRows[index] < 0)
+            if (network.IsPressureKnown(index))
                 network.SetExternalFlow(index, reactions[index]);
         }
 
         for (var index = 0; index < ArcsCount; index++)
-            network.SetBranchFlows(index, _inletFlows[index], _outletFlows[index]);
+            network.SetBranchFlows(_activeIndices[index], _inletFlows[index], _outletFlows[index]);
+        foreach (var index in _closedIndices)
+            network.SetBranchFlows(index, 0, 0);
     }
 
-    /// <summary>Сохраняет порядок узлов и арок расчётного представления, выделяет узлы с заданным расходом и создаёт рабочие векторы.</summary>
+    /// <summary>
+    /// Строит структуру расчётного представления без анализа компонент: все узлы со свободным давлением — строки
+    /// МГГ, временных опор нет; для тестов узловой системы.
+    /// </summary>
     /// <param name="network">Расчётное представление графа.</param>
-    /// <remarks>Время и дополнительная память пропорциональны числу расчётных узлов и арок.</remarks>
+    /// <remarks>
+    /// Активные арки выбираются по текущему режиму закрытия. Время и дополнительная память пропорциональны числу
+    /// расчётных узлов и арок. Следующий <see cref="Solve(ComputationalNetwork, HydraulicOptions, CancellationToken, bool, bool)"/>
+    /// строит структуру заново.
+    /// </remarks>
     internal void Initialize(ComputationalNetwork network)
     {
         Guard.IsNotNull(network);
         // Any direct call replaces the prepared structure: a later Solve of the previous network must rebuild it.
         _prepared = null;
+        BindNodes(network);
+        SelectBranches(network);
+        BuildStructure(null);
+    }
 
+    /// <summary>Запоминает расчётное представление и создаёт рабочие векторы по всем его узлам.</summary>
+    /// <param name="network">Расчётное представление графа.</param>
+    /// <remarks>Затраты O(N) для N расчётных узлов; при смене режима того же представления не повторяются.</remarks>
+    private void BindNodes(ComputationalNetwork network)
+    {
+        _network = network;
+        NodesCount = network.NodeCount;
+        NodesPressure = new double[NodesCount];
+        _sums = new CompensatedSum[NodesCount];
+        _reactions = new double[NodesCount];
+    }
+
+    /// <summary>
+    /// Нумерует строки свободных давлений с учётом временных опор и строит шаблон узловой матрицы, разбиение на
+    /// блоки и рабочие массивы по активным аркам <see cref="Arcs"/>.
+    /// </summary>
+    /// <param name="components">
+    /// Опоры компонент или <see langword="null"/>, если временных опор нет (<see cref="Initialize"/>).
+    /// </param>
+    /// <remarks>
+    /// Закрытые арки не входят в шаблон. Затраты O(N + M log M), как у построения <see cref="NodalSystem"/>.
+    /// </remarks>
+    private void BuildStructure(PressureComponents? components)
+    {
+        var network = _network!;
         var nodesWithKnownFlow = new List<int>();
-        var knownFlowRows = new int[network.NodeCount];
-        for (var index = 0; index < network.NodeCount; index++)
+        var knownFlowRows = new int[NodesCount];
+        for (var index = 0; index < NodesCount; index++)
         {
-            knownFlowRows[index] = network.IsPressureKnown(index) ? -1 : nodesWithKnownFlow.Count;
-            if (!network.IsPressureKnown(index))
+            var free = !network.IsPressureKnown(index) && components?.IsReference(index) != true;
+            knownFlowRows[index] = free ? nodesWithKnownFlow.Count : -1;
+            if (free)
                 nodesWithKnownFlow.Add(index);
         }
 
-        _network = network;
-        NodesCount = network.NodeCount;
-        Arcs = network.Branches.ToArray();
+        _components = components;
+        _references = components?.References ?? [];
         NodesWithKnownFlow = [.. nodesWithKnownFlow];
         _knownFlowRows = knownFlowRows;
-
-        NodesPressure = new double[NodesCount];
         NodePressureFromFlowRate = new double[NodesWithKnownFlowCount];
         NodeFlowRateFromFlowRate = new double[NodesWithKnownFlowCount];
-        _balance = new double[NodesWithKnownFlowCount];
+        _balance = new double[NodesWithKnownFlowCount + _references.Length];
         _rightSide = new double[NodesWithKnownFlowCount];
         _pressureCorrection = new double[NodesWithKnownFlowCount];
+
         _inletCorrection = new double[ArcsCount];
         _outletCorrection = new double[ArcsCount];
-        _sums = new CompensatedSum[NodesCount];
-        _reactions = new double[NodesCount];
-
-        _system = new NodalSystem(knownFlowRows, NodesWithKnownFlowCount, Arcs);
+        _system = new NodalSystem(_knownFlowRows, NodesWithKnownFlowCount, Arcs);
         _linearSolver = new SparseBlockSolver(_system.RowCount, _system.RowPointers, _system.Columns);
         _inletFlows = new double[ArcsCount];
         _outletFlows = new double[ArcsCount];
         _laws = new ArcParameters[ArcsCount];
         _ports = new PortLinearization[ArcsCount];
+    }
+
+    /// <summary>
+    /// Выбирает активные арки в исходном порядке и запоминает индексы активных и закрытых арок представления.
+    /// </summary>
+    /// <param name="network">Расчётное представление графа.</param>
+    /// <remarks>Режим закрытия читается из маски <see cref="ComputationalNetwork.IsClosed"/>. Затраты O(M).</remarks>
+    private void SelectBranches(ComputationalNetwork network)
+    {
+        var branches = network.Branches;
+        var closed = 0;
+        for (var index = 0; index < branches.Count; index++)
+            if (network.IsClosed(index))
+                closed++;
+
+        var arcs = new Branch[branches.Count - closed];
+        var activeIndices = new int[arcs.Length];
+        var closedIndices = new int[closed];
+        var (active, shut) = (0, 0);
+        for (var index = 0; index < branches.Count; index++)
+        {
+            var branch = branches[index];
+            if (network.IsClosed(index))
+            {
+                closedIndices[shut++] = index;
+                continue;
+            }
+
+            arcs[active] = branch;
+            activeIndices[active++] = index;
+        }
+
+        Arcs = arcs;
+        _activeIndices = activeIndices;
+        _closedIndices = closedIndices;
     }
 
     private static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)

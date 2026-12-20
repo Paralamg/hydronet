@@ -5,8 +5,8 @@ using HydroNet.Abstractions.Solvers;
 
 namespace HydroNet.Models;
 
-/// <summary>Стационарная модель открытой задвижки с постоянным местным сопротивлением.</summary>
-public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization
+/// <summary>Стационарная модель задвижки с постоянным местным сопротивлением и режимом полного закрытия.</summary>
+public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization, IClosableArc
 {
     private readonly double _area;
     private readonly double _diameter;
@@ -41,6 +41,14 @@ public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLineariza
         }
     }
 
+    /// <summary>Показывает, что задвижка полностью закрыта. По умолчанию открыта.</summary>
+    /// <remarks>
+    /// Можно менять между расчётами. Команда сама по себе не меняет состояния концов, а
+    /// <see cref="ResistanceCoefficient"/> хранится независимо и действует после открытия. Закрытую задвижку
+    /// решатель исключает из уравнений и записывает ей нулевой массовый расход на обоих концах.
+    /// </remarks>
+    public bool IsClosed { get; set; }
+
     /// <inheritdoc/>
     public Flow InletFlow { get; set => field = value.Copy(); }
 
@@ -64,7 +72,15 @@ public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLineariza
     /// Потери давления равны ξρv|v|/2. Расход берётся из <see cref="InletFlow"/>.
     /// При нулевом расходе производная невязки по расходу равна нулю.
     /// </remarks>
-    public ArcParameters SolveHydraulic() =>
-        MassFlowLaws.Valve(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate, MeanState,
+    /// <exception cref="InvalidOperationException">
+    /// Задвижка закрыта (<see cref="IsClosed"/>): уравнения перепада давления у неё нет.
+    /// </exception>
+    public ArcParameters SolveHydraulic()
+    {
+        if (IsClosed)
+            throw new InvalidOperationException($"Задвижка {Id} закрыта: уравнения перепада давления нет.");
+
+        return MassFlowLaws.Valve(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate, MeanState,
             _diameter, _resistanceCoefficient);
+    }
 }
