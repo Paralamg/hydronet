@@ -1,6 +1,10 @@
+using HydroNet.Abstractions.Fluids;
+using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Models;
 using HydroNet.Network;
+
+using static HydroNet.Solvers.Tests.DynamicSolverTests;
 
 namespace HydroNet.Solvers.Tests.Acceptance;
 
@@ -25,6 +29,30 @@ internal static class AcceptanceSupport
     /// <summary>Wave speed of a wave pipe at the mean pressure of its steady profile, m/s.</summary>
     public static double WaveSpeedOf(PipeModel pipe) =>
         ((IWaveArc)pipe.CreateCalculation(CalculationKind.Wave)).EstimateWaveSpeed();
+
+    /// <summary>
+    /// Binds the graph with the pressure guess of each node by id and a common flow guess, then solves it steadily.
+    /// </summary>
+    public static void SolveSteady(Graph graph, Func<long, double> pressureGuess, double flowGuess)
+    {
+        Bind(graph);
+        foreach (var node in graph.Nodes)
+        {
+            var model = node.Model!;
+            var pressure = model.BorderType == NodeBorderType.Pressure ? model.Flow.Pressure : pressureGuess(model.Id);
+            model.CalcFlow = new Flow(pressure, model.Flow.MassFlowRate, Temperature, Mix).Bind(Properties);
+        }
+
+        foreach (var arc in graph.Arcs)
+        {
+            arc.Model!.InletFlow = new Flow(pressureGuess(arc.Start.Model!.Id), flowGuess, Temperature, Mix)
+                .Bind(Properties);
+            arc.Model.OutletFlow = new Flow(pressureGuess(arc.End.Model!.Id), flowGuess, Temperature, Mix)
+                .Bind(Properties);
+        }
+
+        new HydraulicSolver().Solve(graph, Tight);
+    }
 
     /// <summary>
     /// Runs <paramref name="steps"/> steps of <paramref name="timeStep"/>, each one internal step. Before every step

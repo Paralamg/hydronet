@@ -50,6 +50,32 @@ public class NoncommensuratePipeAcceptanceTests
         Assert.That(error, Is.LessThanOrEqualTo(threshold));
     }
 
+    // Placement of the remainder (design: at the arc outlet). The plan asks the user to revisit it if the remainder at
+    // the reservoir end is better by more than 1.5 times in at least half of the variants with a remainder.
+    [Test]
+    public void RemainderAtOutletIsNotMuchWorse()
+    {
+        var much = 0;
+        var variants = 0;
+        foreach (var closure in new[] { 5.0, 1.0 })
+        foreach (var cell in new[] { 500.0, 200.0 })
+        foreach (var fraction in new[] { 0.05, 0.2, 0.5, 0.8 })
+        {
+            var length = (40 + fraction) * 500;
+            var (outlet, grid) = Measure(length, closure, cell, remainderAtReservoir: false);
+            if (grid.RemainderLength == 0)
+                continue;
+            var (reservoir, _) = Measure(length, closure, cell, remainderAtReservoir: true);
+            variants++;
+            if (outlet > 1.5 * reservoir)
+                much++;
+            TestContext.Out.WriteLine($"Tc = {closure} s, cΔt = {cell} m, r = {grid.RemainderLength:F0} m: at the valve " +
+                $"{outlet:E2}, at the reservoir {reservoir:E2}, ratio {outlet / reservoir:F2}");
+        }
+
+        Assert.That(much, Is.LessThan((variants + 1) / 2));
+    }
+
     // Without friction the method of characteristics at Cr = 1 carries the waves exactly, so a commensurate pipe on
     // the working grid repeats the eight times finer one to round-off.
     [TestCase(5.0)]
