@@ -206,6 +206,35 @@ public class ValveClosureTests
         Assert.That(node10.CalcFlow.MassFlowRate, Is.EqualTo(-10));
     }
 
+    // A rejected incompatible demand after a successful cut keeps the accepted layer and the command; the retry with the
+    // restored demand matches a network that made only the successful steps.
+    [Test]
+    public void RetryAfterIslandImbalance()
+    {
+        var (graph, valve, consumer) = PumpIsland();
+        var (control, controlValve, _) = PumpIsland();
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var clean = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+        clean.InitializeOnGeometryGrid(control);
+
+        valve.IsClosed = controlValve.IsClosed = true;
+        solver.Step(1, Tight);
+        clean.Step(1, Tight);
+        Assert.That(DynamicSolverTests.Bits(graph, solver), Is.EqualTo(DynamicSolverTests.Bits(control, clean)));
+
+        var before = DynamicSolverTests.Bits(graph, solver);
+        consumer.SetBoundary(11);
+        Assert.That(() => solver.Step(1, Tight), Throws.ArgumentException.With.Message.Contains("кг/с"));
+        Assert.That(DynamicSolverTests.Bits(graph, solver), Is.EqualTo(before));
+        Assert.That(valve.IsClosed, Is.True);
+
+        consumer.SetBoundary(10);
+        solver.Step(1, Tight);
+        clean.Step(1, Tight);
+        Assert.That(DynamicSolverTests.Bits(graph, solver), Is.EqualTo(DynamicSolverTests.Bits(control, clean)));
+    }
+
     // Two cut nodes with +1 and −1 kg/s balance each other only through the source: every isolated group is checked on
     // its own, and the rejected step keeps the accepted layer and the command.
     [Test]
@@ -253,6 +282,24 @@ public class ValveClosureTests
 
         Assert.That(() => solver.Step(1, Tight), Throws.ArgumentException.With.Message.Contains("нет заданного давления"));
         Assert.That(solver.Time, Is.Zero);
+    }
+
+    /// <summary>
+    /// Pressure source 1 — valve 3 — supply 20 (10 kg/s) — pump 4 — consumer 10 (10 kg/s); nodes are added as 20, 10.
+    /// </summary>
+    private static (Graph Graph, ValveModel Valve, ConsumerModel Consumer) PumpIsland()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, High, Oil, 300));
+        graph.AddNode(ProducerModel.FromMassFlowRate(20, 10, Oil, 300));
+        var consumer = ConsumerModel.FromMassFlowRate(10, 10);
+        graph.AddNode(consumer);
+        var valve = new ValveModel(3, 0.2, 100);
+        graph.AddArc(valve, 1, 20);
+        graph.AddArc(new PumpModel(4, [200.0, -0.01, -2e-5]), 20, 10);
+        Fill(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+        return (graph, valve, consumer);
     }
 
     /// <summary>Closed valve, open parallel valve and a closed loop at the low-pressure node, in this order.</summary>

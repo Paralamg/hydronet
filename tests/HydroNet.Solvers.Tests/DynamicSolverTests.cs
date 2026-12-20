@@ -815,6 +815,67 @@ public class DynamicSolverTests
         Assert.DoesNotThrow(() => solver.Step(dt, Tight));
     }
 
+    // The closure is cancelled in the second inner step, after the first one has changed the accepted pipe profile; the
+    // retry with the same command or after the opening matches a network that made only the successful steps.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void CancelSecondInnerStepAfterClosure(bool reopen)
+    {
+        var (graph, pipe, hook, valve) = CancellationNetwork();
+        var (control, _, _, controlValve) = CancellationNetwork();
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var clean = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+        clean.InitializeOnGeometryGrid(control);
+        var dt = solver.TimeStep;
+        solver.Step(dt, Tight);
+        clean.Step(dt, Tight);
+        var before = Bits(graph, solver);
+        Assert.That(valve.InletFlow.MassFlowRate, Is.Positive, "the closure cuts a real flow");
+
+        valve.IsClosed = true;
+        var outlet = pipe.OutletFlow.Pressure;
+        using var during = new CancellationTokenSource();
+        hook.OnSolve = () =>
+        {
+            if (pipe.OutletFlow.Pressure != outlet)
+                during.Cancel();
+        };
+        Assert.Throws<OperationCanceledException>(() => solver.Step(2 * dt, Tight, during.Token));
+        Assert.That(during.IsCancellationRequested, Is.True, "cancelled after the first inner step was written");
+        Assert.That(Bits(graph, solver), Is.EqualTo(before));
+        Assert.That(valve.IsClosed, Is.True);
+
+        hook.OnSolve = null;
+        valve.IsClosed = !reopen;
+        controlValve.IsClosed = !reopen;
+        solver.Step(2 * dt, Tight);
+        clean.Step(2 * dt, Tight);
+        Assert.That(Bits(graph, solver), Is.EqualTo(Bits(control, clean)));
+
+        solver.Step(dt, Tight);
+        clean.Step(dt, Tight);
+        Assert.That(Bits(graph, solver), Is.EqualTo(Bits(control, clean)));
+    }
+
+    /// <summary>Network of <see cref="RollbackOnCancellation"/> with a valve parallel to the hook arc.</summary>
+    private static (Graph Graph, PipeModel Pipe, HookArc Hook, ValveModel Valve) CancellationNetwork()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(2, 0));
+        graph.AddNode(ConsumerModel.FromPressure(3, Pin - 2e5));
+        var pipe = WavePipe(7, Horizontal(10_000, 1000));
+        var hook = new HookArc(8, 500);
+        var valve = new ValveModel(9, Diameter, 100);
+        graph.AddArc(pipe, 1, 2);
+        graph.AddArc(hook, 2, 3);
+        graph.AddArc(valve, 2, 3);
+        Bind(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+        return (graph, pipe, hook, valve);
+    }
+
     [Test]
     public void RetryEqualsCleanStep()
     {
