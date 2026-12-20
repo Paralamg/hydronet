@@ -132,6 +132,26 @@ internal sealed class ComputationalNetwork
     internal State CaptureState() => new([.. _pressures], [.. _externalFlows], [.. _branchFlows],
         [.. _branchOutletFlows], [.. _steadyPipes.Select(pipe => pipe.SaveState())]);
 
+    /// <summary>
+    /// Снимает состояние в массивы <paramref name="state"/>, если их размеры совпадают с сетью, иначе — в новые.
+    /// </summary>
+    /// <returns>Заполненное состояние: <paramref name="state"/> или новое.</returns>
+    /// <remarks>Без выделения памяти под узлы и ветви при повторном снимке; профили стационарных труб копируются.</remarks>
+    internal State CaptureState(State? state)
+    {
+        if (state is null || state.Pressures.Length != _pressures.Count ||
+            state.ExternalFlows.Length != _externalFlows.Count || state.BranchFlows.Length != _branchFlows.Count ||
+            state.BranchOutletFlows.Length != _branchOutletFlows.Count || state.SteadyPipes.Length != _steadyPipes.Count)
+            return CaptureState();
+        _pressures.CopyTo(state.Pressures);
+        _externalFlows.CopyTo(state.ExternalFlows);
+        _branchFlows.CopyTo(state.BranchFlows);
+        _branchOutletFlows.CopyTo(state.BranchOutletFlows);
+        for (var i = 0; i < _steadyPipes.Count; i++)
+            state.SteadyPipes[i] = _steadyPipes[i].SaveState();
+        return state;
+    }
+
     internal void RestoreState(State state)
     {
         Restore(_pressures, state.Pressures);

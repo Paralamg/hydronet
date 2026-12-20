@@ -18,43 +18,81 @@ internal sealed class GraphSnapshot
     private readonly Flow[] _nodes;
     private readonly (Flow Inlet, Flow Outlet)[] _arcs;
     private readonly Action?[] _restoreProfiles;
+    private readonly bool _includeWaveSources;
+    private readonly int[] _profileArcs;
 
     private GraphSnapshot(Graph graph, bool includeWaveSources)
     {
+        _includeWaveSources = includeWaveSources;
         _nodes = new Flow[graph.Nodes.Count];
         for (int i = 0; i < _nodes.Length; i++)
-        {
-            var node = graph.Nodes[i];
-            var model = node.Model ?? throw new ArgumentException($"У узла {node.Id} отсутствует модель.", nameof(graph));
-            _nodes[i] = model.CalcFlow.Copy();
-        }
+            _nodes[i] = NodeModel(graph, i).CalcFlow.Copy();
 
         _arcs = new (Flow, Flow)[graph.Arcs.Count];
         for (int i = 0; i < _arcs.Length; i++)
         {
-            var arc = graph.Arcs[i];
-            var model = arc.Model ?? throw new ArgumentException($"У дуги {arc.Id} отсутствует модель.", nameof(graph));
+            var model = ArcModel(graph, i);
             _arcs[i] = (model.InletFlow.Copy(), model.OutletFlow.Copy());
         }
 
         _restoreProfiles = new Action?[graph.Arcs.Count];
+        var profiles = new List<int>();
         for (int i = 0; i < _restoreProfiles.Length; i++)
         {
-            var model = graph.Arcs[i].Model!;
-            var active = model is IPipeArc { HasWaveProfile: true };
-            if ((active && !includeWaveSources) || model is IWaveArc { IsFrozen: true })
-                continue;
-            if (PipeCalculations.For(model, CalculationKind.Steady) is not ISegmentedArc pipe)
-                continue;
-            if (model is IPipeArc && pipe is IRestorableArc restorable)
-                _restoreProfiles[i] = CaptureAcceptedState(restorable);
-            else if (!active)
-                _restoreProfiles[i] = CaptureProfile(pipe);
+            _restoreProfiles[i] = CaptureRestore(graph.Arcs[i].Model!, includeWaveSources);
+            if (_restoreProfiles[i] is not null)
+                profiles.Add(i);
         }
+        _profileArcs = [.. profiles];
     }
 
     /// <summary>Снимает копию за время и память, линейные по числу узлов, дуг и точек профилей.</summary>
     public static GraphSnapshot Capture(Graph graph, bool includeWaveSources = false) => new(graph, includeWaveSources);
+
+    /// <summary>
+    /// Снимает граф заново в массивы этого снимка: тот же граф с неизменными моделями и топологией, что при
+    /// <see cref="Capture"/>. Профили снимаются у тех же дуг, что тогда.
+    /// </summary>
+    /// <remarks>
+    /// Состояния хранятся как значения с общей привязкой к модели среды; <see cref="Restore"/> отдаёт моделям копии
+    /// без кеша свойств, как и после <see cref="Capture"/>. Время O(N + M + S), память — только на профили.
+    /// </remarks>
+    public void Recapture(Graph graph)
+    {
+        for (int i = 0; i < _nodes.Length; i++)
+            _nodes[i] = NodeModel(graph, i).CalcFlow;
+        for (int i = 0; i < _arcs.Length; i++)
+        {
+            var model = ArcModel(graph, i);
+            _arcs[i] = (model.InletFlow, model.OutletFlow);
+        }
+        foreach (var i in _profileArcs)
+            _restoreProfiles[i] = CaptureRestore(graph.Arcs[i].Model!, _includeWaveSources);
+    }
+
+    private static INodeModel NodeModel(Graph graph, int index)
+    {
+        var node = graph.Nodes[index];
+        return node.Model ?? throw new ArgumentException($"У узла {node.Id} отсутствует модель.", nameof(graph));
+    }
+
+    private static IArcModel ArcModel(Graph graph, int index)
+    {
+        var arc = graph.Arcs[index];
+        return arc.Model ?? throw new ArgumentException($"У дуги {arc.Id} отсутствует модель.", nameof(graph));
+    }
+
+    private static Action? CaptureRestore(IArcModel model, bool includeWaveSources)
+    {
+        var active = model is IPipeArc { HasWaveProfile: true };
+        if ((active && !includeWaveSources) || model is IWaveArc { IsFrozen: true })
+            return null;
+        if (PipeCalculations.For(model, CalculationKind.Steady) is not ISegmentedArc pipe)
+            return null;
+        if (model is IPipeArc && pipe is IRestorableArc restorable)
+            return CaptureAcceptedState(restorable);
+        return active ? null : CaptureProfile(pipe);
+    }
 
     /// <summary>Возвращает исходные состояния узлов, концов дуг и профили при неизменной топологии.</summary>
     public void Restore(Graph graph)

@@ -840,6 +840,33 @@ public class DynamicSolverTests
     }
 
     [Test]
+    public void RepeatedFailuresBetweenStepsKeepRetryEqualToCleanRun()
+    {
+        // The rollback buffers are reused by every user step: failures after accepted steps must not leak state.
+        var retried = PumpLine(300);
+        var clean = PumpLine(300);
+        var first = new DynamicSolver(new HydraulicSolver());
+        var second = new DynamicSolver(new HydraulicSolver());
+        first.InitializeOnGeometryGrid(retried.Graph);
+        second.InitializeOnGeometryGrid(clean.Graph);
+        var dt = first.TimeStep;
+        var failing = new HydraulicOptions { MaxIterations = 1 };
+
+        foreach (var demand in new[] { 390.0, 350, 420 })
+        {
+            retried.Consumer.SetBoundary(demand);
+            clean.Consumer.SetBoundary(demand);
+            var before = Bits(retried.Graph, first);
+            Assert.Throws<InvalidOperationException>(() => first.Step(2 * dt, failing));
+            Assert.Throws<InvalidOperationException>(() => first.Step(dt, failing));
+            Assert.That(Bits(retried.Graph, first), Is.EqualTo(before));
+            first.Step(2 * dt, Tight);
+            second.Step(2 * dt, Tight);
+            Assert.That(Bits(retried.Graph, first), Is.EqualTo(Bits(clean.Graph, second)));
+        }
+    }
+
+    [Test]
     public void StepsReuseNodalStructureUntilAnotherNetwork()
     {
         var line = PumpLine(300);
