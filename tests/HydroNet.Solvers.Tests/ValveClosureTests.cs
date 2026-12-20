@@ -109,6 +109,135 @@ public class ValveClosureTests
         Assert.Throws<ArgumentException>(() => new HydraulicSolver().Solve(graph, Tight));
     }
 
+    // A node cut off with a zero supply keeps the pressure of the last accepted layer, whatever happens at the source;
+    // the opening drops the temporary reference and the node follows the source again.
+    [Test]
+    public void IsolatedNodeKeepsPressure()
+    {
+        var graph = new Graph();
+        var source = ProducerModel.FromPressure(1, High, Oil, 300);
+        graph.AddNode(source);
+        graph.AddNode(new NodeModel(2));
+        var valve = new ValveModel(3, 0.2, 100);
+        graph.AddArc(valve, 1, 2);
+        Fill(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+        var node = graph.Nodes[1].Model!;
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+        var previous = node.CalcFlow.Pressure;
+
+        valve.IsClosed = true;
+        source.SetBoundary(Low);
+        for (var step = 0; step < 2; step++)
+        {
+            solver.Step(1, Tight);
+            Assert.That(node.CalcFlow.Pressure, Is.EqualTo(previous));
+            Assert.That(node.BorderType, Is.EqualTo(NodeBorderType.MassFlowRate));
+            Assert.That(node.CalcFlow.MassFlowRate, Is.Zero);
+            Assert.That(valve.InletFlow.MassFlowRate, Is.Zero);
+            Assert.That(valve.OutletFlow.MassFlowRate, Is.Zero);
+            Assert.That(valve.InletFlow.Pressure, Is.EqualTo(Low));
+            Assert.That(valve.OutletFlow.Pressure, Is.EqualTo(previous));
+        }
+
+        valve.IsClosed = false;
+        solver.Step(1, Tight);
+        Assert.That(node.CalcFlow.Pressure, Is.Not.EqualTo(previous)); // reconnected
+        Assert.That(node.CalcFlow.Pressure, Is.EqualTo(Low).Within(1e-3));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(0).Within(1e-9));
+    }
+
+    // Nodes are added as 20, 10: the reference of the cut pump island is node 10, the lowest Id, not the first index.
+    // The pump head still acts inside the island and moves the other node; a change of the supplies alone is checked
+    // at every step.
+    [Test]
+    public void PumpIslandUsesLowestId()
+    {
+        var graph = new Graph();
+        var source = ProducerModel.FromPressure(1, High, Oil, 300);
+        graph.AddNode(source);
+        var supply = ProducerModel.FromMassFlowRate(20, 10, Oil, 300);
+        graph.AddNode(supply);
+        var node10 = ConsumerModel.FromMassFlowRate(10, 10);
+        graph.AddNode(node10);
+        var valve = new ValveModel(3, 0.2, 100);
+        var pump = new PumpModel(4, [200.0, -0.01, -2e-5]);
+        graph.AddArc(valve, 1, 20);
+        graph.AddArc(pump, 20, 10);
+        Fill(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+        var previous10 = node10.CalcFlow.Pressure;
+        var previous20 = supply.CalcFlow.Pressure;
+
+        valve.IsClosed = true;
+        pump.RelativeFrequency = 0.9;
+        solver.Step(1, Tight);
+
+        Assert.That(node10.CalcFlow.Pressure, Is.EqualTo(previous10));
+        Assert.That(node10.BorderType, Is.EqualTo(NodeBorderType.MassFlowRate));
+        Assert.That(node10.CalcFlow.MassFlowRate, Is.EqualTo(-10));
+        Assert.That(supply.CalcFlow.MassFlowRate, Is.EqualTo(10));
+        Assert.That(Math.Abs(pump.SolveHydraulic().Factor), Is.LessThanOrEqualTo(Tight.PressureAccuracy));
+        Assert.That(pump.InletFlow.MassFlowRate, Is.EqualTo(10).Within(1e-9));
+        Assert.That(supply.CalcFlow.Pressure, Is.GreaterThan(previous20), "the lower head raises the suction side");
+        Assert.That(valve.InletFlow.MassFlowRate, Is.Zero);
+        Assert.That(valve.OutletFlow.MassFlowRate, Is.Zero);
+
+        // An incompatible supply without any switch rejects the step and keeps the accepted layer.
+        var (time, accepted10, accepted20) = (solver.Time, node10.CalcFlow.Pressure, supply.CalcFlow.Pressure);
+        supply.SetBoundary(11);
+        Assert.That(() => solver.Step(1, Tight),
+            Throws.ArgumentException.With.Message.Contains("кг/с").And.Message.Contains("10, 20"));
+        Assert.That(solver.Time, Is.EqualTo(time));
+        Assert.That(node10.CalcFlow.Pressure, Is.EqualTo(accepted10));
+        Assert.That(supply.CalcFlow.Pressure, Is.EqualTo(accepted20));
+        Assert.That(supply.CalcFlow.MassFlowRate, Is.EqualTo(10));
+
+        supply.SetBoundary(10);
+        source.SetBoundary(Low);
+        valve.IsClosed = false;
+        solver.Step(1, Tight);
+        Assert.That(node10.CalcFlow.Pressure, Is.Not.EqualTo(previous10)); // reconnected
+        Assert.That(supply.CalcFlow.Pressure, Is.EqualTo(Low).Within(1e-3));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(0).Within(1e-9));
+        Assert.That(node10.CalcFlow.MassFlowRate, Is.EqualTo(-10));
+    }
+
+    // Two cut nodes with +1 and −1 kg/s balance each other only through the source: every isolated group is checked on
+    // its own, and the rejected step keeps the accepted layer and the command.
+    [Test]
+    public void OppositeIslandImbalancesFail()
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, High, Oil, 300));
+        graph.AddNode(ProducerModel.FromMassFlowRate(2, 1, Oil, 300));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(3, 1));
+        var first = new ValveModel(4, 0.2, 100);
+        var second = new ValveModel(5, 0.2, 100);
+        graph.AddArc(first, 1, 2);
+        graph.AddArc(second, 1, 3);
+        Fill(graph);
+        new HydraulicSolver().Solve(graph, Tight);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        solver.InitializeOnGeometryGrid(graph);
+        solver.Step(1, Tight);
+        var pressures = graph.Nodes.Select(node => node.Model!.CalcFlow.Pressure).ToArray();
+        var flows = (first.InletFlow.MassFlowRate, second.InletFlow.MassFlowRate);
+        Assert.That(flows.Item1, Is.EqualTo(-1).Within(1e-9));
+        Assert.That(flows.Item2, Is.EqualTo(1).Within(1e-9));
+
+        (first.IsClosed, second.IsClosed) = (true, true);
+        Assert.That(() => solver.Step(1, Tight), Throws.ArgumentException.With.Message.Contains("кг/с"));
+
+        Assert.That(solver.Time, Is.EqualTo(1));
+        Assert.That(graph.Nodes.Select(node => node.Model!.CalcFlow.Pressure), Is.EqualTo(pressures));
+        Assert.That((first.InletFlow.MassFlowRate, second.InletFlow.MassFlowRate), Is.EqualTo(flows));
+        Assert.That(first.IsClosed && second.IsClosed, Is.True);
+    }
+
     /// <summary>Closed valve, open parallel valve and a closed loop at the low-pressure node, in this order.</summary>
     private static (Graph Graph, ValveModel First, ValveModel Second, ValveModel Loop) ParallelGraph()
     {

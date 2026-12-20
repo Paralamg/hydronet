@@ -1,0 +1,194 @@
+using CommunityToolkit.Diagnostics;
+
+namespace HydroNet.Solvers.Network;
+
+/// <summary>
+/// Опоры давления компонент расчётного представления после исключения закрытых арок: временные опоры отсечённых
+/// групп без заданного давления и волновых труб.
+/// </summary>
+/// <remarks>
+/// Компонента — связная часть расчётных узлов по активным аркам, включая одиночные узлы. Её давления определены,
+/// если в ней есть узел с заданным давлением или, на шаге по времени, волновая труба
+/// (<see cref="WaveTwoPort"/>): характеристики трубы задают давление каждого её конца. Остальным компонентам
+/// на шаге по времени назначается временная опора — узел графа с наименьшим Id, давление которого МГГ не меняет.
+/// Публичный тип границы и заданный расход опоры сохраняются.
+/// </remarks>
+internal sealed class PressureComponents
+{
+    /// <summary>Наибольшее число Id узлов в сообщении об ошибке.</summary>
+    private const int MaxListedNodes = 10;
+
+    private readonly bool[] _isReference;
+    private readonly int[] _order;
+    private readonly (int Start, int End)[] _groups;
+
+    private PressureComponents(bool[] isReference, int[] order, (int Start, int End)[] groups, int[] references)
+    {
+        _isReference = isReference;
+        _order = order;
+        _groups = groups;
+        References = references;
+    }
+
+    /// <summary>Временные опоры в порядке возрастания индекса компоненты; одна на отсечённую группу.</summary>
+    public int[] References { get; }
+
+    /// <summary>Находит компоненты по активным аркам и назначает временные опоры.</summary>
+    /// <param name="network">Расчётное представление.</param>
+    /// <param name="active">Активные (незакрытые) арки представления.</param>
+    /// <param name="dynamicStep">
+    /// Расчёт шага по времени: волновая труба служит опорой своих концов, а группе без опоры назначается временная.
+    /// В стационарном расчёте каждая компонента обязана содержать узел с заданным давлением.
+    /// </param>
+    /// <returns>Опоры компонент.</returns>
+    /// <remarks>Затраты O(N + M) времени и памяти для N узлов и M активных арок.</remarks>
+    /// <exception cref="ArgumentException">
+    /// В представлении нет узлов, в стационарном расчёте в компоненте нет заданного давления либо в отсечённой
+    /// группе нет узла графа.
+    /// </exception>
+    public static PressureComponents Analyze(ComputationalNetwork network, Branch[] active, bool dynamicStep)
+    {
+        Guard.IsNotNull(network);
+        Guard.IsNotNull(active);
+        var count = network.NodeCount;
+        Guard.IsGreaterThan(count, 0);
+
+        // Adjacency of the active arcs in CSR form; a loop adds nothing to the connectivity.
+        var offsets = new int[count + 1];
+        foreach (var arc in active)
+            if (arc.Start != arc.End)
+            {
+                offsets[arc.Start + 1]++;
+                offsets[arc.End + 1]++;
+            }
+
+        for (var i = 0; i < count; i++)
+            offsets[i + 1] += offsets[i];
+        var neighbors = new int[offsets[count]];
+        var fill = offsets[..count];
+        foreach (var arc in active)
+            if (arc.Start != arc.End)
+            {
+                neighbors[fill[arc.Start]++] = arc.End;
+                neighbors[fill[arc.End]++] = arc.Start;
+            }
+
+        // Breadth-first labelling: order lists the nodes of each component contiguously, starts[c] is its first slot.
+        var component = new int[count];
+        Array.Fill(component, -1);
+        var order = new int[count];
+        var starts = new List<int>();
+        var tail = 0;
+        for (var seed = 0; seed < count; seed++)
+        {
+            if (component[seed] >= 0)
+                continue;
+            component[seed] = starts.Count;
+            starts.Add(tail);
+            order[tail++] = seed;
+            for (var head = starts[^1]; head < tail; head++)
+            {
+                var node = order[head];
+                for (var k = offsets[node]; k < offsets[node + 1]; k++)
+                {
+                    var neighbor = neighbors[k];
+                    if (component[neighbor] >= 0)
+                        continue;
+                    component[neighbor] = component[seed];
+                    order[tail++] = neighbor;
+                }
+            }
+        }
+
+        starts.Add(count);
+        var supported = new bool[starts.Count - 1];
+        for (var i = 0; i < count; i++)
+            if (network.IsPressureKnown(i))
+                supported[component[i]] = true;
+        if (dynamicStep)
+            foreach (var arc in active)
+                if (arc is TwoPortBranch { Element: WaveTwoPort })
+                    supported[component[arc.Start]] = supported[component[arc.End]] = true;
+
+        var isReference = new bool[count];
+        var groups = new List<(int Start, int End)>();
+        var references = new List<int>();
+        for (var c = 0; c < supported.Length; c++)
+        {
+            if (supported[c])
+                continue;
+            var (start, end) = (starts[c], starts[c + 1]);
+            // The first slot holds the lowest index of the component, a graph node if the component has one.
+            if (!dynamicStep)
+                throw new ArgumentException(
+                    $"В компоненте узла {NodeLabel(network, active, order[start])} нет заданного давления.");
+
+            var reference = -1;
+            for (var k = start; k < end; k++)
+                if (network.GraphNode(order[k]) is { } node &&
+                    (reference < 0 || node.Id < network.GraphNode(reference)!.Id))
+                    reference = order[k];
+            if (reference < 0)
+                throw new ArgumentException(
+                    $"В отсечённой компоненте узла {NodeLabel(network, active, order[start])} нет узла графа для опоры давления.");
+
+            isReference[reference] = true;
+            groups.Add((start, end));
+            references.Add(reference);
+        }
+
+        return new PressureComponents(isReference, order, [.. groups], [.. references]);
+    }
+
+    /// <summary>Показывает, что давление узла — временная опора отсечённой группы.</summary>
+    /// <param name="node">Индекс расчётного узла.</param>
+    public bool IsReference(int node) => _isReference[node];
+
+    /// <summary>
+    /// Проверяет совместимость внешних расходов каждой отсечённой группы: сумма заданных расходов с учётом знаков,
+    /// кг/с, должна укладываться в допуск.
+    /// </summary>
+    /// <param name="network">Расчётное представление с текущими заданными расходами узлов.</param>
+    /// <param name="tolerance">Абсолютный допуск дисбаланса, кг/с.</param>
+    /// <remarks>
+    /// Каждая группа проверяется отдельно, поэтому дисбалансы разных групп друг друга не компенсируют.
+    /// Затраты O(N) по узлам отсечённых групп.
+    /// </remarks>
+    /// <exception cref="ArgumentException">Дисбаланс группы неконечен или превышает допуск.</exception>
+    public void ValidateSupplies(ComputationalNetwork network, double tolerance)
+    {
+        foreach (var (start, end) in _groups)
+        {
+            var sum = new CompensatedSum();
+            for (var k = start; k < end; k++)
+                sum.Add(network.ExternalFlow(_order[k]));
+            var imbalance = sum.Value;
+            if (Math.Abs(imbalance) <= tolerance)
+                continue;
+
+            var ids = new List<long>(end - start);
+            for (var k = start; k < end; k++)
+                if (network.GraphNode(_order[k]) is { } node)
+                    ids.Add(node.Id);
+            ids.Sort();
+            var listed = string.Join(", ", ids.Take(MaxListedNodes));
+            if (ids.Count > MaxListedNodes)
+                listed += $" и ещё {ids.Count - MaxListedNodes}";
+            throw new ArgumentException(
+                $"Отсечённая часть сети без заданного давления и волновых труб (узлы {listed}) имеет дисбаланс " +
+                $"внешних расходов {imbalance:G6} кг/с.");
+        }
+    }
+
+    /// <summary>Идентификатор узла графа или «#индекс (дуга id)» для дополнительного расчётного узла.</summary>
+    /// <param name="network">Расчётное представление.</param>
+    /// <param name="arcs">Арки, среди которых ищется владелец дополнительного узла.</param>
+    /// <param name="index">Индекс расчётного узла.</param>
+    public static string NodeLabel(ComputationalNetwork network, IReadOnlyList<Branch> arcs, int index)
+    {
+        if (network.GraphNode(index) is { } node)
+            return node.Id.ToString();
+        var owner = arcs.FirstOrDefault(arc => arc.Start == index || arc.End == index);
+        return owner is null ? $"#{index}" : $"#{index} (дуга {owner.ArcId})";
+    }
+}

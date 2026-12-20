@@ -488,8 +488,8 @@ public class TransientNetworkTests
         }
     }
 
-    [Test]
-    public void ValveWavePipeValve()
+    /// <summary>Producer — valve 20 — wave pipe 7 — valve 21 — pressure consumer, after the steady solve.</summary>
+    private static (Graph Graph, ValveModel InletValve, PipeModel Pipe, ValveModel OutletValve) ValveWavePipeValveLine()
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
@@ -504,6 +504,13 @@ public class TransientNetworkTests
         graph.AddArc(outletValve, 3, 4);
         Bind(graph);
         new HydraulicSolver().Solve(graph, Tight);
+        return (graph, inletValve, pipe, outletValve);
+    }
+
+    [Test]
+    public void ValveWavePipeValve()
+    {
+        var (graph, inletValve, pipe, outletValve) = ValveWavePipeValveLine();
         var solver = Start(graph);
         var dt = SafeStep(solver);
         var g0 = pipe.InletFlow.MassFlowRate;
@@ -534,6 +541,47 @@ public class TransientNetworkTests
         TestContext.Out.WriteLine($"max |Gin − Gout| = {maxDifference:G6} kg/s, last = {final:G6} kg/s");
         Assert.That(pipe.OutletFlow.MassFlowRate, Is.LessThan(g0), "the throttled line passes less flow");
         Assert.That(maxDifference, Is.GreaterThan(0.1 * g0));
+    }
+
+    // Both valves of a flowing wave pipe close at once: the pipe is cut off from every given pressure, yet its own
+    // characteristics support both ends, so no temporary reference is needed and both end nodes stay free rows. The
+    // stopped flow raises the pressure at the outlet and lowers it at the inlet; an offtake then drains the stored mass.
+    [Test]
+    public void TrappedWavePipe()
+    {
+        var (graph, inletValve, pipe, outletValve) = ValveWavePipeValveLine();
+        var hydraulic = new HydraulicSolver();
+        var solver = new DynamicSolver(hydraulic);
+        solver.InitializeOnGeometryGrid(graph);
+        var dt = SafeStep(solver);
+        Assert.That(pipe.InletFlow.MassFlowRate, Is.GreaterThan(0));
+        var before = pipe.Pressures.ToArray();
+
+        (inletValve.IsClosed, outletValve.IsClosed) = (true, true);
+        solver.Step(dt, Tight);
+        Assert.That(hydraulic.System!.RowCount, Is.EqualTo(2));
+        Assert.That(pipe.Pressures[0], Is.LessThan(before[0]));
+        Assert.That(pipe.Pressures[^1], Is.GreaterThan(before[^1]));
+        Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(0).Within(1e-9));
+        Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(0).Within(1e-9));
+        Assert.That(inletValve.OutletFlow.MassFlowRate, Is.Zero);
+        Assert.That(outletValve.InletFlow.MassFlowRate, Is.Zero);
+
+        ((ConsumerModel)graph.Nodes[2].Model!).SetBoundary(1);
+        Assert.DoesNotThrow(() => solver.Step(dt, Tight));
+        Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(1).Within(1e-9));
+        Assert.That(pipe.InletFlow.MassFlowRate, Is.EqualTo(0).Within(1e-9));
+    }
+
+    // The steady equilibrium of the wave grids before the first step has no storage: a pipe cut off on both sides
+    // before Initialize has no given pressure and is rejected.
+    [Test]
+    public void SteadyWaveInitializationNeedsPressure()
+    {
+        var (graph, inletValve, _, outletValve) = ValveWavePipeValveLine();
+        (inletValve.IsClosed, outletValve.IsClosed) = (true, true);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        Assert.Throws<ArgumentException>(() => solver.InitializeOnGeometryGrid(graph));
     }
 
     [Test]
