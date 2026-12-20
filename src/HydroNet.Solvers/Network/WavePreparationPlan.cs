@@ -18,7 +18,7 @@ internal sealed class WavePreparationPlan
     internal int BoundaryCount => _groups.Sum(g => g.BoundaryCount);
 
     internal static WavePreparationPlan Build(ITwoPortArc[] ports, WaveGrid[] grids, int maxDegree,
-        int minimumCells = 4096, bool splitLongPipes = true)
+        int minimumCells = 1536, bool splitLongPipes = true)
     {
         var degree = maxDegree == 0 ? Environment.ProcessorCount : maxDegree;
         if (degree == 1)
