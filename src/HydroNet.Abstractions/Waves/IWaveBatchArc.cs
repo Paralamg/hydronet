@@ -24,6 +24,12 @@ public interface IWaveBatchArc : IWaveArc
     /// <summary>Добавляет входы после смешения в узлах. Обе массы в кг положительны от начала к концу.</summary>
     void Inject(double startMass, double endMass, WaveFluid? start, WaveFluid? end);
 
+    /// <summary>
+    /// Разрешает выполнять <see cref="RefreshBatchCells"/> одновременно с обновлением других дуг.
+    /// Дуга должна владеть рабочими буферами и использовать потокобезопасную модель свойств.
+    /// </summary>
+    bool SupportsParallelRefresh => false;
+
     /// <summary>После <see cref="Inject"/> обновляет свойства изменившихся ячеек для следующего шага.</summary>
     void RefreshBatchCells();
 

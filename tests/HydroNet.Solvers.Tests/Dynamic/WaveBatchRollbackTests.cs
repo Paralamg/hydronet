@@ -19,6 +19,8 @@ public class WaveBatchRollbackTests
     private sealed class Probe : IFluidPropertiesModel
     {
         private readonly OilPropertiesModel _model = new([Oil, Heavy]);
+        public bool SupportsConcurrentEvaluation => true;
+        public bool CanCacheSpecificEnthalpy => true;
         public Action<IFluidMixture, double>? OnState;
         public void Validate(IFluidMixture mixture) => _model.Validate(mixture);
         public IFluidMixture CreateMixture(IReadOnlyDictionary<long, double> fractions) => _model.CreateMixture(fractions);
@@ -108,6 +110,43 @@ public class WaveBatchRollbackTests
                 yield return pair.Value;
             }
         }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ParallelRefreshJoinsWorkersBeforeRollback(bool cancel)
+    {
+        var run = new Run(2);
+        var clean = new Run(2);
+        var before = run.Bits();
+        using var source = new CancellationTokenSource();
+        using var barrier = new Barrier(2);
+        var arrived = 0;
+        var exited = 0;
+        run.Model.OnState = (mixture, pressure) =>
+        {
+            if (pressure <= StandardConditions.Pressure || mixture.Fractions.Count != 2 ||
+                Interlocked.Increment(ref arrived) > 2)
+                return;
+            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("Трубы обновлялись последовательно.");
+            Interlocked.Increment(ref exited);
+            if (cancel)
+                source.Cancel();
+            else
+                throw new ArithmeticException("Ошибка при обновлении ячейки");
+        };
+        void Attempt() => run.Solver.Step(2 * run.Solver.TimeStep, token: source.Token);
+        if (cancel)
+            Assert.Throws<OperationCanceledException>(Attempt);
+        else
+            Assert.Throws<ArithmeticException>(Attempt);
+        run.Model.OnState = null;
+        Assert.That(exited, Is.EqualTo(2));
+        Assert.That(run.Bits(), Is.EqualTo(before));
+        run.Solver.Step(2 * run.Solver.TimeStep);
+        clean.Solver.Step(2 * clean.Solver.TimeStep);
+        Assert.That(run.Bits(), Is.EqualTo(clean.Bits()));
     }
 
     [TestCase(1, false)]

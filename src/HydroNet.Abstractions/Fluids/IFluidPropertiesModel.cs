@@ -3,6 +3,15 @@ namespace HydroNet.Abstractions.Fluids;
 /// <summary>Связывает состав среды с её рабочими и тепловыми свойствами.</summary>
 public interface IFluidPropertiesModel
 {
+    /// <summary>Допускает одновременные вызовы модели на разных трубах с общими неизменяемыми смесями.</summary>
+    bool SupportsConcurrentEvaluation => false;
+
+    /// <summary>
+    /// Разрешает повторно использовать удельную энтальпию, Дж/кг, при неизменных составе, температуре
+    /// и <see cref="StandardConditions.Pressure"/> в течение срока жизни модели.
+    /// </summary>
+    bool CanCacheSpecificEnthalpy => false;
+
     /// <summary>Проверяет соответствие компонентов смеси каталогу модели до объединения массовых долей.</summary>
     /// <param name="mixture">Проверяемая смесь.</param>
     /// <exception cref="ArgumentException">Смесь несовместима с моделью или её каталогом.</exception>

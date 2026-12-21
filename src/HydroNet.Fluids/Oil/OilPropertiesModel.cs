@@ -22,7 +22,17 @@ public sealed class OilPropertiesModel : IFluidPropertiesModel
     /// <summary>Использует <see cref="OilMixing"/>, <see cref="OilHeatCapacity"/> и <see cref="EnthalpyMixing"/>.</summary>
     /// <param name="catalog">Паспорта партий с уникальными идентификаторами.</param>
     public OilPropertiesModel(IEnumerable<OilPassport> catalog)
-        : this(catalog, new OilMixing(), new OilHeatCapacity()) { }
+        : this(catalog, new OilMixing(), new OilHeatCapacity())
+    {
+        SupportsConcurrentEvaluation = true;
+        CanCacheSpecificEnthalpy = true;
+    }
+
+    /// <inheritdoc />
+    public bool SupportsConcurrentEvaluation { get; }
+
+    /// <inheritdoc />
+    public bool CanCacheSpecificEnthalpy { get; }
 
     /// <summary>Задаёт модели свойств партий, сохраняя правила смешения по умолчанию.</summary>
     /// <param name="catalog">Паспорта партий.</param>

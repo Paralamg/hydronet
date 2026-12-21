@@ -53,14 +53,13 @@ internal sealed class BatchProjection
             _hydraulicMass[cell + 1] = endMass;
         }
 
-        var batches = queue.Items;
         var batchIndex = 0;
         var batchMass = new BatchMixing.Sum();
-        batchMass.Add(batches[0].Mass);
+        batchMass.Add(queue.MassAt(0));
         var remaining = new BatchMixing.Sum();
-        remaining.Add(batches[0].Mass);
+        remaining.Add(queue.MassAt(0));
         var position = 0d;
-        var parts = new List<WaveBatch>();
+        var parts = new List<(int Index, double Mass)>();
 
         // Границы сравниваем в общей массовой координате, но остаток партии считаем отдельно:
         // прибавление малой партии к префиксу может не изменить его значения.
@@ -70,16 +69,15 @@ internal sealed class BatchProjection
             Guard.IsTrue(cellEnd > position, nameof(queue));
             bool lastCell = cell == Cells.Length - 1;
 
-            while (batchIndex < batches.Count && (lastCell || position < cellEnd))
+            while (batchIndex < queue.Count && (lastCell || position < cellEnd))
             {
-                var batch = batches[batchIndex];
                 var batchEnd = Math.Min(batchMass.Value, queueMass);
                 if (!lastCell && batchEnd > cellEnd)
                 {
                     var overlap = Math.Min(remaining.Value, cellEnd - position);
                     if (overlap > 0)
                     {
-                        parts.Add(new WaveBatch(batch.Fluid, overlap));
+                        parts.Add((batchIndex, overlap));
                         remaining.Add(-overlap);
                     }
 
@@ -88,19 +86,19 @@ internal sealed class BatchProjection
                 }
 
                 if (remaining.Value > 0)
-                    parts.Add(new WaveBatch(batch.Fluid, remaining.Value));
+                    parts.Add((batchIndex, remaining.Value));
 
                 position = Math.Max(position, batchEnd);
                 batchIndex++;
-                if (batchIndex < batches.Count)
+                if (batchIndex < queue.Count)
                 {
                     remaining = default;
-                    remaining.Add(batches[batchIndex].Mass);
-                    batchMass.Add(batches[batchIndex].Mass);
+                    remaining.Add(queue.MassAt(batchIndex));
+                    batchMass.Add(queue.MassAt(batchIndex));
                 }
             }
 
-            Cells[cell] = BatchMixing.Blend(model, parts, byEnthalpy: true);
+            Cells[cell] = BatchMixing.BlendCell(model, queue, parts);
             parts.Clear();
         }
     }
