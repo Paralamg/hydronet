@@ -18,6 +18,9 @@ public sealed class ConsumerModel : INodeModel
     public long Id { get; }
 
     /// <inheritdoc/>
+    public bool PreservesFluid => true;
+
+    /// <inheritdoc/>
     public bool IsProducer => false;
 
     /// <inheritdoc/>

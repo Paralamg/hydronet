@@ -19,6 +19,9 @@ public sealed class ProducerModel : INodeModel
     public long Id { get; }
 
     /// <inheritdoc/>
+    public bool PreservesFluid => true;
+
+    /// <inheritdoc/>
     public bool IsProducer => true;
 
     /// <inheritdoc/>

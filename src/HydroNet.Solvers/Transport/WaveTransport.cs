@@ -17,7 +17,8 @@ internal sealed class WaveTransport
 
     public WaveTransport(Graph graph, IReadOnlyDictionary<long, IWaveBatchArc> waves)
     {
-        _preservesFluid = graph.Arcs.All(a => waves.ContainsKey(a.Id) || a.Model!.PreservesFluid);
+        _preservesFluid = graph.Nodes.All(n => n.Model!.PreservesFluid) &&
+            graph.Arcs.All(a => a.Model!.PreservesFluid);
         _flows = new StepFlows(graph, waves.Keys.ToHashSet());
         _waves = graph.Arcs.Select((arc, i) => (i, arc.Id)).Where(x => waves.ContainsKey(x.Id))
             .Select(x => (x.i, waves[x.Id])).ToArray();

@@ -1,3 +1,4 @@
+using HydroNet.Abstractions.Models;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models;
 using HydroNet.Network;
@@ -65,11 +66,45 @@ public class HomogeneousBatchTests
         Assert.That(solver.GetBatchProfile(7).Batches, Is.EqualTo(profile.Batches));
     }
 
+    [Test]
+    public void CustomNodeChangesSupplyAfterHydraulicUpdate()
+    {
+        var source = new ChangingSource();
+        var solver = Initialize(source);
+        source.ChangeAfterUpdate = true;
+        solver.Step(2 * solver.TimeStep);
+        Assert.That(solver.GetBatchProfile(7).Batches[0].Batch.Fluid.Mixture, Is.SameAs(HeavyMixture));
+    }
+
+    private sealed class ChangingSource : INodeModel
+    {
+        public long Id => 1;
+        public bool IsProducer => true;
+        public NodeBorderType BorderType => NodeBorderType.Pressure;
+        public Flow Flow { get; private set; } = new(Pin, 0, Temperature, Mix);
+        public bool ChangeAfterUpdate { get; set; }
+        public Flow CalcFlow
+        {
+            get;
+            set
+            {
+                field = value.Copy();
+                if (ChangeAfterUpdate)
+                    Flow = Flow with { Mixture = HeavyMixture };
+            }
+        }
+    }
+
     private static (DynamicSolver Solver, ProducerModel Source) CreateLine()
+    {
+        var source = ProducerModel.FromPressure(1, Pin, Mix, Temperature);
+        return (Initialize(source), source);
+    }
+
+    private static DynamicSolver Initialize(INodeModel source)
     {
         var model = new OilPropertiesModel([Oil, Heavy]);
         var graph = new Graph();
-        var source = ProducerModel.FromPressure(1, Pin, Mix, Temperature);
         graph.AddNode(source);
         graph.AddNode(ConsumerModel.FromMassFlowRate(2, 10));
         var pipe = new PipeModel(7, Horizontal(800, 100), PipeMode.Wave, Wall);
@@ -80,6 +115,6 @@ public class HomogeneousBatchTests
         pipe.OutletFlow = pipe.OutletFlow.Bind(model);
         var solver = new DynamicSolver(new HydraulicSolver());
         solver.Initialize(graph, new() { MaxSegmentLength = 100 });
-        return (solver, source);
+        return solver;
     }
 }
