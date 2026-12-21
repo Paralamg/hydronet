@@ -1,4 +1,4 @@
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Waves;
 
 /// <summary>Волновая дуга с независимой подготовкой диапазонов ячеек метода характеристик.</summary>
 /// <remarks>

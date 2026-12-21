@@ -1,6 +1,6 @@
 using HydroNet.Abstractions.Models;
 
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Hydraulics;
 
 /// <summary>Невязка и частные производные стационарного уравнения дуги.</summary>
 /// <param name="Factor">Невязка уравнения дуги, Па.</param>

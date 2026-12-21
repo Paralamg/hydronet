@@ -1,5 +1,5 @@
 using HydroNet.Abstractions.Models;
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Pipes;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;

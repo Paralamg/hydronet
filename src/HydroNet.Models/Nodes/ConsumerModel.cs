@@ -13,7 +13,7 @@ public sealed class ConsumerModel : NodeModel
     /// <inheritdoc/>
     public override bool IsProducer => false;
 
-    /// <summary>Меняет заданную граничную величину между расчётами, не меняя тип границы и <see cref="CalcFlow"/>.</summary>
+    /// <summary>Меняет заданную граничную величину между расчётами, не меняя тип границы и <see cref="NodeModel.CalcFlow"/>.</summary>
     /// <param name="value">
     /// Для <see cref="NodeBorderType.Pressure"/> — положительное абсолютное давление, Па.
     /// Для <see cref="NodeBorderType.MassFlowRate"/> — неотрицательная величина отбора, кг/с (хранится как отрицательный расход).

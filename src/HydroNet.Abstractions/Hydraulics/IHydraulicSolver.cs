@@ -1,6 +1,6 @@
 using HydroNet.Abstractions.Models;
 
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Hydraulics;
 
 /// <summary>Возможность вычислить стационарное гидравлическое уравнение для <see cref="IArcModel"/>.</summary>
 public interface IHydraulicSolver

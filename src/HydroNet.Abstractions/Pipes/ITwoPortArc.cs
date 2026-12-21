@@ -1,4 +1,4 @@
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Pipes;
 
 /// <summary>
 /// Линеаризация массовых расходов обоих концов двухполюсника по давлениям концов около текущего состояния:

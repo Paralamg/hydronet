@@ -1,4 +1,4 @@
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Hydraulics;
 
 /// <summary>Линеаризация уравнения дуги для шага МГГ в окрестности нулевого расхода.</summary>
 /// <remarks>Невязка и точные производные по-прежнему вычисляются методом <see cref="IHydraulicSolver.SolveHydraulic"/>.</remarks>

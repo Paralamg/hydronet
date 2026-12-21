@@ -1,4 +1,6 @@
-namespace HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Pipes;
+
+namespace HydroNet.Abstractions.Waves;
 
 /// <summary>
 /// Линейный закон концов волновой дуги на внутренний шаг: массовые расходы концов как функции давлений концов,

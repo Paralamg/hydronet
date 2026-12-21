@@ -1,4 +1,5 @@
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Pipes;
+using HydroNet.Abstractions.Waves;
 using HydroNet.Models.Pipes;
 using NUnit.Framework;
 

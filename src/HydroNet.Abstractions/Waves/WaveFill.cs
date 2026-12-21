@@ -1,4 +1,4 @@
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Waves;
 
 /// <summary>Единица начального заполнения трубы.</summary>
 public enum WaveFillUnit

@@ -1,6 +1,6 @@
 using CommunityToolkit.Diagnostics;
+using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
-using HydroNet.Abstractions.Solvers;
 using HydroNet.Models.Laws;
 
 namespace HydroNet.Models.Arcs;

@@ -1,4 +1,5 @@
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Waves;
+
 
 namespace HydroNet.Solvers;
 

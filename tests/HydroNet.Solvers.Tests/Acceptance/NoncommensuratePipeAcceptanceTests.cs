@@ -94,7 +94,7 @@ public class NoncommensuratePipeAcceptanceTests
     /// </param>
     /// <param name="frictionless">Scale the friction down to 1e-12 of the real one.</param>
     /// <param name="endTime">End of the run, s.</param>
-    internal static (double Error, Abstractions.Solvers.WaveGrid Grid) Measure(double length, double closure, double cell,
+    internal static (double Error, Abstractions.Waves.WaveGrid Grid) Measure(double length, double closure, double cell,
         bool remainderAtReservoir, bool frictionless = false, double endTime = EndTime)
     {
         var (graph, pipe, outlet) = Line(length, remainderAtReservoir, frictionless);

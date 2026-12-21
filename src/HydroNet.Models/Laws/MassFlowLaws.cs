@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 using HydroNet.Abstractions.Fluids;
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Models.Pipes;
 
 namespace HydroNet.Models.Laws;

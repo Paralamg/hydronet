@@ -1,5 +1,6 @@
 using CommunityToolkit.Diagnostics;
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Hydraulics;
+using HydroNet.Abstractions.Pipes;
 using HydroNet.Network;
 
 namespace HydroNet.Solvers;

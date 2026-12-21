@@ -1,4 +1,4 @@
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Waves;
 
 /// <summary>Волновая дуга с очередью партий нефти.</summary>
 public interface IWaveBatchArc : IWaveArc

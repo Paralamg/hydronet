@@ -1,6 +1,6 @@
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Waves;
 
 namespace HydroNet.Models.Batches;
 

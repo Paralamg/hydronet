@@ -15,7 +15,7 @@ public sealed class ProducerModel : NodeModel
     /// <inheritdoc/>
     public override bool IsProducer => true;
 
-    /// <summary>Меняет заданную граничную величину между расчётами, не меняя тип границы, состав, температуру и <see cref="CalcFlow"/>.</summary>
+    /// <summary>Меняет заданную граничную величину между расчётами, не меняя тип границы, состав, температуру и <see cref="NodeModel.CalcFlow"/>.</summary>
     /// <param name="value">
     /// Для <see cref="NodeBorderType.Pressure"/> — положительное абсолютное давление, Па.
     /// Для <see cref="NodeBorderType.MassFlowRate"/> — неотрицательный массовый расход подачи в сеть, кг/с.
@@ -25,7 +25,7 @@ public sealed class ProducerModel : NodeModel
     /// <summary>Задаёт состав и температуру подачи для следующего расчёта или шага.</summary>
     /// <param name="mixture">Массовый состав подачи.</param>
     /// <param name="temperature">Положительная конечная абсолютная температура, К.</param>
-    /// <remarks>Сохраняет заданные давление и расход, а также принятое состояние <see cref="CalcFlow"/>.</remarks>
+    /// <remarks>Сохраняет заданные давление и расход, а также принятое состояние <see cref="NodeModel.CalcFlow"/>.</remarks>
     public void SetSupply(IFluidMixture mixture, double temperature)
     {
         Guard.IsNotNull(mixture);

@@ -1,6 +1,6 @@
 using HydroNet.Abstractions.Fluids;
 
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Transport;
 
 /// <summary>Перенос через дугу от фактического входа к выходу с учётом направления массового расхода.</summary>
 public interface ITransportSolver

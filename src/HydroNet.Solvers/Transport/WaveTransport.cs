@@ -1,6 +1,6 @@
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Waves;
 using HydroNet.Network;
 
 namespace HydroNet.Solvers.Transport;

@@ -1,4 +1,6 @@
-namespace HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Pipes;
+
+namespace HydroNet.Abstractions.Hydraulics;
 
 /// <summary>
 /// Элемент, принятое состояние которого можно сохранить и восстановить. Для стационарной расчётной трубы

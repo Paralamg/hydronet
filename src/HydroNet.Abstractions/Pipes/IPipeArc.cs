@@ -1,6 +1,7 @@
 using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Waves;
 
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Pipes;
 
 /// <summary>Режим расчёта, для которого решатель создаёт расчётную трубу.</summary>
 public enum CalculationKind

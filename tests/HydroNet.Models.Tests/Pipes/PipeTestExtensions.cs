@@ -1,4 +1,6 @@
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Hydraulics;
+using HydroNet.Abstractions.Pipes;
+using HydroNet.Abstractions.Waves;
 using HydroNet.Models.Pipes;
 
 namespace HydroNet.Models.Tests.Pipes;

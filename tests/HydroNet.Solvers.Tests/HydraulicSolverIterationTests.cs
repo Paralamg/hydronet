@@ -1,6 +1,6 @@
 using HydroNet.Abstractions.Fluids;
+using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
-using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
 using MathNet.Numerics.LinearAlgebra.Double;
 using NUnit.Framework;

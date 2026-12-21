@@ -1,4 +1,4 @@
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Hydraulics;
 
 /// <summary>Дуга, которую можно полностью закрыть, например задвижка.</summary>
 /// <remarks>

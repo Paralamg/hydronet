@@ -1,6 +1,6 @@
 using CommunityToolkit.Diagnostics;
+using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
-using HydroNet.Abstractions.Solvers;
 using HydroNet.Models.Laws;
 
 namespace HydroNet.Models.Arcs;
@@ -52,7 +52,7 @@ public sealed class ValveModel : ArcModel, IHydraulicSolver, IZeroFlowLinearizat
 
     /// <summary>Вычисляет невязку перепада давления и её частные производные.</summary>
     /// <remarks>
-    /// Потери давления равны ξρv|v|/2. Расход берётся из <see cref="InletFlow"/>.
+    /// Потери давления равны ξρv|v|/2. Расход берётся из <see cref="ArcModel.InletFlow"/>.
     /// При нулевом расходе производная невязки по расходу равна нулю.
     /// </remarks>
     /// <exception cref="InvalidOperationException">

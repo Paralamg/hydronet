@@ -1,7 +1,8 @@
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
+using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Pipes;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Laws;
 using HydroNet.Models.Pipes.Wave;
@@ -15,7 +16,7 @@ namespace HydroNet.Models.Pipes;
 /// Расчётную трубу на расчёт создаёт <see cref="CreateCalculation"/> по режиму расчёта и режиму трубы.
 /// Число сегментов N = ⌈L/Δxзад⌉ (не меньше 1), фактический шаг Δx = L/N. Закон каждого сегмента —
 /// стационарный закон трубы; свойства среды вычисляются при среднем абсолютном давлении концов сегмента,
-/// состав и температура берутся из <see cref="InletFlow"/>. Давление и расход профиля хранятся
+/// состав и температура берутся из <see cref="ArcModel.InletFlow"/>. Давление и расход профиля хранятся
 /// в слое, заданном <see cref="SetSteadyProfile"/>.
 /// Волновую расчётную трубу создаёт <see cref="CreateCalculation"/>; после её заморозки профиль описания — принятый
 /// слой этой волновой трубы (<see cref="HasWaveProfile"/>), пока новый стационарный профиль или его очистка не

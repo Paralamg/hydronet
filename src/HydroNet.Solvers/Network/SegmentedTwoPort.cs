@@ -1,5 +1,5 @@
 using HydroNet.Abstractions.Models;
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Pipes;
 
 namespace HydroNet.Solvers.Network;
 

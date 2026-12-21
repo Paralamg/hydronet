@@ -1,4 +1,4 @@
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Waves;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models.Batches;
 using NUnit.Framework;

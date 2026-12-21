@@ -1,6 +1,6 @@
 using HydroNet.Abstractions.Fluids;
 
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Waves;
 
 /// <summary>Состав и температура нефти в волновой трубе.</summary>
 /// <param name="Mixture">Неизменяемый массовый состав по <see cref="IFluidMixture.Fractions"/>.</param>

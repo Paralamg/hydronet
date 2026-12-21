@@ -1,4 +1,4 @@
-namespace HydroNet.Abstractions.Solvers;
+namespace HydroNet.Abstractions.Waves;
 
 /// <summary>Положение партии в волновой трубе.</summary>
 /// <param name="Batch">Партия, занимающая интервал.</param>

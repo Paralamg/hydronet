@@ -1,4 +1,6 @@
-namespace HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Hydraulics;
+
+namespace HydroNet.Abstractions.Pipes;
 
 /// <summary>Дуга, разбитая на равные сегменты со стационарным законом на каждом сегменте.</summary>
 /// <remarks>
