@@ -49,27 +49,46 @@ internal sealed class BatchProjection
         var batchIndex = 0;
         var batchMass = new BatchMixing.Sum();
         batchMass.Add(batches[0].Mass);
-        var batchEnd = batches.Count == 1 ? queueMass : Math.Min(batchMass.Value, queueMass);
+        var remaining = new BatchMixing.Sum();
+        remaining.Add(batches[0].Mass);
         var position = 0d;
         var parts = new List<WaveBatch>();
 
-        // Обходим границы ячеек и партий один раз в массовой координате очереди.
+        // Границы сравниваем в общей массовой координате, но остаток партии считаем отдельно:
+        // прибавление малой партии к префиксу может не изменить его значения.
         for (var cell = 0; cell < Cells.Length; cell++)
         {
             var cellEnd = QueueMassAtPoint(cell + 1, queueMass);
             Guard.IsTrue(cellEnd > position, nameof(queue));
-            while (position < cellEnd)
-            {
-                var end = Math.Min(cellEnd, batchEnd);
-                if (end > position)
-                    parts.Add(new WaveBatch(batches[batchIndex].Fluid, end - position));
+            bool lastCell = cell == Cells.Length - 1;
 
-                position = end;
-                if (end == batchEnd && batchIndex + 1 < batches.Count)
+            while (batchIndex < batches.Count && (lastCell || position < cellEnd))
+            {
+                var batch = batches[batchIndex];
+                var batchEnd = Math.Min(batchMass.Value, queueMass);
+                if (!lastCell && batchEnd > cellEnd)
                 {
-                    batchIndex++;
+                    var overlap = Math.Min(remaining.Value, cellEnd - position);
+                    if (overlap > 0)
+                    {
+                        parts.Add(new WaveBatch(batch.Fluid, overlap));
+                        remaining.Add(-overlap);
+                    }
+
+                    position = cellEnd;
+                    break;
+                }
+
+                if (remaining.Value > 0)
+                    parts.Add(new WaveBatch(batch.Fluid, remaining.Value));
+
+                position = Math.Max(position, batchEnd);
+                batchIndex++;
+                if (batchIndex < batches.Count)
+                {
+                    remaining = default;
+                    remaining.Add(batches[batchIndex].Mass);
                     batchMass.Add(batches[batchIndex].Mass);
-                    batchEnd = batchIndex == batches.Count - 1 ? queueMass : Math.Min(batchMass.Value, queueMass);
                 }
             }
 

@@ -71,6 +71,19 @@ public class BatchProjectionTests
     }
 
     [Test]
+    public void RetainsSeveralFrontsInShortLastCell()
+    {
+        var queue = new BatchQueue(Model, new(), [new(First, 1e6), new(Second, 1e-12), new(First, 2e-12)]);
+        var projection = new BatchProjection([0, 999_999, 1_000_000], 1);
+        projection.Update([1, 1], queue, Model);
+
+        Assert.That(projection.Cells[0], Is.SameAs(First));
+        Assert.That(projection.Cells[1].Mixture.Fractions.TryGetValue(B.Id, out var fraction), Is.True);
+        Assert.That(fraction, Is.EqualTo(1e-12 / (1 + 3e-12)).Within(1e-24));
+        Assert.That(projection.Snapshot(queue).Batches, Has.Count.EqualTo(3));
+    }
+
+    [Test]
     public void BoxOnly()
     {
         var queue = new BatchQueue(Model, new(), [new(First, 200), new(Second, 400), new(First, 200)]);
