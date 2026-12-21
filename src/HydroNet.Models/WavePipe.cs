@@ -18,7 +18,7 @@ namespace HydroNet.Models;
 /// После <see cref="Activate"/> труба — источник профиля описания: его давления и расходы — принятый слой этой
 /// трубы в точках <see cref="Coordinates"/>.
 /// </remarks>
-internal sealed class WavePipe : IRangedWaveArc
+internal sealed partial class WavePipe : IRangedWaveArc, IWaveBatchArc
 {
     private readonly PipeModel _pipe;
     private readonly double _diameter;
@@ -172,7 +172,7 @@ internal sealed class WavePipe : IRangedWaveArc
     }
 
     /// <inheritdoc/>
-    /// <remarks>Температура и состав — с входа трубы. Затраты O(n) по точкам профиля.</remarks>
+    /// <remarks>Температура и состав усредняются по массам партий. Затраты O(n) по точкам профиля.</remarks>
     public double EstimateWaveSpeed()
     {
         _pipe.RequireProfile();
@@ -207,14 +207,15 @@ internal sealed class WavePipe : IRangedWaveArc
         var flows = ProfileTransfer.Linear(_pipe.ProfileCoordinateArray, _pipe.ProfilePointFlows, coordinates);
         var heights = ProfileTransfer.Linear(_pipe.Coordinates, _pipe.Heights, coordinates);
 
+        PrepareBatchCells(coordinates, pressures);
         var states = new IFluidState[cells];
         for (var k = 0; k < cells; k++)
-            states[k] = CreateState(0.5 * (pressures[k] + pressures[k + 1]));
+            states[k] = CreateState(0.5 * (pressures[k] + pressures[k + 1]), _frozenFluids?[k]);
         BoxSegment? box = null;
         if (hasBox)
         {
             var first = points - 2;
-            box = new BoxSegment(boxLength, _area, waveSpeed, CreateState(0.5 * (pressures[first] + pressures[first + 1])),
+            box = new BoxSegment(boxLength, _area, waveSpeed, CreateState(0.5 * (pressures[first] + pressures[first + 1]), _frozenFluids?[first]),
                 _diameter, _roughness, heights[first + 1] - heights[first], _resistanceMultiplier);
         }
 
@@ -250,17 +251,27 @@ internal sealed class WavePipe : IRangedWaveArc
         if (!_isBuilt)
             throw new InvalidOperationException("Волновая труба не построена.");
         _isPrepared = false;
+        if (_queue is not null && (_pipe.InletFlow.Mixture is null || _pipe.OutletFlow.Mixture is null))
+        {
+            var items = _queue.Items;
+            if (_pipe.InletFlow.Mixture is null)
+                _pipe.InletFlow = _pipe.InletFlow with { Mixture = items[0].Fluid.Mixture, Temperature = items[0].Fluid.Temperature };
+            if (_pipe.OutletFlow.Mixture is null)
+                _pipe.OutletFlow = _pipe.OutletFlow with { Mixture = items[^1].Fluid.Mixture, Temperature = items[^1].Fluid.Temperature };
+        }
         _pipe.WaveSource = this;
     }
 
-    private IFluidState CreateState(double pressure)
+    private IFluidState CreateState(double pressure, WaveFluid? fluid = null)
     {
+        if (fluid is null && _queue is not null)
+            fluid = BatchMixing.Blend(BatchModel, _queue.Items, byEnthalpy: false);
         var model = _pipe.InletFlow.PropertiesModel;
-        var mixture = _pipe.InletFlow.Mixture;
+        var mixture = fluid?.Mixture ?? _pipe.InletFlow.Mixture;
         if (model is null || mixture is null)
             throw new InvalidOperationException("Для заморозки свойств требуются состав и привязка к модели среды на входе трубы.");
-        var state = model.CreateState(mixture, pressure, _pipe.InletFlow.Temperature);
-        // Properties are evaluated now: the steps never call the properties model.
+        var state = model.CreateState(mixture, pressure, fluid?.Temperature ?? _pipe.InletFlow.Temperature);
+        // Force evaluation before parallel hydraulic preparation.
         _ = state.KinematicViscosity;
         _ = state.Density;
         return state;

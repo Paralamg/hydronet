@@ -333,7 +333,7 @@ internal sealed class ComputationalNetwork
             var end = network._graphIndices[arc.End];
             var model = arc.Model!;
             if (overrides is not null && overrides.TryGetValue(arc.Id, out var view))
-                network.AddSegments(arc.Id, model, view, start, end);
+                network.AddSegments(arc.Id, model, view, start, end, usesEndFluid: false);
             else if (PipeCalculations.For(model, CalculationKind.Steady) is ISegmentedArc pipe)
                 network.AddSegments(arc.Id, model, pipe, start, end);
             else
@@ -352,22 +352,26 @@ internal sealed class ComputationalNetwork
     /// <param name="pipe">Сегменты той же модели.</param>
     /// <param name="start">Индекс расчётного узла начала трубы.</param>
     /// <param name="end">Индекс расчётного узла конца трубы.</param>
+    /// <param name="usesEndFluid">Проверять единый состав концов. У волновой сетки каждый сегмент
+    /// использует собственное проверенное заполнение.</param>
     /// <remarks>
     /// Начальные значения — как в <see cref="BuildSteady"/>. Узлов в узловой системе труба не добавляет. Результат
     /// пишет <see cref="WriteResults"/> через <see cref="ISegmentedArc.SetSteadyProfile"/>. Затраты O(S).
     /// </remarks>
-    public void AddSegments(long arcId, IArcModel model, ISegmentedArc pipe, int start, int end)
+    public void AddSegments(long arcId, IArcModel model, ISegmentedArc pipe, int start, int end,
+        bool usesEndFluid = true)
     {
         Guard.IsNotNull(model);
         Guard.IsNotNull(pipe);
         Guard.IsInRange(start, 0, NodeCount);
         Guard.IsInRange(end, 0, NodeCount);
         var count = pipe.SegmentCount;
+        if (usesEndFluid)
+            _modelArcs.Add((arcId, model));
         if (count > 1)
         {
             var element = new SegmentedTwoPort(arcId, model, pipe, _pressures[start], _pressures[end]);
             AddBranch(new TwoPortBranch(start, end, arcId, element), element.InletFlow, element.OutletFlow);
-            _modelArcs.Add((arcId, model));
             _steadyPipes.Add(element);
             return;
         }
@@ -391,7 +395,6 @@ internal sealed class ComputationalNetwork
             AddBranch(new SegmentBranch(points[k], points[k + 1], arcId, pipe, k), flow);
         }
 
-        _modelArcs.Add((arcId, model));
         _pipes.Add(new SegmentedPipe(model, pipe, points, firstBranch));
     }
 

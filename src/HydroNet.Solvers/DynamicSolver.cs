@@ -37,6 +37,13 @@ public sealed class DynamicSolver
     private const double MultipleTolerance = 1e-9;
 
     private readonly HydraulicSolver _hydraulic;
+    private Dictionary<long, IWaveBatchArc> _batchWaves = [];
+
+    /// <summary>Снимок партий дуги по её ID за время O(числа сегментов + числа партий).</summary>
+    public WaveBatchProfile GetBatchProfile(long arcId) =>
+        _batchWaves.TryGetValue(arcId, out var wave) ? wave.GetBatchProfile()
+            : throw new ArgumentException($"Нет волновой дуги с партиями {arcId}.", nameof(arcId));
+
     private Graph? _graph;
     private ComputationalNetwork? _network;
     private WaveTwoPort[] _waves = [];
@@ -132,6 +139,12 @@ public sealed class DynamicSolver
         HydraulicSolver.ValidateOptions(options.Hydraulic);
         Guard.IsGreaterThan(graph.Nodes.Count, 0, nameof(graph));
 
+        Guard.IsNotNull(options.InitialBatches);
+        Guard.IsNotNull(options.BatchTolerance);
+        var tolerance = options.BatchTolerance;
+        Guard.IsTrue(double.IsFinite(tolerance.Fraction) && tolerance.Fraction >= 0, nameof(options));
+        Guard.IsTrue(double.IsFinite(tolerance.Temperature) && tolerance.Temperature >= 0, nameof(options));
+        var batchWaves = new Dictionary<long, IWaveBatchArc>();
         var calculations = new object[graph.Arcs.Count];
         var maxWaveSpeed = 0.0;
         for (var i = 0; i < graph.Arcs.Count; i++)
@@ -143,6 +156,20 @@ public sealed class DynamicSolver
             {
                 if (model is IPipeArc { HasProfile: false } or ISegmentedArc { HasProfile: false })
                     throw new InvalidOperationException($"У волновой дуги {arc.Id} нет профиля.");
+                if (wave is IWaveBatchArc batches)
+                {
+                    batchWaves.Add(arc.Id, batches);
+                    var flow = model.InletFlow;
+                    if (model is not IPipeArc { HasWaveProfile: true })
+                    {
+                        if (flow.MassFlowRate < 0)
+                            flow = model.OutletFlow;
+                        else if (flow.MassFlowRate == 0 && arc.Start.Model is { } start)
+                            flow = start.CalcFlow;
+                    }
+                    var fallback = flow.Mixture is null ? null : new WaveFluid(flow.Mixture, flow.Temperature);
+                    batches.ConfigureBatches(options.InitialBatches.GetValueOrDefault(arc.Id), fallback, tolerance);
+                }
                 maxWaveSpeed = Math.Max(maxWaveSpeed, wave.EstimateWaveSpeed());
             }
             else if (calculation is ITwoPortArc and not IRestorableArc)
@@ -150,6 +177,12 @@ public sealed class DynamicSolver
                     $"Двухполюсник дуги {arc.Id} не реализует IRestorableArc: шаг пользователя нельзя откатить.",
                     nameof(graph));
             calculations[i] = calculation;
+        }
+        foreach (var (id, fill) in options.InitialBatches)
+        {
+            Guard.IsNotNull(fill);
+            if (!batchWaves.ContainsKey(id))
+                throw new ArgumentException($"Нет волновой дуги с партиями {id}.", nameof(options));
         }
         var timeStep = maxWaveSpeed > 0 ? chooseTimeStep(maxWaveSpeed) : 1;
 
@@ -165,13 +198,30 @@ public sealed class DynamicSolver
             views.Add(graph.Arcs[i].Id, wave.SteadyView);
         }
 
-        // Without a wave profile to continue from, the start is the discrete equilibrium of the wave grids: one steady
-        // solve on their segments with frozen laws. It writes the built layers and the node and arc states; a failure
-        // restores the graph, and the pipe descriptions are never touched before activation.
-        if (views.Count > 0 && !hasWaveProfile)
+        // A later refinement may fail after a successful steady solve has already written graph flows.
+        var snapshot = views.Count > 0 && !hasWaveProfile ? GraphSnapshot.Capture(graph) : null;
+        try
         {
-            var steady = ComputationalNetwork.BuildSteady(graph, views);
-            _hydraulic.Solve(steady, options.Hydraulic, CancellationToken.None, writeSteadyResults: true);
+            for (var pass = 1; ; pass++)
+            {
+                if (snapshot is not null)
+                {
+                    var steady = ComputationalNetwork.BuildSteady(graph, views);
+                    _hydraulic.Solve(steady, options.Hydraulic, CancellationToken.None, writeSteadyResults: true);
+                }
+                foreach (var wave in batchWaves.Values)
+                    wave.FinishInitialization();
+                var changed = batchWaves.FirstOrDefault(pair => pair.Value.RequiresSteadyRefresh);
+                if (snapshot is null || changed.Value is null)
+                    break;
+                if (pass == 20)
+                    throw new InvalidOperationException($"Не согласованы свойства сегментов дуги {changed.Key} за 20 проходов.");
+            }
+        }
+        catch
+        {
+            snapshot?.Restore(graph);
+            throw;
         }
 
         var network = ComputationalNetwork.Create(graph);
@@ -213,6 +263,7 @@ public sealed class DynamicSolver
         // The network is complete and valid before any pipe description changes its profile source.
         foreach (var wave in waves)
             wave.Wave.Activate();
+        _batchWaves = batchWaves;
         _graph = graph;
         _network = network;
         _waves = [.. waves];
@@ -361,6 +412,7 @@ public sealed class DynamicSolver
 
     private void Reset()
     {
+        _batchWaves.Clear();
         _graph = null;
         _network = null;
         _waves = [];
