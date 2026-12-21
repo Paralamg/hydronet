@@ -1,4 +1,5 @@
 using HydroNet.Abstractions.Models;
+using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
 using HydroNet.Network;
 using HydroNet.Solvers;

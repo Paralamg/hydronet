@@ -1,16 +1,15 @@
 using CommunityToolkit.Diagnostics;
-using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Arcs;
 
 /// <summary>Стационарная модель работающего насоса по паспортной напорной характеристике.</summary>
 /// <remarks>
 /// Использует прямую характеристику Южанина H(Q) с пересчётом по частоте и обточке.
 /// Рабочий объёмный расход вычисляется при среднем абсолютном давлении концов.
 /// </remarks>
-public sealed class PumpModel : IArcModel, IHydraulicSolver
+public sealed class PumpModel : ArcModel, IHydraulicSolver
 {
     private readonly double[] _headCharacteristic;
     private readonly double[]? _alternativeHeadCharacteristic;
@@ -35,6 +34,7 @@ public sealed class PumpModel : IArcModel, IHydraulicSolver
     public PumpModel(long id, IReadOnlyList<double> headCharacteristic,
         double relativeFrequency = 1.0, double impellerReduction = 0.0, double? switchingFlowRate = null,
         IReadOnlyList<double>? alternativeHeadCharacteristic = null)
+        : base(id)
     {
         Guard.IsTrue(double.IsFinite(relativeFrequency) && relativeFrequency > 0, nameof(relativeFrequency));
         Guard.IsTrue(impellerReduction >= 0 && impellerReduction < 1, nameof(impellerReduction));
@@ -42,7 +42,6 @@ public sealed class PumpModel : IArcModel, IHydraulicSolver
         if (switchingFlowRate.HasValue != (alternativeHeadCharacteristic is not null))
             throw new ArgumentException("Порог расхода и альтернативную характеристику нужно задать вместе.");
 
-        Id = id;
         _impellerReduction = impellerReduction;
         _headCharacteristic = CopyCharacteristic(headCharacteristic, nameof(headCharacteristic));
         _baseSwitchingFlowRate = double.PositiveInfinity;
@@ -56,9 +55,6 @@ public sealed class PumpModel : IArcModel, IHydraulicSolver
 
         RelativeFrequency = relativeFrequency;
     }
-
-    /// <inheritdoc/>
-    public long Id { get; }
 
     /// <summary>
     /// Положительное отношение текущей частоты вращения к номинальной. Можно менять между расчётами:
@@ -76,23 +72,6 @@ public sealed class PumpModel : IArcModel, IHydraulicSolver
             _switchingFlowRate = _baseSwitchingFlowRate * _speedFactor;
         }
     }
-
-    /// <inheritdoc/>
-    public Flow InletFlow { get; set => field = value.Copy(); }
-
-    /// <inheritdoc/>
-    public Flow OutletFlow { get; set => field = value.Copy(); }
-
-    /// <inheritdoc/>
-    public bool PreservesFluid => true;
-
-    /// <inheritdoc/>
-    public double GetOutletTemperature(double inletTemperature) => inletTemperature;
-
-    /// <inheritdoc/>
-    public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
-
-    private IFluidState MeanState => InletFlow.StateAt(InletFlow.Pressure * 0.5 + OutletFlow.Pressure * 0.5);
 
     /// <summary>Вычисляет невязку прибавки давления и её частные производные.</summary>
     /// <remarks>

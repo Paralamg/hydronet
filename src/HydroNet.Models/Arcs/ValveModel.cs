@@ -1,12 +1,11 @@
 using CommunityToolkit.Diagnostics;
-using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Arcs;
 
 /// <summary>Стационарная модель задвижки с постоянным местным сопротивлением и режимом полного закрытия.</summary>
-public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLinearization, IClosableArc
+public sealed class ValveModel : ArcModel, IHydraulicSolver, IZeroFlowLinearization, IClosableArc
 {
     private readonly double _area;
     private readonly double _diameter;
@@ -17,18 +16,15 @@ public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLineariza
     /// <param name="diameter">Диаметр проходного сечения, м.</param>
     /// <param name="resistanceCoefficient">Положительный безразмерный коэффициент местного сопротивления ξ.</param>
     public ValveModel(long id, double diameter, double resistanceCoefficient)
+        : base(id)
     {
         Guard.IsTrue(double.IsFinite(diameter) && diameter > 0, nameof(diameter));
         Guard.IsTrue(double.IsFinite(resistanceCoefficient) && resistanceCoefficient > 0, nameof(resistanceCoefficient));
 
-        Id = id;
         _area = Math.PI * diameter * diameter / 4.0;
         _diameter = diameter;
         _resistanceCoefficient = resistanceCoefficient;
     }
-
-    /// <inheritdoc/>
-    public long Id { get; }
 
     /// <summary>Положительный безразмерный коэффициент местного сопротивления ξ. Можно менять между расчётами.</summary>
     public double ResistanceCoefficient
@@ -48,23 +44,6 @@ public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLineariza
     /// решатель исключает из уравнений и записывает ей нулевой массовый расход на обоих концах.
     /// </remarks>
     public bool IsClosed { get; set; }
-
-    /// <inheritdoc/>
-    public Flow InletFlow { get; set => field = value.Copy(); }
-
-    /// <inheritdoc/>
-    public Flow OutletFlow { get; set => field = value.Copy(); }
-
-    /// <inheritdoc/>
-    public bool PreservesFluid => true;
-
-    /// <inheritdoc/>
-    public double GetOutletTemperature(double inletTemperature) => inletTemperature;
-
-    /// <inheritdoc/>
-    public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
-
-    private IFluidState MeanState => InletFlow.StateAt(InletFlow.Pressure * 0.5 + OutletFlow.Pressure * 0.5);
 
     // Для потерь K·v|v| секущая проходит через начало и точку |v| = √(Δp/K).
     double IZeroFlowLinearization.GetZeroFlowSlope(double pressureScale) =>

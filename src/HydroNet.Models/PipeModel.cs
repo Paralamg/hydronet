@@ -2,6 +2,7 @@ using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
+using HydroNet.Models.Arcs;
 
 namespace HydroNet.Models;
 
@@ -18,7 +19,7 @@ namespace HydroNet.Models;
 /// слой этой волновой трубы (<see cref="HasWaveProfile"/>), пока новый стационарный профиль или его очистка не
 /// вернут описанию собственный профиль.
 /// </remarks>
-public sealed class PipeModel : IPipeArc
+public sealed class PipeModel : ArcModel, IPipeArc
 {
     /// <summary>Максимально допустимое число сегментов сетки трубы.</summary>
     public const int MaxSegmentCount = int.MaxValue / 4;
@@ -61,6 +62,7 @@ public sealed class PipeModel : IPipeArc
     /// <remarks>Затраты O(N + K) на построение сетки и интерполяцию высот по K точкам профиля.</remarks>
     public PipeModel(long id, PipeGeometry geometry, PipeMode mode = PipeMode.QuasiSteady,
         PipeWall? wall = null, double resistanceMultiplier = 1.0)
+        : base(id)
     {
         Guard.IsNotNull(geometry);
         Guard.IsTrue(double.IsFinite(geometry.Length) && geometry.Length > 0, nameof(geometry));
@@ -87,7 +89,6 @@ public sealed class PipeModel : IPipeArc
             Guard.IsTrue(i == 0 || elevations[i].Coordinate > elevations[i - 1].Coordinate, nameof(geometry));
         }
 
-        Id = id;
         Mode = mode;
         Wall = wall;
         _diameter = geometry.Diameter;
@@ -115,9 +116,6 @@ public sealed class PipeModel : IPipeArc
                 : a.Height + (b.Height - a.Height) * (x - a.Coordinate) / (b.Coordinate - a.Coordinate);
         }
     }
-
-    /// <inheritdoc/>
-    public long Id { get; }
 
     /// <summary>Режим расчёта трубы.</summary>
     public PipeMode Mode { get; }
@@ -157,29 +155,11 @@ public sealed class PipeModel : IPipeArc
     /// <inheritdoc/>
     public bool HasProfile => _hasProfile;
 
-    /// <inheritdoc/>
-    public Flow InletFlow { get; set => field = value.Copy(); }
-
-    /// <inheritdoc/>
-    public Flow OutletFlow { get; set => field = value.Copy(); }
-
-    /// <inheritdoc/>
-    public bool PreservesFluid => true;
-
-    /// <inheritdoc/>
-    public double GetOutletTemperature(double inletTemperature) => inletTemperature;
-
-    /// <inheritdoc/>
-    public IFluidMixture GetOutletMixture(IFluidMixture inletMixture) => inletMixture;
-
-    private IFluidState SegmentState(double inletPressure, double outletPressure) =>
-        InletFlow.StateAt(inletPressure * 0.5 + outletPressure * 0.5);
-
     /// <inheritdoc cref="ISegmentedArc.GetSegmentZeroFlowSlope"/>
     internal double GetSegmentZeroFlowSlope(int segment, double inletPressure, double outletPressure, double pressureScale)
     {
         Guard.IsInRange(segment, 0, SegmentCount);
-        return ZeroFlowSlope(SegmentState(inletPressure, outletPressure), pressureScale, _diameter, _area, _segmentLength,
+        return ZeroFlowSlope(StateAt(inletPressure, outletPressure), pressureScale, _diameter, _area, _segmentLength,
             _resistanceMultiplier);
     }
 
@@ -201,7 +181,7 @@ public sealed class PipeModel : IPipeArc
     {
         Guard.IsInRange(segment, 0, SegmentCount);
         return MassFlowLaws.Pipe(inletPressure - outletPressure, massFlowRate,
-            SegmentState(inletPressure, outletPressure), _diameter, _segmentLength, _roughness,
+            StateAt(inletPressure, outletPressure), _diameter, _segmentLength, _roughness,
             _heights[segment + 1] - _heights[segment], _resistanceMultiplier);
     }
 
