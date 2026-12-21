@@ -49,6 +49,17 @@ public sealed class ProducerModel : INodeModel
         }
     }
 
+    /// <summary>Задаёт состав и температуру подачи для следующего расчёта или шага.</summary>
+    /// <param name="mixture">Массовый состав подачи.</param>
+    /// <param name="temperature">Положительная конечная абсолютная температура, К.</param>
+    /// <remarks>Сохраняет заданные давление и расход, а также принятое состояние <see cref="CalcFlow"/>.</remarks>
+    public void SetSupply(IFluidMixture mixture, double temperature)
+    {
+        Guard.IsNotNull(mixture);
+        Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
+        Flow = Flow with { Mixture = mixture, Temperature = temperature };
+    }
+
     /// <summary>Создаёт поставщика с заданным давлением. Внешний расход определяется балансом сети.</summary>
     /// <param name="id">Идентификатор узла.</param>
     /// <param name="pressure">Положительное абсолютное давление, Па.</param>

@@ -47,6 +47,47 @@ solver.Solve(graph);
 Console.WriteLine($"{source.CalcFlow.Pressure} Pa");
 ```
 
+### Transient oil batches
+
+Start with a graph that has a steady hydraulic profile, a wave pipe with arc ID 7, and a producer `source`. Register both oil passports in the graph's `OilPropertiesModel` before the steady solve. The initial fill below places `firstOil` over the first quarter of the pipe and `secondOil` over the rest. Both oils are `OilMixture` instances.
+
+```csharp
+using System;
+using System.Collections.Generic;
+using HydroNet.Abstractions.Solvers;
+using HydroNet.Solvers;
+
+var solver = new DynamicSolver(new HydraulicSolver());
+solver.Initialize(graph, new WaveOptions
+{
+    MaxSegmentLength = 100,
+    InitialBatches = new Dictionary<long, WaveFill>
+    {
+        [7] = new(WaveFillUnit.LengthFraction,
+        [
+            new(new WaveFluid(firstOil, 293.15), 0.25),
+            new(new WaveFluid(secondOil, 293.15), 0.75)
+        ])
+    }
+});
+
+solver.Step(1);
+source.SetSupply(secondOil, 293.15);
+solver.Step(1);
+
+var profile = solver.GetBatchProfile(7);
+foreach (var position in profile.Batches)
+    Console.WriteLine($"{position.Start}–{position.End} m: {position.Batch.Mass} kg");
+Console.WriteLine($"Hydraulic mass: {profile.HydraulicMass} kg, relative error: {profile.RelativeMassError}");
+var waveSpeedWarnings = solver.WaveSpeedWarnings;
+```
+
+Continue with `Step(1)` on the same solver. To continue on the same graph with new grid options, call `Initialize(graph, new WaveOptions { MaxSegmentLength = 50 }, solver.Time)`. The wave pipe retains its accepted batches. A rejected step retains the previously accepted time and profiles.
+
+Both end mass flow rates are positive from the start of the arc to its end, in kg/s. Producer supply is positive into the network. The fluid reported at an outlet represents the mass discharged over the latest internal step and can combine several batches. The batch profile describes the oil currently in the pipe, with coordinates in metres from the start. `GetBatchProfile` takes time proportional to the number of cells and batches.
+
+The model uses sharp fronts, a fixed grid during stepping, and one frozen wave speed per pipe. This stage omits dispersion, heat exchange, arrival forecasts, and check valves.
+
 ## Русский
 
 HydroNet — разрабатываемый на C# решатель для стационарных и нестационарных расчётов трубопроводных сетей. Давления в узлах и расходы определяются модифицированным методом глобального градиента (МГГ).
@@ -91,3 +132,14 @@ var solver = new StaticSolver(new GraphInitializer(properties),
 solver.Solve(graph);
 Console.WriteLine($"{source.CalcFlow.Pressure} Pa");
 ```
+
+
+### Партии при нестационарном расчёте
+
+В [примере на C#](#transient-oil-batches) используется граф со стационарным профилем, волновой дугой 7 и поставщиком `source`. До стационарного расчёта зарегистрируйте оба паспорта в `OilPropertiesModel` графа. Первую четверть трубы занимает `firstOil`, остальную часть — `secondOil`. Составы задаются экземплярами `OilMixture`. После первого шага `source.SetSupply(secondOil, 293.15)` задаёт состав и температуру подачи в К для следующего шага.
+
+Продолжайте расчёт вызовами `Step(1)` на том же решателе. Для продолжения на том же графе с другими параметрами сетки вызовите `Initialize(graph, new WaveOptions { MaxSegmentLength = 50 }, solver.Time)`. Волновая труба сохраняет принятые партии. При отклонении шага сохраняются время и профили принятого слоя.
+
+Оба массовых расхода на концах дуги положительны от начала к концу, в кг/с. Расход поставщика положителен при подаче в сеть. Состав на выходе соответствует массе, вышедшей за последний внутренний шаг, и может объединять несколько партий. Снимок `GetBatchProfile(7)` показывает текущее содержимое трубы с координатами границ в метрах от начала. Стоимость построения снимка пропорциональна числу ячеек и партий. `HydraulicMass` показывает гидравлический запас в кг, `RelativeMassError` — относительное расхождение запасов, `WaveSpeedWarnings` — предупреждения об отклонении скорости волны.
+
+Модель использует резкий фронт, неизменную при пошаговом расчёте сетку и одну замороженную скорость волны на трубу. Дисперсия, теплообмен, прогноз прихода фронта и обратные клапаны выходят за рамки этапа.
