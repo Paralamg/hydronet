@@ -63,7 +63,12 @@ public class WaveBatchAcceptanceTests
 
     private sealed class Balance(Line line)
     {
-        private readonly double[] _expected = [Density * Area * Length, 0, Density * Area * Length];
+        // В массовой координате исходная нефть B неподвижна. Концы трубы движутся
+        // относительно неё, а выбывшая часть при реверсе замещается нефтью A.
+        private double _start, _bStart;
+        private double _end = Density * Area * Length;
+        private double _bEnd = Density * Area * Length;
+        private double _network = Density * Area * Length;
         private double _scale = Density * Area * Length;
         private int _steps;
         private double _max, _time;
@@ -74,33 +79,54 @@ public class WaveBatchAcceptanceTests
             var dt = line.Solver.TimeStep;
             var left = pipe.InletFlow.MassFlowRate;
             var right = pipe.OutletFlow.MassFlowRate;
+            var leftReaction = line.Left.CalcFlow.MassFlowRate;
+            var rightReaction = line.Right.CalcFlow.MassFlowRate;
             line.Solver.Step(dt, Tight);
             _steps++;
             var profile = line.Profile;
-            void Account(double mass, Flow port)
+            var fromLeft = dt * (left + pipe.InletFlow.MassFlowRate) / 2;
+            var fromRight = -dt * (right + pipe.OutletFlow.MassFlowRate) / 2;
+            _scale += Math.Abs(fromLeft) + Math.Abs(fromRight);
+            var roundoff = 64 * Math.ScaleB(1, -52) * (_steps + 1) * Math.Max(1, _scale);
+
+            void CheckPort(double input, double first, double last, Flow port)
             {
-                _scale += Math.Abs(mass);
-                _expected[0] += mass;
-                for (int id = 1; id <= 2; id++)
-                    _expected[id] += mass * port.Mixture!.Fractions.GetValueOrDefault(id);
+                if (input == 0)
+                    return;
+                var exportedB = Math.Max(0, Math.Min(_bEnd, last) - Math.Max(_bStart, first));
+                var mass = Math.Abs(input);
+                var fractions = port.Mixture!.Fractions;
+                Assert.That(mass * fractions.GetValueOrDefault(2L), Is.EqualTo(exportedB).Within(roundoff));
+                Assert.That(mass * fractions.GetValueOrDefault(1L), Is.EqualTo(mass - exportedB).Within(roundoff));
             }
 
-            Assert.That(line.Left.CalcFlow.MassFlowRate, Is.EqualTo(pipe.InletFlow.MassFlowRate).Within(1e-10));
-            Assert.That(line.Right.CalcFlow.MassFlowRate, Is.EqualTo(-pipe.OutletFlow.MassFlowRate).Within(1e-10));
-            Account(dt * (left + line.Left.CalcFlow.MassFlowRate) / 2, pipe.InletFlow);
-            Account(dt * (-right + line.Right.CalcFlow.MassFlowRate) / 2, pipe.OutletFlow);
-            var roundoff = 64 * Math.ScaleB(1, -52) * (_steps + 1) * Math.Max(1, _scale);
+            CheckPort(fromLeft, _start, _start - fromLeft, pipe.InletFlow);
+            CheckPort(fromRight, _end + fromRight, _end, pipe.OutletFlow);
+            _start -= fromLeft;
+            _end += fromRight;
+            _bStart = Math.Max(_bStart, _start);
+            _bEnd = Math.Min(_bEnd, _end);
+            var b = Math.Max(0, _bEnd - _bStart);
+            var total = _end - _start;
+            double[] expected = [total, total - b, b];
+
+            var leftExternal = dt * (leftReaction + line.Left.CalcFlow.MassFlowRate) / 2;
+            var rightExternal = dt * (rightReaction + line.Right.CalcFlow.MassFlowRate) / 2;
+            Assert.That(leftExternal, Is.EqualTo(fromLeft).Within(roundoff));
+            Assert.That(rightExternal, Is.EqualTo(fromRight).Within(roundoff));
+            _network += leftExternal + rightExternal;
+            Assert.That(total, Is.EqualTo(_network).Within(roundoff));
             for (int id = 0; id <= 2; id++)
             {
                 var stored = profile.Batches.Sum(x => x.Batch.Mass *
                     (id == 0 ? 1 : x.Batch.Fluid.Mixture.Fractions.GetValueOrDefault(id)));
-                Assert.That(stored, Is.EqualTo(_expected[id]).Within(roundoff), $"step {_steps}, passport {id}");
+                Assert.That(stored, Is.EqualTo(expected[id]).Within(roundoff), $"step {_steps}, passport {id}");
             }
             // Для несжимаемой нефти в фиксированном объёме Mh постоянно.
             var capacity = Density * Area * Length;
             Assert.That(profile.HydraulicMass, Is.EqualTo(capacity).Within(roundoff));
             Assert.That(profile.RelativeMassError,
-                Is.EqualTo(Math.Abs(_expected[0] - capacity) / capacity).Within(roundoff / capacity));
+                Is.EqualTo(Math.Abs(expected[0] - capacity) / capacity).Within(roundoff / capacity));
             if (profile.RelativeMassError > _max)
                 (_max, _time) = (profile.RelativeMassError, line.Solver.Time);
         }
