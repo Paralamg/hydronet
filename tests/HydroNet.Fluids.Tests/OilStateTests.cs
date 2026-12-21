@@ -18,6 +18,20 @@ public class OilStateTests
     private static readonly OilMixture Mix = new([(Light, 8d / 17), (Heavy, 9d / 17)]);
 
     [Test]
+    public void OnlyDefaultStrategiesEnableBatchOptimizationsAutomatically()
+    {
+        var standard = new OilPropertiesModel([Light]);
+        var custom = new OilPropertiesModel([Light], new OilMixing(), new OilHeatCapacity());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(standard.SupportsConcurrentEvaluation, Is.True);
+            Assert.That(standard.CanCacheSpecificEnthalpy, Is.True);
+            Assert.That(custom.SupportsConcurrentEvaluation, Is.False);
+            Assert.That(custom.CanCacheSpecificEnthalpy, Is.False);
+        }
+    }
+
+    [Test]
     public void PureOilPreservesExactDensityAndPressureDerivative()
     {
         var oil = Light with { Density = 850 };

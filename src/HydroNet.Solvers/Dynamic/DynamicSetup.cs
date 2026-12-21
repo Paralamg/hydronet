@@ -13,7 +13,7 @@ namespace HydroNet.Solvers.Dynamic;
 internal sealed class DynamicSetup
 {
     private DynamicSetup(Graph graph, ComputationalNetwork network, WaveTwoPort[] waves, ITwoPortArc[] ports,
-        WaveGrid[] grids, WavePreparationPlan preparation, Dictionary<long, IWaveBatchArc> batchWaves, double timeStep)
+        WaveGrid[] grids, WavePreparationPlan preparation, Dictionary<long, IWaveBatchArc> batchWaves, double timeStep, int maxDegree)
     {
         Graph = graph;
         Network = network;
@@ -22,7 +22,7 @@ internal sealed class DynamicSetup
         Grids = grids;
         Preparation = preparation;
         BatchWaves = batchWaves;
-        Transport = batchWaves.Count == 0 ? null : new WaveTransport(graph, batchWaves);
+        Transport = batchWaves.Count == 0 ? null : new WaveTransport(graph, batchWaves, maxDegree);
         Restorables = [.. ports.OfType<IRestorableArc>()];
         TimeStep = timeStep;
     }
@@ -60,7 +60,7 @@ internal sealed class DynamicSetup
         foreach (var wave in waves)
             wave.Wave.Activate();
         return new DynamicSetup(graph, network, [.. waves], portArray, gridArray, preparation, survey.BatchWaves,
-            timeStep);
+            timeStep, options.MaxDegreeOfParallelism);
     }
 
     private static void ValidateOptions(Graph graph, WaveOptions options)

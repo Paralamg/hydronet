@@ -42,6 +42,25 @@ internal sealed class BatchQueue
     }
 
     internal double Mass => _mass.Value;
+    internal int Count => _count;
+    internal double MassAt(int offset) => _buffer[Index(offset)].Mass.Value;
+    internal WaveFluid FluidAt(int offset) => _buffer[Index(offset)].Fluid;
+
+    // Энтальпия при стандартном давлении не зависит от того, какая часть партии попала в ячейку.
+    // Кэш живёт вместе с записью кольцевого буфера и копируется в снимок принятого слоя.
+    internal double SpecificEnthalpy(int offset, IFluidPropertiesModel model)
+    {
+        ref var entry = ref _buffer[Index(offset)];
+        bool cache = ReferenceEquals(model, _model) && model.CanCacheSpecificEnthalpy;
+        if (cache && entry.Enthalpy is { } saved)
+            return saved;
+        var fluid = entry.Fluid;
+        var value = model.CreateState(fluid.Mixture, StandardConditions.Pressure, fluid.Temperature).SpecificEnthalpy;
+        if (cache)
+            entry.Enthalpy = value;
+        return value;
+    }
+
     internal IReadOnlyList<WaveBatch> Items
     {
         get
@@ -106,7 +125,7 @@ internal sealed class BatchQueue
             remaining.Subtract(entry.Mass);
         }
 
-        var fluid = BatchMixing.Blend(_model, parts, byEnthalpy: false);
+        var fluid = BatchMixing.Blend(_model, parts);
         Remove(start, lastOffset, partial, remaining);
         return fluid;
     }
@@ -128,8 +147,10 @@ internal sealed class BatchQueue
             {
                 var fluid = fractionDifference == 0 && temperatureDifference == 0
                     ? neighbor.Fluid
-                    : BatchMixing.Blend(_model, [neighbor.Batch, batch], byEnthalpy: false);
+                    : BatchMixing.Blend(_model, [neighbor.Batch, batch]);
                 neighbor.Mass.Add(batch.Mass);
+                if (!ReferenceEquals(neighbor.Fluid, fluid))
+                    neighbor.Enthalpy = null;
                 neighbor.Fluid = fluid;
                 _buffer[index] = neighbor;
                 _mass = mass;
@@ -229,6 +250,7 @@ internal sealed class BatchQueue
     {
         internal WaveFluid Fluid;
         internal BatchMixing.Sum Mass;
+        internal double? Enthalpy;
 
         internal Entry(WaveBatch batch)
         {

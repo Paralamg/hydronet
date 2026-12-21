@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Waves;
@@ -16,15 +17,19 @@ internal sealed class WaveTransport
     private readonly DynamicMixing _mixing;
     private readonly IFluidPropertiesModel _model;
     private readonly bool _preservesFluid;
+    private readonly int _refreshDegree;
+    private readonly ExceptionDispatchInfo?[] _failures;
     private bool _uniformStep;
 
-    public WaveTransport(Graph graph, IReadOnlyDictionary<long, IWaveBatchArc> waves)
+    public WaveTransport(Graph graph, IReadOnlyDictionary<long, IWaveBatchArc> waves, int maxDegree)
     {
         _preservesFluid = graph.Nodes.All(n => n.Model!.PreservesFluid) &&
             graph.Arcs.All(a => a.Model!.PreservesFluid);
         _flows = new StepFlows(graph, waves.Keys.ToHashSet());
         _waves = graph.Arcs.Select((arc, i) => (i, arc.Id)).Where(x => waves.ContainsKey(x.Id))
             .Select(x => (x.i, waves[x.Id])).ToArray();
+        _refreshDegree = maxDegree == 0 ? Math.Min(Environment.ProcessorCount, 4) : maxDegree;
+        _failures = new ExceptionDispatchInfo?[_waves.Length];
         _start = new Flow?[graph.Arcs.Count];
         _end = new Flow?[graph.Arcs.Count];
         var first = _waves[0];
@@ -100,11 +105,7 @@ internal sealed class WaveTransport
                 _flows.EndMass[i] < 0 ? Fluid(_end[i]!.Value) : null);
         }
 
-        foreach (var (_, wave) in _waves)
-        {
-            token.ThrowIfCancellationRequested();
-            wave.RefreshBatchCells();
-        }
+        RefreshCells(token);
 
         foreach (var (i, _) in _waves)
         {
@@ -114,6 +115,61 @@ internal sealed class WaveTransport
                 model.InletFlow = TransportSolver.PublishDynamic(model.InletFlow, start, _model);
             if (_end[i] is { } end)
                 model.OutletFlow = TransportSolver.PublishDynamic(model.OutletFlow, end, _model);
+        }
+    }
+
+    private void RefreshCells(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!CanRunInParallel())
+        {
+            foreach (var (_, wave) in _waves)
+            {
+                token.ThrowIfCancellationRequested();
+                wave.RefreshBatchCells();
+            }
+            return;
+        }
+
+        // Parallel.For завершается до публикации результатов или отката всего шага.
+        // Из нескольких ошибок выбираем первую по порядку дуг, как при последовательном обходе.
+        try
+        {
+            var options = new ParallelOptions { MaxDegreeOfParallelism = _refreshDegree, CancellationToken = token };
+            Parallel.For(0, _waves.Length, options, RefreshWave);
+            token.ThrowIfCancellationRequested();
+            Array.Find(_failures, static error => error != null)?.Throw();
+        }
+        finally
+        {
+            Array.Clear(_failures);
+        }
+    }
+
+    private bool CanRunInParallel()
+    {
+        if (_refreshDegree <= 1 || _waves.Length < 2)
+            return false;
+        int active = 0;
+        foreach (var (_, wave) in _waves)
+        {
+            if (!wave.SupportsParallelRefresh)
+                return false;
+            if (active < 2 && wave.UniformFluid is null)
+                active++;
+        }
+        return active >= 2;
+    }
+
+    private void RefreshWave(int index)
+    {
+        try
+        {
+            _waves[index].Wave.RefreshBatchCells();
+        }
+        catch (Exception error)
+        {
+            _failures[index] = ExceptionDispatchInfo.Capture(error);
         }
     }
 

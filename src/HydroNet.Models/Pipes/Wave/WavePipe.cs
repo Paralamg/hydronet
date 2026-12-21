@@ -278,7 +278,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
     private IFluidState CreateState(double pressure, WaveFluid? fluid = null)
     {
         if (fluid is null && _queue is not null)
-            fluid = _queue.SingleFluid ?? BatchMixing.Blend(BatchModel, _queue.Items, byEnthalpy: false);
+            fluid = _queue.SingleFluid ?? BatchMixing.Blend(BatchModel, _queue.Items);
         var model = _pipe.InletFlow.PropertiesModel;
         var mixture = fluid?.Mixture ?? _pipe.InletFlow.Mixture;
         if (model is null || mixture is null)
@@ -654,7 +654,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         else
         {
             _densities = new double[coordinates.Length - 1];
-            var average = BatchMixing.Blend(BatchModel, _queue.Items, byEnthalpy: false);
+            var average = BatchMixing.Blend(BatchModel, _queue.Items);
             for (var i = 0; i < _densities.Length; i++)
                 _densities[i] = CreateState((pressures[i] + pressures[i + 1]) / 2, average).Density;
         }
@@ -846,6 +846,9 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         _queue!.AdvanceSingle(startMass, endMass);
         _pendingProjection = true;
     }
+
+    public bool SupportsParallelRefresh => BatchModel.SupportsConcurrentEvaluation &&
+        ReferenceEquals(BatchModel, _pipe.InletFlow.PropertiesModel);
 
     public void RefreshBatchCells()
     {

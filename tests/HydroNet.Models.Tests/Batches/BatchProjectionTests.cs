@@ -1,3 +1,4 @@
+using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Waves;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models.Batches;
@@ -15,6 +16,68 @@ public class BatchProjectionTests
     private static readonly OilPropertiesModel Model = new([A, B]);
     private static readonly WaveFluid First = new(MixA, 290);
     private static readonly WaveFluid Second = new(MixB, 310);
+
+    private sealed class CountingModel(bool cache) : IFluidPropertiesModel
+    {
+        public bool CanCacheSpecificEnthalpy => cache;
+        public int Calls { get; private set; }
+        public void Validate(IFluidMixture mixture) => Model.Validate(mixture);
+        public IFluidMixture CreateMixture(IReadOnlyDictionary<long, double> fractions) => Model.CreateMixture(fractions);
+        public double Temperature(IFluidMixture mixture, double h) => Model.Temperature(mixture, h);
+
+        public IFluidState CreateState(IFluidMixture mixture, double p, double t)
+        {
+            Calls++;
+            return Model.CreateState(mixture, p, t);
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void EnthalpyFollowsQueueEntryAndIsInvalidatedOnMerge(bool cache)
+    {
+        var model = new CountingModel(cache);
+        var queue = new BatchQueue(model, new(), [new(First, 1), new(Second, 1)]);
+        var projection = new BatchProjection([0, 1], 1);
+        projection.Update([800], queue, model);
+        var saved = queue.Copy();
+        projection.Update([800], queue, model);
+        Assert.That(model.Calls, Is.EqualTo(cache ? 2 : 4));
+
+        queue.Add(true, new(First with { Temperature = 290.0008 }, 1));
+        projection.Update([800], queue, model);
+        Assert.That(model.Calls, Is.EqualTo(cache ? 3 : 6));
+        var reference = new BatchProjection([0, 1], 1);
+        reference.Update([800], new BatchQueue(Model, new(), queue.Items), Model);
+        Assert.That(projection.Cells[0].Temperature, Is.EqualTo(reference.Cells[0].Temperature));
+
+        projection.Update([800], saved, model);
+        Assert.That(model.Calls, Is.EqualTo(cache ? 3 : 8));
+    }
+
+    [Test]
+    public void CachedEnthalpySurvivesWrapAndGrowthButNotReuseWithAnotherModel()
+    {
+        var model = new CountingModel(true);
+        var queue = new BatchQueue(model, new(), [new(First, 1), new(Second, 1)]);
+        var projection = new BatchProjection([0, 1], 1);
+        projection.Update([800], queue, model);
+        queue.Take(true, 1);
+        queue.Add(false, new(First, 1));
+        queue.Add(false, new(Second, 1));
+        queue.Add(false, new(First with { Temperature = 295 }, 1));
+        projection.Update([800], queue, model);
+        Assert.That(model.Calls, Is.EqualTo(5));
+
+        queue.Add(true, new(First, 1));
+        projection.Update([800], queue, model);
+        Assert.That(model.Calls, Is.EqualTo(6));
+        var temperature = projection.Cells[0].Temperature;
+        var other = new CountingModel(true);
+        projection.Update([800], queue, other);
+        Assert.That(other.Calls, Is.EqualTo(5));
+        Assert.That(projection.Cells[0].Temperature, Is.EqualTo(temperature));
+    }
 
     [Test]
     public void UnequalCells()
