@@ -19,6 +19,9 @@ public sealed class ProducerModel : INodeModel
     public long Id { get; }
 
     /// <inheritdoc/>
+    public bool PreservesFluid => true;
+
+    /// <inheritdoc/>
     public bool IsProducer => true;
 
     /// <inheritdoc/>
@@ -47,6 +50,17 @@ public sealed class ProducerModel : INodeModel
             Guard.IsTrue(double.IsFinite(value) && value >= 0, nameof(value));
             Flow = Flow with { MassFlowRate = value };
         }
+    }
+
+    /// <summary>Задаёт состав и температуру подачи для следующего расчёта или шага.</summary>
+    /// <param name="mixture">Массовый состав подачи.</param>
+    /// <param name="temperature">Положительная конечная абсолютная температура, К.</param>
+    /// <remarks>Сохраняет заданные давление и расход, а также принятое состояние <see cref="CalcFlow"/>.</remarks>
+    public void SetSupply(IFluidMixture mixture, double temperature)
+    {
+        Guard.IsNotNull(mixture);
+        Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
+        Flow = Flow with { Mixture = mixture, Temperature = temperature };
     }
 
     /// <summary>Создаёт поставщика с заданным давлением. Внешний расход определяется балансом сети.</summary>

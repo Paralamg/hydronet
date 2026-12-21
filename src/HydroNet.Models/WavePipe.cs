@@ -18,7 +18,7 @@ namespace HydroNet.Models;
 /// После <see cref="Activate"/> труба — источник профиля описания: его давления и расходы — принятый слой этой
 /// трубы в точках <see cref="Coordinates"/>.
 /// </remarks>
-internal sealed class WavePipe : IRangedWaveArc
+internal sealed partial class WavePipe : IRangedWaveArc, IWaveBatchArc
 {
     private readonly PipeModel _pipe;
     private readonly double _diameter;
@@ -73,6 +73,7 @@ internal sealed class WavePipe : IRangedWaveArc
         RequireBuilt();
         if (_savedPressures?.Length != _pressures.Length || _savedFlows?.Length != _massFlowRates.Length)
             (_savedPressures, _savedFlows) = (new double[_pressures.Length], new double[_massFlowRates.Length]);
+        SaveBatchLayer();
         Array.Copy(_pressures, _savedPressures, _pressures.Length);
         Array.Copy(_massFlowRates, _savedFlows, _massFlowRates.Length);
     }
@@ -81,6 +82,7 @@ internal sealed class WavePipe : IRangedWaveArc
     {
         if (_savedPressures is null || _savedFlows is null)
             throw new InvalidOperationException("Слой волновой трубы не сохранён.");
+        RestoreBatchLayer();
         Array.Copy(_savedPressures, _pressures, _pressures.Length);
         Array.Copy(_savedFlows, _massFlowRates, _massFlowRates.Length);
         _isPrepared = false;
@@ -171,14 +173,17 @@ internal sealed class WavePipe : IRangedWaveArc
         return ProfileTransfer.InSegment(_coordinates, values, cell, x);
     }
 
+    public (double TimeStep, double WaveSpeed)? PreviousGrid =>
+        _pipe.WaveSource is { } source && source != this ? (source._timeStep, source._waveSpeed) : null;
+
     /// <inheritdoc/>
-    /// <remarks>Температура и состав — с входа трубы. Затраты O(n) по точкам профиля.</remarks>
+    /// <remarks>Температура и состав усредняются по массам партий. Затраты O(n) по точкам профиля.</remarks>
     public double EstimateWaveSpeed()
     {
         _pipe.RequireProfile();
-        // The wave speed is frozen with the active grid, so the same step rebuilds the same grid.
-        if (_pipe.WaveSource is { } source && source != this)
-            return source._waveSpeed;
+        // Direct clients without batch configuration use the active grid to recover its step.
+        if (_queue is null && PreviousGrid is { } previous)
+            return previous.WaveSpeed;
         var pressures = _pipe.ProfilePressures;
         return WaveSpeed.Compute(CreateState(pressures.Average()), _diameter, _pipe.Wall);
     }
@@ -189,7 +194,8 @@ internal sealed class WavePipe : IRangedWaveArc
     {
         if (!double.IsFinite(timeStep) || timeStep <= 0)
             throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep, "Шаг по времени должен быть положительным и конечным.");
-        var waveSpeed = EstimateWaveSpeed();
+        var waveSpeed = PreviousGrid is { } previous && previous.TimeStep == timeStep
+            ? previous.WaveSpeed : EstimateWaveSpeed();
         var layout = WaveGridLayout.Create(_pipe.Length, waveSpeed, timeStep);
         var cells = layout.CharacteristicSegments;
         var boxLength = cells == 0 ? _pipe.Length : layout.RemainderLength;
@@ -207,32 +213,36 @@ internal sealed class WavePipe : IRangedWaveArc
         var flows = ProfileTransfer.Linear(_pipe.ProfileCoordinateArray, _pipe.ProfilePointFlows, coordinates);
         var heights = ProfileTransfer.Linear(_pipe.Coordinates, _pipe.Heights, coordinates);
 
-        var states = new IFluidState[cells];
-        for (var k = 0; k < cells; k++)
-            states[k] = CreateState(0.5 * (pressures[k] + pressures[k + 1]));
-        BoxSegment? box = null;
-        if (hasBox)
+        if (!TryCopyBatchCells(timeStep, coordinates))
         {
-            var first = points - 2;
-            box = new BoxSegment(boxLength, _area, waveSpeed, CreateState(0.5 * (pressures[first] + pressures[first + 1])),
-                _diameter, _roughness, heights[first + 1] - heights[first], _resistanceMultiplier);
+            PrepareBatchCells(coordinates, pressures);
+            var states = new IFluidState[cells];
+            for (var k = 0; k < cells; k++)
+                states[k] = CreateState(0.5 * (pressures[k] + pressures[k + 1]), _frozenFluids?[k]);
+            BoxSegment? box = null;
+            if (hasBox)
+            {
+                var first = points - 2;
+                box = new BoxSegment(boxLength, _area, waveSpeed, CreateState(0.5 * (pressures[first] + pressures[first + 1]), _frozenFluids?[first]),
+                    _diameter, _roughness, heights[first + 1] - heights[first], _resistanceMultiplier);
+            }
+            _box = box;
+            _cellLength = layout.CellLength;
+            _cellStates = states;
+            _cellFriction = new FrozenPipeFriction[cells];
+            for (var k = 0; k < cells; k++)
+                _cellFriction[k] = new FrozenPipeFriction(states[k], _diameter, _cellLength, _roughness,
+                    heights[k + 1] - heights[k], _resistanceMultiplier);
+            _staticSources = new double[cells];
+            for (var k = 0; k < cells; k++)
+                _staticSources[k] = Source(k, 0).Value;
         }
 
         _timeStep = timeStep;
         _waveSpeed = waveSpeed;
         _cells = cells;
-        _cellLength = layout.CellLength;
-        _box = box;
         _coordinates = coordinates;
         _heights = heights;
-        _cellStates = states;
-        _cellFriction = new FrozenPipeFriction[cells];
-        for (var k = 0; k < cells; k++)
-            _cellFriction[k] = new FrozenPipeFriction(states[k], _diameter, _cellLength, _roughness,
-                heights[k + 1] - heights[k], _resistanceMultiplier);
-        _staticSources = new double[cells];
-        for (var k = 0; k < cells; k++)
-            _staticSources[k] = Source(k, 0).Value;
         (_startSources, _startSlopes) = (new double[cells], new double[cells]);
         (_endSources, _endSlopes) = (new double[cells], new double[cells]);
         _pressures = pressures;
@@ -250,17 +260,27 @@ internal sealed class WavePipe : IRangedWaveArc
         if (!_isBuilt)
             throw new InvalidOperationException("Волновая труба не построена.");
         _isPrepared = false;
+        if (_queue is not null && (_pipe.InletFlow.Mixture is null || _pipe.OutletFlow.Mixture is null))
+        {
+            var items = _queue.Items;
+            if (_pipe.InletFlow.Mixture is null)
+                _pipe.InletFlow = _pipe.InletFlow with { Mixture = items[0].Fluid.Mixture, Temperature = items[0].Fluid.Temperature };
+            if (_pipe.OutletFlow.Mixture is null)
+                _pipe.OutletFlow = _pipe.OutletFlow with { Mixture = items[^1].Fluid.Mixture, Temperature = items[^1].Fluid.Temperature };
+        }
         _pipe.WaveSource = this;
     }
 
-    private IFluidState CreateState(double pressure)
+    private IFluidState CreateState(double pressure, WaveFluid? fluid = null)
     {
+        if (fluid is null && _queue is not null)
+            fluid = _queue.SingleFluid ?? BatchMixing.Blend(BatchModel, _queue.Items, byEnthalpy: false);
         var model = _pipe.InletFlow.PropertiesModel;
-        var mixture = _pipe.InletFlow.Mixture;
+        var mixture = fluid?.Mixture ?? _pipe.InletFlow.Mixture;
         if (model is null || mixture is null)
             throw new InvalidOperationException("Для заморозки свойств требуются состав и привязка к модели среды на входе трубы.");
-        var state = model.CreateState(mixture, pressure, _pipe.InletFlow.Temperature);
-        // Properties are evaluated now: the steps never call the properties model.
+        var state = model.CreateState(mixture, pressure, fluid?.Temperature ?? _pipe.InletFlow.Temperature);
+        // Force evaluation before parallel hydraulic preparation.
         _ = state.KinematicViscosity;
         _ = state.Density;
         return state;

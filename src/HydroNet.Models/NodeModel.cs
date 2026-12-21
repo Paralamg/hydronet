@@ -22,6 +22,9 @@ public sealed class NodeModel : INodeModel
     public long Id { get; }
 
     /// <inheritdoc/>
+    public bool PreservesFluid => true;
+
+    /// <inheritdoc/>
     public bool IsProducer => false;
 
     /// <summary>Для внутреннего узла задан внешний расход, равный нулю.</summary>

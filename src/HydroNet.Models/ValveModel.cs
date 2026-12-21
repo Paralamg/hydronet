@@ -56,6 +56,9 @@ public sealed class ValveModel : IArcModel, IHydraulicSolver, IZeroFlowLineariza
     public Flow OutletFlow { get; set => field = value.Copy(); }
 
     /// <inheritdoc/>
+    public bool PreservesFluid => true;
+
+    /// <inheritdoc/>
     public double GetOutletTemperature(double inletTemperature) => inletTemperature;
 
     /// <inheritdoc/>

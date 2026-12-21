@@ -1,8 +1,16 @@
+using HydroNet.Abstractions.Solvers;
+
 namespace HydroNet.Solvers;
 
 /// <summary>Параметры волнового расчёта <see cref="DynamicSolver"/>.</summary>
 public sealed record WaveOptions
 {
+    /// <summary>Начальное заполнение по ID волновой дуги. При продолжении сохраняется очередь.</summary>
+    public IReadOnlyDictionary<long, WaveFill> InitialBatches { get; init; } = new Dictionary<long, WaveFill>();
+
+    /// <summary>Допуски слияния партий и обновления свойств сегментов.</summary>
+    public BatchTolerance BatchTolerance { get; init; } = new();
+
     /// <summary>
     /// Наибольшая длина ячейки волновой сетки Δx_max на всю сеть, м; положительная и конечная. Задаёт точность:
     /// внутренний шаг Δt = 1/k с выбирается так, что ячейка самой быстрой трубы c_max·Δt не длиннее этого значения.

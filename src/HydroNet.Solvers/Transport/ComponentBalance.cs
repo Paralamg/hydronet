@@ -9,7 +9,7 @@ using MathNet.Numerics.LinearAlgebra.Double;
 namespace HydroNet.Solvers.Transport;
 
 /// <summary>Локальные балансы партий и энтальпии в одной сильно связанной компоненте.</summary>
-internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supplies, Flow[] exits)
+internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supplies, Flow[] exits, bool dynamicMode = false)
 {
     private const double MinFractionTolerance = 1e-12;
     private const double MaxFractionTolerance = 1e-9;
@@ -38,9 +38,25 @@ internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supp
 
         IsUnfed = !nodes.Any(index => supplies[index].HasValue ||
             graph.Incoming[index].Any(a => !Contains(Source(a))));
+        if (IsUnfed && dynamicMode)
+        {
+            // Без подпитки неоднородная циркуляция сохраняет локальные состояния.
+            var previous = nodes.Select(index => graph.Graph.Nodes[index].Model!.CalcFlow).ToArray();
+            foreach (var flow in previous)
+            {
+                Guard.IsNotNull(flow.Mixture);
+                model.Validate(flow.Mixture);
+            }
+            var first = graph.Graph.Nodes[nodes.Min()].Model!.CalcFlow;
+            if (previous.All(flow => DynamicMixing.SameFluid(first, flow)))
+                return Enumerable.Repeat(new InitialFill(first.Mixture!, first.Temperature), size).ToArray();
+            return previous.Select(flow => new InitialFill(flow.Mixture!, flow.Temperature)).ToArray();
+        }
         if (IsUnfed)
             return Enumerable.Repeat(fill, size).ToArray();
 
+        Flow? firstFeed = null;
+        bool uniform = dynamicMode;
         var matrix = new DenseMatrix(size, size);
         var row = new CompensatedSum[size];
         var masses = new Dictionary<long, CompensatedSum[]>();
@@ -67,7 +83,7 @@ internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supp
                 // Самопетля сокращается до суммирования, даже если циркуляция намного больше подачи.
                 if (i == j)
                     continue;
-                double mass = Math.Abs(graph.Graph.Arcs[a].Model!.InletFlow.MassFlowRate);
+                double mass = Math.Abs(graph.ArcRates[a]);
                 row[i].Add(mass);
                 row[j].Add(-mass);
             }
@@ -76,6 +92,9 @@ internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supp
                 matrix[i, j] = row[j].Value;
             throughput.Add(row[i].Value);
         }
+
+        if (uniform && firstFeed is { } common)
+            return Enumerable.Repeat(new InitialFill(common.Mixture!, common.Temperature), size).ToArray();
 
         _fractionTolerance = FractionTolerance(size, throughput.Value / fed.Value);
 
@@ -96,6 +115,8 @@ internal sealed class ComponentBalance(IFluidPropertiesModel model, Flow?[] supp
 
         void AddFeed(int i, Flow input)
         {
+            firstFeed ??= input;
+            uniform = uniform && DynamicMixing.SameFluid(firstFeed.Value, input);
             double mass = Math.Abs(input.MassFlowRate);
             row[i].Add(mass);
             fed.Add(mass);
