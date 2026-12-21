@@ -3,7 +3,7 @@ using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
 using HydroNet.Models.Pipes;
 using HydroNet.Network;
-using HydroNet.Solvers;
+using HydroNet.Solvers.Hydraulic;
 using NUnit.Framework;
 
 namespace HydroNet.Models.Tests.Arcs;

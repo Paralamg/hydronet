@@ -1,5 +1,6 @@
 using CommunityToolkit.Diagnostics;
 using HydroNet.Network;
+using HydroNet.Solvers.Numerics;
 
 namespace HydroNet.Solvers.Transport;
 

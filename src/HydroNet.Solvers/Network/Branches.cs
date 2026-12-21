@@ -2,6 +2,7 @@ using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Pipes;
+using HydroNet.Solvers.Hydraulic;
 
 namespace HydroNet.Solvers.Network;
 

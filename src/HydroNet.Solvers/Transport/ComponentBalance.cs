@@ -3,6 +3,8 @@ using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Network;
 using HydroNet.Numerics;
+using HydroNet.Solvers.Initialization;
+using HydroNet.Solvers.Numerics;
 using MathNet.Numerics.LinearAlgebra;
 using MathNet.Numerics.LinearAlgebra.Double;
 

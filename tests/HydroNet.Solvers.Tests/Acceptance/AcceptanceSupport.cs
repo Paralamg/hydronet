@@ -4,7 +4,10 @@ using HydroNet.Abstractions.Pipes;
 using HydroNet.Abstractions.Waves;
 using HydroNet.Models.Pipes;
 using HydroNet.Network;
-using static HydroNet.Solvers.Tests.DynamicSolverTests;
+using HydroNet.Solvers.Dynamic;
+using HydroNet.Solvers.Hydraulic;
+using HydroNet.Solvers.Tests.Dynamic;
+using static HydroNet.Solvers.Tests.Dynamic.DynamicSolverTests;
 
 namespace HydroNet.Solvers.Tests.Acceptance;
 

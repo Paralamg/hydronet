@@ -6,8 +6,10 @@ using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
 using HydroNet.Models.Pipes;
 using HydroNet.Network;
+using HydroNet.Solvers.Dynamic;
+using HydroNet.Solvers.Hydraulic;
 using NUnit.Framework;
-using static HydroNet.Solvers.Tests.DynamicSolverTests;
+using static HydroNet.Solvers.Tests.Dynamic.DynamicSolverTests;
 
 namespace HydroNet.Solvers.Tests.TwoPort;
 
