@@ -43,12 +43,19 @@ public sealed class DynamicSolver
     private const double MultipleTolerance = 1e-9;
 
     private readonly HydraulicSolver _hydraulic;
-    private Dictionary<long, IWaveBatchArc> _batchWaves = [];
+    private Dictionary<long, IWaveBatchArc>? _batchWaves;
 
     /// <summary>Снимок партий дуги по её ID за время O(числа сегментов + числа партий).</summary>
-    public WaveBatchProfile GetBatchProfile(long arcId) =>
-        _batchWaves.TryGetValue(arcId, out var wave) ? wave.GetBatchProfile()
+    /// <exception cref="InvalidOperationException">Решатель не инициализирован или перенос партий отключён.</exception>
+    /// <exception cref="ArgumentException">Нет волновой дуги с партиями с указанным идентификатором.</exception>
+    public WaveBatchProfile GetBatchProfile(long arcId)
+    {
+        RequireInitialized();
+        if (_batchWaves is null)
+            throw new InvalidOperationException("Перенос партий отключён в параметрах расчёта.");
+        return _batchWaves.TryGetValue(arcId, out var wave) ? wave.GetBatchProfile()
             : throw new ArgumentException($"Нет волновой дуги с партиями {arcId}.", nameof(arcId));
+    }
 
     private Graph? _graph;
     private WaveTransport? _transport;
@@ -102,7 +109,7 @@ public sealed class DynamicSolver
     /// <see cref="WaveOptions.MaxSegmentLength"/>; сетки, замороженные свойства и перенос профиля на сетки;
     /// расчётное представление; активация труб. Запоминает число узлов и дуг графа: <see cref="Step"/> после их
     /// изменения отклоняется до повторной инициализации. При исключении решатель остаётся неинициализированным, а
-    /// описания труб — прежними. При продолжении на прежней сетке сохраняются проекция партий и замороженные
+    /// описания труб — прежними. При включённом переносе на прежней сетке сохраняются проекция партий и замороженные
     /// свойства. При смене сетки плотности согласуются с составом при фиксированных массах партий и давлениях
     /// за несколько проходов. Каждый проход линеен по числу сегментов и партий при фиксированном числе компонентов.
     /// </remarks>
@@ -144,7 +151,7 @@ public sealed class DynamicSolver
         Guard.IsNotNull(graph);
         Guard.IsTrue(double.IsFinite(time), nameof(time));
         var setup = DynamicSetup.Build(graph, options, _hydraulic, chooseTimeStep);
-        _batchWaves = setup.BatchWaves;
+        _batchWaves = options.EnableBatchTracking ? setup.BatchWaves : null;
         _transport = setup.Transport;
         _graph = setup.Graph;
         _network = setup.Network;
@@ -187,7 +194,8 @@ public sealed class DynamicSolver
     /// и волновых труб, не отсечённая закрытой задвижкой, по-прежнему недопустима. Внутренний шаг:
     /// <see cref="ITwoPortArc.BeginStep"/> всех двухполюсников (у волновых дуг — <see cref="IWaveArc.PrepareStep"/>
     /// или подготовка по диапазонам <see cref="IRangedWaveArc"/>); МГГ по представлению шага; <see cref="ITwoPortArc.CompleteStep"/>,
-    /// запись узлов графа и остальных дуг. При наличии <see cref="IWaveBatchArc"/> по интегралам расходов
+    /// запись узлов графа и остальных дуг. При включённом <see cref="WaveOptions.EnableBatchTracking"/> для дуг
+    /// <see cref="IWaveBatchArc"/> по интегралам расходов
     /// снимаются выходы труб, смешиваются притоки узлов и заполняются входы. Изменения свойств ячеек
     /// действуют со следующего внутреннего шага. После последнего <see cref="Time"/> += T и пересчитывается
     /// <see cref="WaveSpeedWarnings"/>. Шаг атомарен: при исключении или отмене на любом внутреннем шаге принятые
@@ -302,7 +310,7 @@ public sealed class DynamicSolver
     private void Reset()
     {
         _transport = null;
-        _batchWaves.Clear();
+        _batchWaves = null;
         _graph = null;
         _network = null;
         _waves = [];

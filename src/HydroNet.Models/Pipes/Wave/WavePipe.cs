@@ -77,7 +77,8 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         RequireBuilt();
         if (_savedPressures?.Length != _pressures.Length || _savedFlows?.Length != _massFlowRates.Length)
             (_savedPressures, _savedFlows) = (new double[_pressures.Length], new double[_massFlowRates.Length]);
-        SaveBatchLayer();
+        if (_queue is not null)
+            SaveBatchLayer();
         Array.Copy(_pressures, _savedPressures, _pressures.Length);
         Array.Copy(_massFlowRates, _savedFlows, _massFlowRates.Length);
     }
@@ -86,7 +87,8 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
     {
         if (_savedPressures is null || _savedFlows is null)
             throw new InvalidOperationException("Слой волновой трубы не сохранён.");
-        RestoreBatchLayer();
+        if (_queue is not null)
+            RestoreBatchLayer();
         Array.Copy(_savedPressures, _pressures, _pressures.Length);
         Array.Copy(_savedFlows, _massFlowRates, _massFlowRates.Length);
         _isPrepared = false;

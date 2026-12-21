@@ -7,6 +7,13 @@ namespace HydroNet.Solvers.Dynamic;
 /// <summary>Параметры волнового расчёта <see cref="DynamicSolver"/>.</summary>
 public sealed record WaveOptions
 {
+    /// <summary>
+    /// Включает перенос партий, смешение в узлах и обновление состава и температуры в ячейках.
+    /// По умолчанию включён. При отключении труба использует состав и температуру на своём начале
+    /// при инициализации. Очереди партий не сохраняются, <see cref="InitialBatches"/> должен быть пустым.
+    /// </summary>
+    public bool EnableBatchTracking { get; init; } = true;
+
     /// <summary>Начальное заполнение по ID волновой дуги. При продолжении сохраняется очередь.</summary>
     public IReadOnlyDictionary<long, WaveFill> InitialBatches { get; init; } = new Dictionary<long, WaveFill>();
 

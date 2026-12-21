@@ -416,9 +416,69 @@ public class DynamicSolverTests
         return Area * sum;
     }
 
-    [TestCase(1)]
-    [TestCase(3)]
-    public void WaveSpeedFailureRollsBackUserStep(int steps)
+    [Test]
+    public void DisabledBatchTrackingKeepsHydraulicsAndSkipsSupplyChanges()
+    {
+        var (graph, pipe, outlet) = JoukowskyLine(10, 1000);
+        var (reference, _, referenceOutlet) = JoukowskyLine(10, 1000);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var clean = new DynamicSolver(new HydraulicSolver());
+        var options = new WaveOptions { MaxSegmentLength = 500 };
+        clean.Initialize(reference, options);
+        solver.Initialize(graph, options with { EnableBatchTracking = false });
+        Assert.That(clean.GetBatchProfile(pipe.Id).Batches, Has.Count.EqualTo(1));
+        Assert.Throws<InvalidOperationException>(() => solver.GetBatchProfile(pipe.Id));
+        ((ProducerModel)graph.Nodes[0].Model!).SetSupply(Mix, Temperature + 10);
+        outlet.SetBoundary(0);
+        referenceOutlet.SetBoundary(0);
+        for (int i = 0; i < 10; i++)
+        {
+            solver.Step(1);
+            clean.Step(1);
+            Assert.That(Bits(graph, solver), Is.EqualTo(Bits(reference, clean)));
+            Assert.That(pipe.InletFlow.Temperature, Is.EqualTo(Temperature));
+        }
+    }
+
+    [Test]
+    public void DisabledBatchTrackingCanBeChangedOnReinitialization()
+    {
+        var (graph, pipe, _) = JoukowskyLine(10, 1000);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var options = new WaveOptions { MaxSegmentLength = 500 };
+        var fill = new WaveFill(WaveFillUnit.LengthFraction,
+            [new(new(Mix, Temperature), 0.5), new(new(Mix, Temperature + 5), 0.5)]);
+        solver.Initialize(graph, options with { InitialBatches = new Dictionary<long, WaveFill> { [pipe.Id] = fill } });
+        Assert.That(solver.GetBatchProfile(pipe.Id).Batches, Has.Count.EqualTo(2));
+
+        solver.Initialize(graph, options with { EnableBatchTracking = false });
+        solver.Step(1);
+        Assert.Throws<InvalidOperationException>(() => solver.GetBatchProfile(pipe.Id));
+
+        solver.Initialize(graph, options, solver.Time);
+        Assert.That(solver.GetBatchProfile(pipe.Id).Batches, Has.Count.EqualTo(1));
+        solver.Step(1);
+        Assert.That(solver.Time, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void DisabledBatchTrackingRejectsInitialFill()
+    {
+        var (graph, pipe, _) = JoukowskyLine(10, 1000);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var fill = new WaveFill(WaveFillUnit.LengthFraction, [new(new(Mix, Temperature), 1)]);
+        Assert.Throws<ArgumentException>(() => solver.Initialize(graph, new WaveOptions
+        {
+            MaxSegmentLength = 500, EnableBatchTracking = false,
+            InitialBatches = new Dictionary<long, WaveFill> { [pipe.Id] = fill }
+        }));
+        Assert.That(pipe.HasWaveProfile, Is.False);
+    }
+
+    [TestCase(1, true)]
+    [TestCase(3, true)]
+    [TestCase(3, false)]
+    public void WaveSpeedFailureRollsBackUserStep(int steps, bool tracking)
     {
         var (graph, pipe, outlet) = JoukowskyLine(10, 1000);
         var (reference, _, referenceOutlet) = JoukowskyLine(10, 1000);
@@ -427,7 +487,7 @@ public class DynamicSolverTests
         pipe.OutletFlow = pipe.OutletFlow.Bind(properties);
         var solver = new DynamicSolver(new HydraulicSolver());
         var clean = new DynamicSolver(new HydraulicSolver());
-        var options = new WaveOptions { MaxSegmentLength = 500, WaveSpeedTolerance = 0 };
+        var options = new WaveOptions { MaxSegmentLength = 500, WaveSpeedTolerance = 0, EnableBatchTracking = tracking };
         solver.Initialize(graph, options);
         clean.Initialize(reference, options);
         outlet.SetBoundary(0);
