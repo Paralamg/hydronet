@@ -8,7 +8,7 @@ internal sealed class BatchQueue
 {
     private readonly IFluidPropertiesModel _model;
     private readonly BatchTolerance _tolerance;
-    private WaveBatch?[] _buffer;
+    private Entry[] _buffer;
     private int _head;
     private int _count;
     private BatchMixing.Sum _mass;
@@ -22,11 +22,11 @@ internal sealed class BatchQueue
         Guard.IsTrue(double.IsFinite(tolerance.Temperature) && tolerance.Temperature >= 0, nameof(tolerance));
         _model = model;
         _tolerance = tolerance;
-        _buffer = new WaveBatch?[Math.Max(4, initial.Count)];
+        _buffer = new Entry[Math.Max(4, initial.Count)];
         foreach (var batch in initial)
         {
             Validate(batch);
-            _buffer[_count++] = batch;
+            _buffer[_count++] = new Entry(batch);
             _mass.Add(batch.Mass);
         }
         Guard.IsTrue(double.IsFinite(Mass), nameof(initial));
@@ -38,11 +38,20 @@ internal sealed class BatchQueue
         _tolerance = source._tolerance;
         _count = source._count;
         _mass = source._mass;
-        _buffer = source.Snapshot(Math.Max(4, _count));
+        _buffer = source.CopyBuffer(Math.Max(4, _count));
     }
 
     internal double Mass => _mass.Value;
-    internal IReadOnlyList<WaveBatch> Items => Array.AsReadOnly(Snapshot(_count));
+    internal IReadOnlyList<WaveBatch> Items
+    {
+        get
+        {
+            var snapshot = new WaveBatch[_count];
+            for (int offset = 0; offset < _count; offset++)
+                snapshot[offset] = _buffer[Index(offset)].Batch;
+            return Array.AsReadOnly(snapshot);
+        }
+    }
 
     internal WaveFluid? Take(bool start, double mass)
     {
@@ -52,30 +61,39 @@ internal sealed class BatchQueue
         if (mass == 0)
             return null;
 
-        var first = _buffer[EndIndex(start, 0)]!;
-        bool takeAll = mass == Mass;
-        if (!takeAll && mass <= first.Mass)
+        // Сравниваем остаток после вычитания, пока малая поправка ещё различима.
+        var remaining = new BatchMixing.Sum();
+        remaining.Add(mass);
+        var first = _buffer[EndIndex(start, 0)];
+        var partial = first.Mass;
+        partial.Subtract(remaining);
+        if (partial.Value >= 0 || _count == 1)
         {
-            Remove(start, 0, first, mass);
+            Remove(start, 0, partial, remaining);
             return first.Fluid;
         }
 
-        int touched = 0;
-        var taken = new BatchMixing.Sum();
-        double remaining = mass;
-        var parts = new List<WaveBatch>();
-        while (touched < _count && (takeAll || remaining > 0))
+        var parts = new List<WaveBatch> { first.Batch };
+        remaining.Subtract(first.Mass);
+        int lastOffset = 1;
+        for (; ; lastOffset++)
         {
-            var batch = _buffer[EndIndex(start, touched++)]!;
-            var part = takeAll || batch.Mass <= remaining ? batch : batch with { Mass = remaining };
-            parts.Add(part);
-            taken.Add(part.Mass);
-            remaining = mass - taken.Value;
+            var entry = _buffer[EndIndex(start, lastOffset)];
+            partial = entry.Mass;
+            partial.Subtract(remaining);
+            // Округление открытого свойства Mass вверх допускает снятие всего фактического запаса.
+            if (partial.Value >= 0 || lastOffset == _count - 1)
+            {
+                parts.Add(partial.Value > 0 ? new WaveBatch(entry.Fluid, remaining.Value) : entry.Batch);
+                break;
+            }
+
+            parts.Add(entry.Batch);
+            remaining.Subtract(entry.Mass);
         }
 
         var fluid = BatchMixing.Blend(_model, parts, byEnthalpy: false);
-        var last = _buffer[EndIndex(start, touched - 1)]!;
-        Remove(start, touched - 1, last, parts[^1].Mass);
+        Remove(start, lastOffset, partial, remaining);
         return fluid;
     }
 
@@ -89,30 +107,30 @@ internal sealed class BatchQueue
         if (_count > 0)
         {
             int index = EndIndex(start, 0);
-            var neighbor = _buffer[index]!;
+            var neighbor = _buffer[index];
             double fractionDifference = FractionDifference(neighbor.Fluid.Mixture, batch.Fluid.Mixture);
             double temperatureDifference = Math.Abs(neighbor.Fluid.Temperature - batch.Fluid.Temperature);
             if (fractionDifference <= _tolerance.Fraction && temperatureDifference <= _tolerance.Temperature)
             {
                 var fluid = fractionDifference == 0 && temperatureDifference == 0
                     ? neighbor.Fluid
-                    : BatchMixing.Blend(_model, [neighbor, batch], byEnthalpy: false);
-                var mergedMass = neighbor.Mass + batch.Mass;
-                _buffer[index] = new WaveBatch(fluid, mergedMass);
-                _mass.Add(-neighbor.Mass);
-                _mass.Add(mergedMass);
+                    : BatchMixing.Blend(_model, [neighbor.Batch, batch], byEnthalpy: false);
+                neighbor.Mass.Add(batch.Mass);
+                neighbor.Fluid = fluid;
+                _buffer[index] = neighbor;
+                _mass = mass;
                 return;
             }
         }
 
         if (_count == _buffer.Length)
         {
-            _buffer = Snapshot(checked(2 * _buffer.Length));
+            _buffer = CopyBuffer(checked(2 * _buffer.Length));
             _head = 0;
         }
         if (start)
             _head = (_head + _buffer.Length - 1) % _buffer.Length;
-        _buffer[start ? _head : Index(_count)] = batch;
+        _buffer[start ? _head : Index(_count)] = new Entry(batch);
         _count++;
         _mass = mass;
     }
@@ -122,29 +140,36 @@ internal sealed class BatchQueue
     private int Index(int offset) => (_head + offset) % _buffer.Length;
     private int EndIndex(bool start, int offset) => Index(start ? offset : _count - 1 - offset);
 
-    private WaveBatch[] Snapshot(int capacity)
+    private Entry[] CopyBuffer(int capacity)
     {
-        var snapshot = new WaveBatch[capacity];
+        var copy = new Entry[capacity];
         for (int offset = 0; offset < _count; offset++)
-            snapshot[offset] = _buffer[Index(offset)]!;
-        return snapshot;
+            copy[offset] = _buffer[Index(offset)];
+        return copy;
     }
 
-    private void Remove(bool start, int wholeBeforeLast, WaveBatch last, double fromLast)
+    private void Remove(bool start, int wholeBeforeLast, BatchMixing.Sum remainder, BatchMixing.Sum fromLast)
     {
         for (int offset = 0; offset < wholeBeforeLast; offset++)
         {
             int index = EndIndex(start, offset);
-            _mass.Add(-_buffer[index]!.Mass);
-            _buffer[index] = null;
+            _mass.Subtract(_buffer[index].Mass);
+            _buffer[index] = default;
         }
 
         int lastIndex = EndIndex(start, wholeBeforeLast);
-        bool removeLast = fromLast == last.Mass;
-        double remainder = last.Mass - fromLast;
-        _buffer[lastIndex] = removeLast ? null : last with { Mass = remainder };
-        _mass.Add(-last.Mass);
-        _mass.Add(remainder);
+        bool removeLast = remainder.Value <= 0;
+        if (removeLast)
+        {
+            _mass.Subtract(_buffer[lastIndex].Mass);
+            _buffer[lastIndex] = default;
+        }
+        else
+        {
+            _mass.Subtract(fromLast);
+            _buffer[lastIndex].Mass = remainder;
+        }
+
         int removed = wholeBeforeLast + (removeLast ? 1 : 0);
         if (start)
             _head = Index(removed);
@@ -172,5 +197,19 @@ internal sealed class BatchQueue
             if (!first.Fractions.ContainsKey(id))
                 difference = Math.Max(difference, fraction);
         return difference;
+    }
+
+    private struct Entry
+    {
+        internal WaveFluid Fluid;
+        internal BatchMixing.Sum Mass;
+
+        internal Entry(WaveBatch batch)
+        {
+            Fluid = batch.Fluid;
+            Mass.Add(batch.Mass);
+        }
+
+        internal readonly WaveBatch Batch => new(Fluid, Mass.Value);
     }
 }

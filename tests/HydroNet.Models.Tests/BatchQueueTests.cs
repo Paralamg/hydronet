@@ -73,6 +73,43 @@ public class BatchQueueTests
         Assert.That(queue.Mass, Is.EqualTo(7));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void TakeLargeBatchPreservesSmallNeighbor(bool start)
+    {
+        var large = new WaveBatch(new(A, 300), 1e6);
+        var small = new WaveBatch(new(B, 310), 1e-11);
+        WaveBatch[] initial = start ? [large, small] : [small, large];
+        var queue = new BatchQueue(Model, new(), initial);
+
+        Assert.That(queue.Take(start, 1e6), Is.SameAs(large.Fluid));
+        Assert.That(queue.Mass, Is.EqualTo(small.Mass));
+        Assert.That(queue.Items.Single(), Is.EqualTo(small));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void SmallTransfersAccumulateAcrossCopyAndGrowth(bool start)
+    {
+        var fluid = new WaveFluid(A, 300);
+        var queue = new BatchQueue(Model, new(0, 0), [new(fluid, 1e6)]);
+        for (int index = 0; index < 10; index++)
+            queue.Add(start, new(fluid, 1e-11));
+
+        queue = queue.Copy();
+        for (int index = 0; index < 8; index++)
+            queue.Add(!start, new(new(B, 310 + index), 1));
+
+        Assert.That(queue.Take(start, 1e6), Is.SameAs(fluid));
+        var small = start ? queue.Items.First() : queue.Items.Last();
+        Assert.That(small.Mass, Is.EqualTo(1e-10).Within(1e-25));
+
+        queue = new BatchQueue(Model, new(), [new(fluid, 1e6)]);
+        for (int index = 0; index < 1000; index++)
+            Assert.That(queue.Take(start, 1e-11), Is.SameAs(fluid));
+        Assert.That(queue.Items.Single().Mass, Is.EqualTo(1e6 - 1e-8));
+    }
+
     private static WaveFluid Fluid(double fractionB, double temperature)
         => new(new OilMixture([(OilA, 1 - fractionB), (OilB, fractionB)]), temperature);
 }

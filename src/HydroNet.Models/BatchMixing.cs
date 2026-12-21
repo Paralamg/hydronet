@@ -51,6 +51,12 @@ internal static class BatchMixing
 
         internal readonly double Value => _sum + _correction;
 
+        internal void Subtract(Sum other)
+        {
+            Add(-other._sum);
+            Add(-other._correction);
+        }
+
         internal void Add(double value)
         {
             double next = _sum + value;
