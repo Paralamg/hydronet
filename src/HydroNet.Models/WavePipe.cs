@@ -73,6 +73,7 @@ internal sealed partial class WavePipe : IRangedWaveArc, IWaveBatchArc
         RequireBuilt();
         if (_savedPressures?.Length != _pressures.Length || _savedFlows?.Length != _massFlowRates.Length)
             (_savedPressures, _savedFlows) = (new double[_pressures.Length], new double[_massFlowRates.Length]);
+        SaveBatchLayer();
         Array.Copy(_pressures, _savedPressures, _pressures.Length);
         Array.Copy(_massFlowRates, _savedFlows, _massFlowRates.Length);
     }
@@ -81,6 +82,7 @@ internal sealed partial class WavePipe : IRangedWaveArc, IWaveBatchArc
     {
         if (_savedPressures is null || _savedFlows is null)
             throw new InvalidOperationException("Слой волновой трубы не сохранён.");
+        RestoreBatchLayer();
         Array.Copy(_savedPressures, _pressures, _pressures.Length);
         Array.Copy(_savedFlows, _massFlowRates, _massFlowRates.Length);
         _isPrepared = false;
@@ -269,7 +271,7 @@ internal sealed partial class WavePipe : IRangedWaveArc, IWaveBatchArc
     private IFluidState CreateState(double pressure, WaveFluid? fluid = null)
     {
         if (fluid is null && _queue is not null)
-            fluid = BatchMixing.Blend(BatchModel, _queue.Items, byEnthalpy: false);
+            fluid = _queue.SingleFluid ?? BatchMixing.Blend(BatchModel, _queue.Items, byEnthalpy: false);
         var model = _pipe.InletFlow.PropertiesModel;
         var mixture = fluid?.Mixture ?? _pipe.InletFlow.Mixture;
         if (model is null || mixture is null)

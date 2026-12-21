@@ -13,6 +13,7 @@ internal sealed class StepFlows
     private readonly Dictionary<Node, int> _nodeIndices;
     private readonly bool[] _wave;
     private bool _captured;
+    private double _duration;
 
     /// <summary>Выделяет O(N + M) памяти для графа с N узлами и M дугами.</summary>
     /// <param name="graph">Граф с неизменным порядком узлов и дуг на время использования буферов.</param>
@@ -56,18 +57,13 @@ internal sealed class StepFlows
     public void Capture()
     {
         _captured = false;
-        Array.Clear(_previousBalance);
+        _duration = 0;
         for (int i = 0; i < _startRates.Length; i++)
         {
             var arc = Graph.Arcs[i];
             var model = arc.Model ?? throw new InvalidOperationException($"Дуга {arc.Id} не имеет модели.");
             _startRates[i] = model.InletFlow.MassFlowRate;
             _endRates[i] = model.OutletFlow.MassFlowRate;
-            if (arc.Start != arc.End || _startRates[i] != _endRates[i])
-            {
-                _previousBalance[_nodeIndices[arc.Start]].Add(-_startRates[i]);
-                _previousBalance[_nodeIndices[arc.End]].Add(_endRates[i]);
-            }
         }
 
         for (int i = 0; i < _externalRates.Length; i++)
@@ -75,7 +71,6 @@ internal sealed class StepFlows
             var node = Graph.Nodes[i];
             var model = node.Model ?? throw new InvalidOperationException($"Узел {node.Id} не имеет модели.");
             _externalRates[i] = model.CalcFlow.MassFlowRate;
-            _previousBalance[i].Add(_externalRates[i]);
         }
 
         _captured = true;
@@ -104,6 +99,26 @@ internal sealed class StepFlows
         }
 
         _captured = false;
+        _duration = dt;
+    }
+
+    // Однородной сети не требуется сборка баланса для узлового смешения.
+    internal void PrepareBalance(double dt)
+    {
+        if (_duration != dt)
+            throw new InvalidOperationException("Для этого шага нет завершённого интеграла расходов.");
+        Array.Clear(_previousBalance);
+        for (int i = 0; i < _startRates.Length; i++)
+        {
+            var arc = Graph.Arcs[i];
+            if (arc.Start != arc.End || _startRates[i] != _endRates[i])
+            {
+                _previousBalance[_nodeIndices[arc.Start]].Add(-_startRates[i]);
+                _previousBalance[_nodeIndices[arc.End]].Add(_endRates[i]);
+            }
+        }
+        for (int i = 0; i < _externalRates.Length; i++)
+            _previousBalance[i].Add(_externalRates[i]);
     }
 
     /// <summary>Признак волновой дуги по её индексу в графе.</summary>

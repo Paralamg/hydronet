@@ -22,6 +22,11 @@ internal sealed partial class WavePipe
     public WaveBatchProfile GetBatchProfile()
     {
         RequireBuilt();
+        if (_pendingProjection)
+        {
+            ProjectAcceptedLayer();
+            _pendingProjection = false;
+        }
         return _projection!.Snapshot(_queue!);
     }
 
@@ -114,6 +119,8 @@ internal sealed partial class WavePipe
 
     private void ProjectAcceptedLayer()
     {
+        if (_projection == _savedProjection)
+            _projection = new BatchProjection(_coordinates, _area);
         for (var i = 0; i < _densities.Length; i++)
             _densities[i] = CreateState((_pressures[i] + _pressures[i + 1]) / 2, _frozenFluids![i]).Density;
         _projection!.Update(_densities, _queue!, BatchModel);
@@ -149,6 +156,13 @@ internal sealed partial class WavePipe
             if (Math.Abs(old.Temperature - fluid.Temperature) <= _tolerance.Temperature &&
                 WithinTolerance(old.Mixture, fluid.Mixture) && WithinTolerance(fluid.Mixture, old.Mixture))
                 continue;
+            if (_frozenFluids == _savedFluids)
+            {
+                _frozenFluids = [.. _frozenFluids!];
+                _cellStates = [.. _cellStates];
+                _cellFriction = [.. _cellFriction];
+                _staticSources = [.. _staticSources];
+            }
             changed = true;
             _frozenFluids[i] = fluid;
             var state = CreateState((_pressures[i] + _pressures[i + 1]) / 2, fluid);
@@ -169,4 +183,113 @@ internal sealed partial class WavePipe
     private bool WithinTolerance(IFluidMixture a, IFluidMixture b) =>
         ReferenceEquals(a, b) || a.Fractions.All(pair =>
             Math.Abs(pair.Value - b.Fractions.GetValueOrDefault(pair.Key)) <= _tolerance.Fraction);
+
+    private BatchQueue? _savedQueue;
+    private BatchProjection? _savedProjection;
+    private WaveFluid[]? _savedFluids;
+    private IFluidState[] _savedStates = [];
+    private FrozenPipeFriction[] _savedFriction = [];
+    private double[] _savedStaticSources = [];
+    private BoxSegment? _savedBox;
+    private bool _pendingProjection;
+    private bool _savedPendingProjection;
+    private WaveFluid? _uniform;
+    private WaveFluid? _savedUniform;
+
+    // Проекция и массивы свойств отделяются от снимка только при первой записи.
+    private void SaveBatchLayer()
+    {
+        _savedQueue = _queue?.Copy();
+        _savedProjection = _projection;
+        _savedFluids = _frozenFluids;
+        _savedStates = _cellStates;
+        _savedFriction = _cellFriction;
+        _savedStaticSources = _staticSources;
+        _savedBox = _box;
+        _savedPendingProjection = _pendingProjection;
+        _savedUniform = _uniform;
+    }
+
+    private void RestoreBatchLayer()
+    {
+        _queue = _savedQueue?.Copy();
+        _projection = _savedProjection;
+        _frozenFluids = _savedFluids;
+        _cellStates = _savedStates;
+        _cellFriction = _savedFriction;
+        _staticSources = _savedStaticSources;
+        _box = _savedBox;
+        _pendingProjection = _savedPendingProjection;
+        _uniform = _savedUniform;
+    }
+
+    public (WaveFluid? Start, WaveFluid? End) Withdraw(double startMass, double endMass)
+    {
+        RequireBuilt();
+        CheckStock(startMass, endMass);
+        return (_queue!.Take(true, Math.Max(-startMass, 0)), _queue.Take(false, Math.Max(endMass, 0)));
+    }
+
+    private void CheckStock(double startMass, double endMass)
+    {
+        var left = Math.Max(-startMass, 0);
+        var right = Math.Max(endMass, 0);
+        if (!_queue!.CanWithdraw(left, right))
+            throw new InvalidOperationException($"Труба {_pipe.Id}: перенос {startMass:G17} и {endMass:G17} кг превышает запас {_queue.Mass:G17} кг.");
+    }
+
+    public void Inject(double startMass, double endMass, WaveFluid? start, WaveFluid? end)
+    {
+        RequireBuilt();
+        if (startMass > 0)
+        {
+            Guard.IsNotNull(start);
+            _queue!.Add(true, new(start, startMass));
+        }
+        if (endMass < 0)
+        {
+            Guard.IsNotNull(end);
+            _queue!.Add(false, new(end, -endMass));
+        }
+        if (!(_queue!.Mass > 0))
+            throw new InvalidOperationException($"Труба {_pipe.Id}: после переноса запас должен быть положительным.");
+    }
+
+    public WaveFluid? UniformFluid
+    {
+        get
+        {
+            if (_queue?.SingleFluid is not { } fluid)
+                return null;
+            if (!ReferenceEquals(_uniform, fluid))
+                foreach (var cell in _frozenFluids!)
+                    if (!ReferenceEquals(cell, fluid))
+                        return null;
+            return _uniform = fluid;
+        }
+    }
+
+    public void AdvanceUniform(double startMass, double endMass)
+    {
+        if (UniformFluid is null)
+            throw new InvalidOperationException($"Труба {_pipe.Id} заполнена неоднородно.");
+        CheckStock(startMass, endMass);
+        _queue!.AdvanceSingle(startMass, endMass);
+        _pendingProjection = true;
+    }
+
+    public void RefreshBatchCells()
+    {
+        RequireBuilt();
+        // При неизменной однородной нефти давление влияет только на диагностику запаса.
+        if (UniformFluid is not null)
+        {
+            _pendingProjection = true;
+            return;
+        }
+        _uniform = null;
+        _pendingProjection = false;
+        ProjectAcceptedLayer();
+        UpdateFrozenCells();
+    }
 }

@@ -66,6 +66,20 @@ public class DynamicMixingTests
     }
 
     [Test]
+    public void ResidualOutflowUsesPreviousNodeFluid()
+    {
+        var graph = new Graph();
+        var source = ConsumerModel.FromPressure(1, Pressure);
+        source.CalcFlow = new Flow(Pressure, 0, 301, First).Bind(Properties);
+        graph.AddNode(source);
+        graph.AddNode(ConsumerModel.FromMassFlowRate(2, 1e-10, Pressure));
+        graph.AddArc(Pipe(1, 1e-10), 1, 2);
+        Mix(graph, null, null);
+        Assert.That(graph.Nodes[1].Model!.CalcFlow.Mixture, Is.SameAs(First));
+        Assert.That(source.CalcFlow.MassFlowRate, Is.Zero);
+    }
+
+    [Test]
     public void NoFeedKeepsState()
     {
         var graph = new Graph();

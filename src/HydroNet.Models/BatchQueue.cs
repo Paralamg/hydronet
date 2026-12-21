@@ -149,6 +149,18 @@ internal sealed class BatchQueue
         _mass = mass;
     }
 
+    internal WaveFluid? SingleFluid => _count == 1 ? _buffer[_head].Fluid : null;
+
+    internal void AdvanceSingle(double start, double end)
+    {
+        var mass = _mass;
+        mass.Add(start);
+        mass.Add(-end);
+        if (!double.IsFinite(mass.Value) || mass.Value <= 0)
+            throw new InvalidOperationException("После переноса запас должен быть конечным и положительным.");
+        _buffer[_head].Mass = _mass = mass;
+    }
+
     internal BatchQueue Copy() => new(this);
 
     private int Index(int offset) => (_head + offset) % _buffer.Length;

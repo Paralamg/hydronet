@@ -7,8 +7,9 @@ namespace HydroNet.Solvers.Transport;
 internal sealed class FlowOrientation
 {
     private FlowOrientation(Graph graph, int[] signs, List<int>[] incoming, List<int>[] outgoing,
-        double[] externalFlows, double[] arcRates, double[] supplyRates, double[] withdrawalRates)
+        double[] externalFlows, double[] arcRates, double[] supplyRates, double[] withdrawalRates, double[] tolerances)
     {
+        BalanceTolerances = tolerances;
         Graph = graph;
         Signs = signs;
         Incoming = incoming;
@@ -22,6 +23,8 @@ internal sealed class FlowOrientation
 
     /// <summary>Исходный граф с геометрическими концами дуг.</summary>
     public Graph Graph { get; }
+
+    internal IReadOnlyList<double> BalanceTolerances { get; }
 
     /// <summary>Знаки расходов в порядке <see cref="Network.Graph.Arcs"/> с нулём для исключённых дуг.</summary>
     public IReadOnlyList<int> Signs { get; }
@@ -74,6 +77,7 @@ internal sealed class FlowOrientation
         Guard.IsTrue(ReferenceEquals(graph, flows.Graph), nameof(flows));
         Guard.IsTrue(double.IsFinite(dt) && dt > 0, nameof(dt));
         Guard.IsTrue(double.IsFinite(tolerance) && tolerance > 0, nameof(tolerance));
+        flows.PrepareBalance(dt);
         return BuildCore(graph, 0, tolerance, flows, dt);
     }
 
@@ -149,6 +153,7 @@ internal sealed class FlowOrientation
         var externalFlows = new double[nodeCount];
         var supplyRates = new double[nodeCount];
         var withdrawalRates = new double[nodeCount];
+        var tolerances = new double[nodeCount];
         for (int i = 0; i < nodeCount; i++)
         {
             var node = graph.Nodes[i];
@@ -177,12 +182,13 @@ internal sealed class FlowOrientation
             double integratedTolerance = flows is null
                 ? tolerance
                 : 0.5 * tolerance + 0.5 * Math.Abs(flows.PreviousBalance(i));
+            tolerances[i] = integratedTolerance;
             balances[i].Check(node.Id, integratedTolerance);
-            if (incoming[i].Count == 0 && supplyRates[i] <= 0 && (outgoing[i].Count != 0 || withdrawalRates[i] > 0))
+            if (flows is null && incoming[i].Count == 0 && supplyRates[i] <= 0 && (outgoing[i].Count != 0 || withdrawalRates[i] > 0))
                 throw new InvalidOperationException($"Узел {node.Id} имеет массовый отток без притока.");
         }
 
-        return new FlowOrientation(graph, signs, incoming, outgoing, externalFlows, arcRates, supplyRates, withdrawalRates);
+        return new FlowOrientation(graph, signs, incoming, outgoing, externalFlows, arcRates, supplyRates, withdrawalRates, tolerances);
     }
 
     private static void AddSource(int nodeIndex, double rate, CompensatedSum[] supplies, CompensatedSum[] withdrawals)

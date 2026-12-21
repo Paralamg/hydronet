@@ -17,4 +17,25 @@ public interface IWaveBatchArc : IWaveArc
 
     /// <summary>Возвращает снимок за время O(числа сегментов + числа партий).</summary>
     WaveBatchProfile GetBatchProfile();
+
+    /// <summary>Снимает выходы до <see cref="Inject"/>. Обе массы в кг положительны от начала к концу.</summary>
+    (WaveFluid? Start, WaveFluid? End) Withdraw(double startMass, double endMass);
+
+    /// <summary>Добавляет входы после смешения в узлах. Обе массы в кг положительны от начала к концу.</summary>
+    void Inject(double startMass, double endMass, WaveFluid? start, WaveFluid? end);
+
+    /// <summary>После <see cref="Inject"/> обновляет свойства изменившихся ячеек для следующего шага.</summary>
+    void RefreshBatchCells();
+
+    /// <summary>Единственная партия при совпадении её свойств со всеми ячейками, иначе null.</summary>
+    WaveFluid? UniformFluid => null;
+
+    /// <summary>Перенос при однородной нефти <see cref="UniformFluid"/> в связной компоненте. Обе массы в кг положительны от начала к концу.</summary>
+    void AdvanceUniform(double startMass, double endMass)
+    {
+        var fluid = UniformFluid ?? throw new InvalidOperationException("Не задана однородная нефть.");
+        Withdraw(startMass, endMass);
+        Inject(startMass, endMass, fluid, fluid);
+        RefreshBatchCells();
+    }
 }

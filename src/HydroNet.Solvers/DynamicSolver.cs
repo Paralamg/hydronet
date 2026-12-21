@@ -3,6 +3,7 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
 using HydroNet.Solvers.Network;
+using HydroNet.Solvers.Transport;
 
 namespace HydroNet.Solvers;
 
@@ -45,6 +46,7 @@ public sealed class DynamicSolver
             : throw new ArgumentException($"Нет волновой дуги с партиями {arcId}.", nameof(arcId));
 
     private Graph? _graph;
+    private WaveTransport? _transport;
     private ComputationalNetwork? _network;
     private WaveTwoPort[] _waves = [];
     private ITwoPortArc[] _ports = [];
@@ -280,6 +282,7 @@ public sealed class DynamicSolver
         foreach (var wave in waves)
             wave.Wave.Activate();
         _batchWaves = batchWaves;
+        _transport = batchWaves.Count == 0 ? null : new WaveTransport(graph, batchWaves);
         _graph = graph;
         _network = network;
         _waves = [.. waves];
@@ -321,11 +324,15 @@ public sealed class DynamicSolver
     /// и волновых труб, не отсечённая закрытой задвижкой, по-прежнему недопустима. Внутренний шаг:
     /// <see cref="ITwoPortArc.BeginStep"/> всех двухполюсников (у волновых дуг — <see cref="IWaveArc.PrepareStep"/>
     /// или подготовка по диапазонам <see cref="IRangedWaveArc"/>); МГГ по представлению шага; <see cref="ITwoPortArc.CompleteStep"/>,
-    /// запись узлов графа и остальных дуг. После последнего <see cref="Time"/> += T и пересчитывается
+    /// запись узлов графа и остальных дуг. При наличии <see cref="IWaveBatchArc"/> по интегралам расходов
+    /// снимаются выходы труб, смешиваются притоки узлов и заполняются входы. Изменения свойств ячеек
+    /// действуют со следующего внутреннего шага. После последнего <see cref="Time"/> += T и пересчитывается
     /// <see cref="WaveSpeedWarnings"/>. Шаг атомарен: при исключении или отмене на любом внутреннем шаге принятые
     /// слои волновых труб, состояния двухполюсников (<see cref="IRestorableArc"/>), состояние сети, узлы и дуги графа
     /// и <see cref="Time"/> возвращаются к началу шага; режим закрытия задвижек остаётся заданным пользователем.
-    /// Затраты — m раз подготовка O(S) и итерации МГГ плюс снимок состояния O(N + M + S).
+    /// Затраты — m раз подготовка O(S), итерации МГГ и перенос партий плюс снимок состояния O(N + M + S + B),
+    /// где B — число партий во всех трубах. При неоднородном заполнении добавляются проекция O(S + B)
+    /// при фиксированном числе компонентов и решение узлового смешения с учётом циклов.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Шаг неконечен, неположителен или не кратен <see cref="TimeStep"/> или больше int.MaxValue внутренних шагов.</exception>
     /// <exception cref="ArgumentException">
@@ -382,11 +389,13 @@ public sealed class DynamicSolver
             for (var i = 0; i < count; i++)
             {
                 token.ThrowIfCancellationRequested();
+                _transport?.Capture();
                 _preparation!.BeginStep(inner, token);
                 _hydraulic.Solve(network, options, token, dynamicStep: true);
                 foreach (var port in _ports)
                     port.CompleteStep();
                 network.WriteResults();
+                _transport?.Complete(inner, options.FlowRateAccuracy, token);
             }
 
             warnings = CollectWarnings();
@@ -428,6 +437,7 @@ public sealed class DynamicSolver
 
     private void Reset()
     {
+        _transport = null;
         _batchWaves.Clear();
         _graph = null;
         _network = null;

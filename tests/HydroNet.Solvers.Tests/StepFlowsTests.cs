@@ -88,6 +88,18 @@ public class StepFlowsTests
     }
 
     [Test]
+    public void OrientationRequiresCompletedStepWithMatchingDuration()
+    {
+        var graph = OneNode();
+        var flows = new StepFlows(graph, new HashSet<long>());
+        flows.Capture();
+        Assert.Throws<InvalidOperationException>(() => FlowOrientation.BuildDynamic(graph, flows, 1, 1e-8));
+        flows.Complete(2);
+        Assert.Throws<InvalidOperationException>(() => FlowOrientation.BuildDynamic(graph, flows, 1, 1e-8));
+        Assert.DoesNotThrow(() => FlowOrientation.BuildDynamic(graph, flows, 2, 1e-8));
+    }
+
+    [Test]
     public void AllowsResidualFromAcceptedLayer()
     {
         var graph = OneNode();

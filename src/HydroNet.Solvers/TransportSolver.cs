@@ -96,7 +96,16 @@ public sealed class TransportSolver
             }
 
             if (supplies[i] is null && orientation.Incoming[i].Count == 0)
+            {
+                // У принятого слоя возможен отток в пределах невязки без численного притока.
+                // Для него используем прежний состав узла, не создавая фиктивную подачу.
+                if (dynamicMode && orientation.Outgoing[i].Count != 0)
+                {
+                    var previous = graph.Nodes[i].Model!.CalcFlow;
+                    Propagate(i, previous.Mixture is null ? fill : new InitialFill(previous.Mixture, previous.Temperature));
+                }
                 continue;
+            }
 
             var blend = dynamicMode ? DynamicMixing.Combine(_model, Inflows(i).ToList()) : mixing.Combine(Inputs(i));
             Propagate(i, blend);
@@ -173,7 +182,7 @@ public sealed class TransportSolver
                     outflow.Add(Math.Abs(orientation.ArcRates[a]));
 
             NodeMixing.CheckBalance(graph.Nodes[index].Id, Inputs(index), nodes[index]!.Value,
-                outflow.Value, tolerance);
+                outflow.Value, dynamicMode ? orientation.BalanceTolerances[index] : tolerance);
         }
 
         IEnumerable<(double Mass, IFluidState State, IFluidMixture Mixture)> Inputs(int index) =>
