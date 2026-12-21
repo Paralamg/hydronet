@@ -1,0 +1,221 @@
+using HydroNet.Abstractions.Models;
+using HydroNet.Abstractions.Solvers;
+using HydroNet.Fluids.Oil;
+using HydroNet.Models;
+using HydroNet.Network;
+using NUnit.Framework;
+using static HydroNet.Solvers.Tests.DynamicSolverTests;
+
+namespace HydroNet.Solvers.Tests;
+
+public class WaveBatchAcceptanceTests
+{
+    private const double Length = 2120;
+    private static readonly OilPassport Light = Oil with { BulkModulus = null };
+    private static readonly OilPassport Twin = Light with { Id = 2 };
+    private static readonly OilPassport Heavy = Twin with { Density = 960, Viscosity = new ViscosityData.Constant(.002) };
+
+    private static WaveFluid Pure(OilPassport passport) => new(new OilMixture([(passport, 1)]), Temperature);
+
+    private static double Speed(double rho) =>
+        Math.Sqrt(Wall.YoungModulus * Wall.Thickness / (rho * Diameter * (1 - Wall.PoissonRatio * Wall.PoissonRatio)));
+
+    private sealed class Line
+    {
+        public readonly DynamicSolver Solver = new(new HydraulicSolver());
+        public readonly PipeModel Pipe;
+        public readonly ProducerModel Left;
+        public readonly INodeModel Right;
+        public WaveBatchProfile Profile => Solver.GetBatchProfile(7);
+
+        public Line(double dx, double? rate = null, bool layered = false)
+        {
+            var a = layered ? Light with { Viscosity = new ViscosityData.Constant(.001) } : Light;
+            var b = layered ? Heavy : Twin;
+            var model = new OilPropertiesModel([a, b]);
+            var graph = new Graph();
+            Left = ProducerModel.FromPressure(1, Pin, Pure(a).Mixture, Temperature);
+            Right = rate.HasValue ? ConsumerModel.FromMassFlowRate(2, rate.Value)
+                : ProducerModel.FromPressure(2, Pin, Pure(a).Mixture, Temperature);
+            graph.AddNode(Left);
+            graph.AddNode(Right);
+            // Совмещаем границу нефтей с узлом волновой сетки при Δt = 1/210 с.
+            var half = Speed((Density + Heavy.Density) / 2) / 210;
+            var geometry = layered
+                ? new PipeGeometry(2 * half, Diameter, Roughness, half, [new ElevationPoint(0, 0), new ElevationPoint(2 * half, 2)])
+                : Horizontal(Length, dx);
+            Pipe = new PipeModel(7, geometry, PipeMode.Wave, Wall);
+            graph.AddArc(Pipe, 1, 2);
+            var initial = new Flow(Pin, rate ?? 0, Temperature, Left.Flow.Mixture).Bind(model);
+            Left.CalcFlow = Right.CalcFlow = Pipe.InletFlow = Pipe.OutletFlow = initial;
+            new HydraulicSolver().Solve(graph, Tight);
+            Solver.Initialize(graph, new()
+            {
+                MaxSegmentLength = dx, Hydraulic = Tight, WaveSpeedTolerance = 0,
+                InitialBatches = new Dictionary<long, WaveFill>
+                {
+                    [7] = new(WaveFillUnit.LengthFraction, layered
+                        ? [new(Pure(a), .5), new(Pure(b), .5)] : [new(Pure(b), 1)])
+                }
+            });
+        }
+    }
+
+    private sealed class Balance(Line line)
+    {
+        private readonly double[] _expected = [Density * Area * Length, 0, Density * Area * Length];
+        private double _scale = Density * Area * Length;
+        private int _steps;
+        private double _max, _time;
+
+        public void Advance()
+        {
+            var pipe = line.Pipe;
+            var dt = line.Solver.TimeStep;
+            var left = pipe.InletFlow.MassFlowRate;
+            var right = pipe.OutletFlow.MassFlowRate;
+            line.Solver.Step(dt, Tight);
+            _steps++;
+            var profile = line.Profile;
+            void Account(double mass, Flow port)
+            {
+                _scale += Math.Abs(mass);
+                _expected[0] += mass;
+                for (int id = 1; id <= 2; id++)
+                    _expected[id] += mass * port.Mixture!.Fractions.GetValueOrDefault(id);
+            }
+
+            Assert.That(line.Left.CalcFlow.MassFlowRate, Is.EqualTo(pipe.InletFlow.MassFlowRate).Within(1e-10));
+            Assert.That(line.Right.CalcFlow.MassFlowRate, Is.EqualTo(-pipe.OutletFlow.MassFlowRate).Within(1e-10));
+            Account(dt * (left + line.Left.CalcFlow.MassFlowRate) / 2, pipe.InletFlow);
+            Account(dt * (-right + line.Right.CalcFlow.MassFlowRate) / 2, pipe.OutletFlow);
+            var roundoff = 64 * Math.ScaleB(1, -52) * (_steps + 1) * Math.Max(1, _scale);
+            for (int id = 0; id <= 2; id++)
+            {
+                var stored = profile.Batches.Sum(x => x.Batch.Mass *
+                    (id == 0 ? 1 : x.Batch.Fluid.Mixture.Fractions.GetValueOrDefault(id)));
+                Assert.That(stored, Is.EqualTo(_expected[id]).Within(roundoff), $"step {_steps}, passport {id}");
+            }
+            // Для несжимаемой нефти в фиксированном объёме Mh постоянно.
+            var capacity = Density * Area * Length;
+            Assert.That(profile.HydraulicMass, Is.EqualTo(capacity).Within(roundoff));
+            Assert.That(profile.RelativeMassError,
+                Is.EqualTo(Math.Abs(_expected[0] - capacity) / capacity).Within(roundoff / capacity));
+            if (profile.RelativeMassError > _max)
+                (_max, _time) = (profile.RelativeMassError, line.Solver.Time);
+        }
+
+        public void Check(double limit)
+        {
+            TestContext.Out.WriteLine($"{TestContext.CurrentContext.Test.Name} max={_max:R} at {_time:R} s, final={line.Profile.RelativeMassError:R}");
+            Assert.That(_max, Is.LessThanOrEqualTo(limit));
+        }
+    }
+
+    [TestCase(530, 0)]
+    [TestCase(265, 0)]
+    [TestCase(530, .0625)]
+    [TestCase(265, .0625)]
+    public void FrontArrival(double dx, double offset)
+    {
+        var velocity = Length / (212 + offset);
+        var line = new Line(dx, velocity * Density * Area);
+        var balance = new Balance(line);
+        var dt = line.Solver.TimeStep;
+        Assert.That(dt, Is.EqualTo(dx == 530 ? .25 : .125));
+        var mixed = 0;
+        double? arrival = null;
+        while (line.Solver.Time < Length / velocity + 2 * dt)
+        {
+            balance.Advance();
+            var fraction = line.Pipe.OutletFlow.Mixture!.Fractions.GetValueOrDefault(1L);
+            if (fraction > 1e-9)
+            {
+                arrival ??= line.Solver.Time - dt;
+                if (fraction < 1 - 1e-9)
+                    mixed++;
+            }
+        }
+        Assert.That(arrival, Is.EqualTo(Length / velocity).Within(dt));
+        Assert.That(mixed, Is.EqualTo(offset == 0 ? 0 : 1));
+        Assert.That(line.Pipe.OutletFlow.Mixture!.Fractions[1], Is.EqualTo(1));
+        balance.Check(1e-12);
+    }
+
+    [TestCase(530)]
+    [TestCase(265)]
+    public void TwoFeeds(double dx)
+    {
+        var line = new Line(dx);
+        var balance = new Balance(line);
+        var mass = line.Profile.Batches.Single().Batch.Mass;
+        line.Left.SetBoundary(Pin + 1e5);
+        ((ProducerModel)line.Right).SetBoundary(Pin + 1e5);
+        while (line.Solver.Time < .5)
+        {
+            balance.Advance();
+            Assert.That(line.Profile.Batches, Has.Count.EqualTo(3));
+            Assert.That(line.Profile.Batches[1].Batch.Mass, Is.EqualTo(mass));
+        }
+        balance.Check(1.2 * 2.402058e-5);
+    }
+
+    [TestCase(530)]
+    [TestCase(265)]
+    public void TwoWithdrawals(double dx)
+    {
+        var line = new Line(dx);
+        var balance = new Balance(line);
+        line.Left.SetBoundary(Pin - 1e5);
+        ((ProducerModel)line.Right).SetBoundary(Pin - 1e5);
+        while (line.Solver.Time < .5)
+        {
+            var mass = line.Profile.Batches.Single().Batch.Mass;
+            balance.Advance();
+            Assert.That(line.Pipe.InletFlow.MassFlowRate, Is.Negative);
+            Assert.That(line.Pipe.OutletFlow.MassFlowRate, Is.Positive);
+            Assert.That(line.Profile.Batches.Single().Batch.Mass, Is.LessThan(mass));
+        }
+        balance.Check(1.2 * 2.402058e-5);
+    }
+
+    [TestCase(530)]
+    [TestCase(265)]
+    public void Reverse(double dx)
+    {
+        var line = new Line(dx);
+        var balance = new Balance(line);
+        line.Left.SetBoundary(Pin + 1e5);
+        while (line.Solver.Time < .5)
+            balance.Advance();
+        var front = line.Profile.Batches[0].End;
+        line.Left.SetBoundary(Pin - 1e5);
+        while (line.Solver.Time < 1)
+            balance.Advance();
+        Assert.That(line.Profile.Batches[0].End, Is.LessThan(front));
+        balance.Check(1.2 * 1.201019e-5);
+    }
+
+    [Test]
+    public void LayeredHeadLoss()
+    {
+        const double rate = 200;
+        var line = new Line(Speed((Density + Heavy.Density) / 2) / 210, rate, true);
+        double Drop() => line.Pipe.InletFlow.Pressure - line.Pipe.OutletFlow.Pressure;
+        double Half(double nu, double rho) => 128 * nu * (Speed((Density + Heavy.Density) / 2) / 210) * rate / (Math.PI * Math.Pow(Diameter, 4)) + rho * 9.81;
+        var initial = Drop();
+        Assert.That(initial, Is.EqualTo(Half(.001, Density) + Half(.002, Heavy.Density)).Within(1e-4));
+        var grid = line.Solver.Grids.Single();
+        line.Solver.Step(1);
+        var warning = line.Solver.WaveSpeedWarnings.Single();
+        Assert.That(warning.FrozenWaveSpeed, Is.EqualTo(grid.WaveSpeed));
+        var mass = line.Profile.Batches.Sum(x => x.Batch.Mass);
+        var volume = line.Profile.Batches[0].Batch.Mass / Density + line.Profile.Batches[1].Batch.Mass / Heavy.Density;
+        Assert.That(warning.CurrentWaveSpeed, Is.EqualTo(Speed(mass / volume)).Within(1e-8));
+        line.Solver.Step(24);
+        Assert.That(line.Profile.Batches, Has.Count.EqualTo(1));
+        Assert.That(line.Profile.Batches.Single().Batch.Fluid.Mixture.Fractions[1], Is.EqualTo(1));
+        Assert.That(Drop(), Is.LessThan(initial));
+        Assert.That(line.Solver.Grids.Single(), Is.EqualTo(grid));
+    }
+}
