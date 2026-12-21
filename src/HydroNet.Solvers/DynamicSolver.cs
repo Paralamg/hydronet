@@ -147,6 +147,8 @@ public sealed class DynamicSolver
         var batchWaves = new Dictionary<long, IWaveBatchArc>();
         var calculations = new object[graph.Arcs.Count];
         var maxWaveSpeed = 0.0;
+        var maxFrozenSpeed = 0.0;
+        var previousGrids = new List<(double TimeStep, double WaveSpeed)>();
         for (var i = 0; i < graph.Arcs.Count; i++)
         {
             var arc = graph.Arcs[i];
@@ -170,7 +172,12 @@ public sealed class DynamicSolver
                     var fallback = flow.Mixture is null ? null : new WaveFluid(flow.Mixture, flow.Temperature);
                     batches.ConfigureBatches(options.InitialBatches.GetValueOrDefault(arc.Id), fallback, tolerance);
                 }
-                maxWaveSpeed = Math.Max(maxWaveSpeed, wave.EstimateWaveSpeed());
+                var speed = wave.EstimateWaveSpeed();
+                maxWaveSpeed = Math.Max(maxWaveSpeed, speed);
+                var previous = (wave as IWaveBatchArc)?.PreviousGrid;
+                if (previous is { } grid)
+                    previousGrids.Add(grid);
+                maxFrozenSpeed = Math.Max(maxFrozenSpeed, previous?.WaveSpeed ?? speed);
             }
             else if (calculation is ITwoPortArc and not IRestorableArc)
                 throw new ArgumentException(
@@ -185,6 +192,15 @@ public sealed class DynamicSolver
                 throw new ArgumentException($"Нет волновой дуги с партиями {id}.", nameof(options));
         }
         var timeStep = maxWaveSpeed > 0 ? chooseTimeStep(maxWaveSpeed) : 1;
+        if (previousGrids.Count > 0)
+        {
+            var frozenStep = chooseTimeStep(maxFrozenSpeed);
+            if (previousGrids.All(grid => grid.TimeStep == frozenStep))
+                timeStep = frozenStep;
+            // The new step may coincide with a previous grid whose frozen speed is higher.
+            else if (previousGrids.Any(grid => grid.TimeStep == timeStep && chooseTimeStep(grid.WaveSpeed) < timeStep))
+                timeStep = frozenStep;
+        }
 
         var grids = new List<WaveGrid>();
         var views = new Dictionary<long, ISegmentedArc>();
@@ -206,7 +222,7 @@ public sealed class DynamicSolver
             {
                 if (snapshot is not null)
                 {
-                    var steady = ComputationalNetwork.BuildSteady(graph, views);
+                    var steady = ComputationalNetwork.BuildSteady(graph, views, batchWaves);
                     _hydraulic.Solve(steady, options.Hydraulic, CancellationToken.None, writeSteadyResults: true);
                 }
                 foreach (var wave in batchWaves.Values)

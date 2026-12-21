@@ -324,7 +324,9 @@ internal sealed class ComputationalNetwork
     /// Стационарные представления дуг по Id, которые заменяют их стационарные расчётные трубы (например, сегменты
     /// волновой сетки для начального равновесия), или <see langword="null"/>.
     /// </param>
-    public static ComputationalNetwork BuildSteady(Graph graph, IReadOnlyDictionary<long, ISegmentedArc>? overrides = null)
+    /// <param name="batchWaves">Дуги с независимо проверенным заполнением волновых сегментов.</param>
+    public static ComputationalNetwork BuildSteady(Graph graph, IReadOnlyDictionary<long, ISegmentedArc>? overrides = null,
+        IReadOnlyDictionary<long, IWaveBatchArc>? batchWaves = null)
     {
         var network = Create(graph);
         foreach (var arc in graph.Arcs)
@@ -333,7 +335,7 @@ internal sealed class ComputationalNetwork
             var end = network._graphIndices[arc.End];
             var model = arc.Model!;
             if (overrides is not null && overrides.TryGetValue(arc.Id, out var view))
-                network.AddSegments(arc.Id, model, view, start, end, usesEndFluid: false);
+                network.AddSegments(arc.Id, model, view, start, end, usesEndFluid: batchWaves?.ContainsKey(arc.Id) != true);
             else if (PipeCalculations.For(model, CalculationKind.Steady) is ISegmentedArc pipe)
                 network.AddSegments(arc.Id, model, pipe, start, end);
             else

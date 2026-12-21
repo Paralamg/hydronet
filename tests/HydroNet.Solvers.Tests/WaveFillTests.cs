@@ -102,6 +102,38 @@ public class WaveFillTests
     }
 
     [Test]
+    public void OrdinaryOverrideStillValidatesEndFluids()
+    {
+        var (graph, pipe, _) = Line();
+        pipe.OutletFlow = pipe.OutletFlow with { Mixture = B.Mixture };
+        var wave = pipe.NewWave();
+        wave.Build(.1);
+        var views = new Dictionary<long, ISegmentedArc> { [7] = wave.SteadyView };
+        var network = Network.ComputationalNetwork.BuildSteady(graph, views);
+        Assert.Throws<ArgumentException>(() =>
+            new HydraulicSolver().Solve(network, Tight, CancellationToken.None, writeSteadyResults: true));
+    }
+
+    [Test]
+    public void ChangedStepUsesCurrentSpeed()
+    {
+        var (graph, pipe, solver) = Line(300);
+        var options = Options(WaveFillUnit.Mass, 1, 3);
+        solver.Initialize(graph, options);
+        var initial = solver.Grids.Single().WaveSpeed;
+        solver.Initialize(graph, options);
+        Assert.That(solver.Grids.Single().WaveSpeed, Is.EqualTo(initial));
+        var state = Model.CreateState(new OilMixture([(Oil, .25), (Heavy, .75)]), pipe.Pressures.Average(), Temperature);
+        var elastic = Diameter * (1 - Wall.PoissonRatio * Wall.PoissonRatio) / (Wall.YoungModulus * Wall.Thickness);
+        var expected = 1 / Math.Sqrt(state.Density * (state.DensityPressureDerivative / state.Density + elastic));
+        Assert.That(expected, Is.Not.EqualTo(initial));
+        var limit = (expected + initial) / 10;
+        solver.Initialize(graph, options with { MaxSegmentLength = limit });
+        Assert.That(solver.Grids.Single().WaveSpeed, Is.EqualTo(expected).Within(1e-10));
+        Assert.That(solver.TimeStep, Is.EqualTo(WaveTimeStep.Choose(expected, limit).TimeStep));
+    }
+
+    [Test]
     public void RegridToBox()
     {
         var (graph, _, solver) = Line();

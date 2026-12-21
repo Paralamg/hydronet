@@ -171,14 +171,17 @@ internal sealed partial class WavePipe : IRangedWaveArc, IWaveBatchArc
         return ProfileTransfer.InSegment(_coordinates, values, cell, x);
     }
 
+    public (double TimeStep, double WaveSpeed)? PreviousGrid =>
+        _pipe.WaveSource is { } source && source != this ? (source._timeStep, source._waveSpeed) : null;
+
     /// <inheritdoc/>
     /// <remarks>Температура и состав усредняются по массам партий. Затраты O(n) по точкам профиля.</remarks>
     public double EstimateWaveSpeed()
     {
         _pipe.RequireProfile();
-        // The wave speed is frozen with the active grid, so the same step rebuilds the same grid.
-        if (_pipe.WaveSource is { } source && source != this)
-            return source._waveSpeed;
+        // Direct clients without batch configuration use the active grid to recover its step.
+        if (_queue is null && PreviousGrid is { } previous)
+            return previous.WaveSpeed;
         var pressures = _pipe.ProfilePressures;
         return WaveSpeed.Compute(CreateState(pressures.Average()), _diameter, _pipe.Wall);
     }
@@ -189,7 +192,8 @@ internal sealed partial class WavePipe : IRangedWaveArc, IWaveBatchArc
     {
         if (!double.IsFinite(timeStep) || timeStep <= 0)
             throw new ArgumentOutOfRangeException(nameof(timeStep), timeStep, "Шаг по времени должен быть положительным и конечным.");
-        var waveSpeed = EstimateWaveSpeed();
+        var waveSpeed = PreviousGrid is { } previous && previous.TimeStep == timeStep
+            ? previous.WaveSpeed : EstimateWaveSpeed();
         var layout = WaveGridLayout.Create(_pipe.Length, waveSpeed, timeStep);
         var cells = layout.CharacteristicSegments;
         var boxLength = cells == 0 ? _pipe.Length : layout.RemainderLength;
