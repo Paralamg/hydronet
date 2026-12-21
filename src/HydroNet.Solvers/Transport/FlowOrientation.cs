@@ -130,6 +130,10 @@ internal sealed class FlowOrientation
                 }
             }
 
+            if (flows is not null && double.IsFinite(rate) && double.IsFinite(endRate) && rate != endRate)
+                throw new InvalidOperationException(
+                    $"Для дуги {arc.Id} без модели партий перенос неоднородной среды при изменении запаса " +
+                    $"не поддерживается. Средние расходы на концах равны {rate:G17} и {endRate:G17} кг/с.");
             if (!double.IsFinite(rate) || rate != endRate)
                 throw new InvalidOperationException($"Для дуги {arc.Id} требуются равные конечные массовые расходы на обоих концах.");
 

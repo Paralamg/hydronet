@@ -41,12 +41,30 @@ public class HomogeneousBatchTests
         Assert.That(source.CalcFlow, Is.EqualTo(accepted));
         solver.Step(1);
 
+        Assert.That(source.CalcFlow.State.Density, Is.GreaterThan(Density));
         var profile = solver.GetBatchProfile(7);
         Assert.That(profile.Batches, Has.Count.EqualTo(2));
         Assert.That(profile.Batches[0].Batch.Mass, Is.Positive);
         Assert.That(profile.Batches[0].Batch.Fluid.Mixture, Is.SameAs(HeavyMixture));
         Assert.That(profile.Batches[0].Batch.Fluid.Temperature, Is.EqualTo(Temperature + 1));
         Assert.That(profile.Batches[1].Batch.Fluid.Mixture, Is.SameAs(initial));
+    }
+
+    [Test]
+    public void IncompatibleDestinationNodeRollsBackStep()
+    {
+        var (solver, source) = CreateLine();
+        source.CalcFlow = source.CalcFlow.Bind(Properties);
+        var before = source.CalcFlow;
+        var batches = solver.GetBatchProfile(7).Batches;
+        source.SetSupply(HeavyMixture, Temperature);
+
+        Assert.Catch<ArgumentException>(() => solver.Step(solver.TimeStep));
+
+        Assert.That(solver.Time, Is.Zero);
+        Assert.That(source.CalcFlow, Is.EqualTo(before));
+        Assert.That(source.CalcFlow.PropertiesModel, Is.SameAs(Properties));
+        Assert.That(solver.GetBatchProfile(7).Batches, Is.EqualTo(batches));
     }
 
     [Test]
@@ -111,6 +129,8 @@ public class HomogeneousBatchTests
         graph.AddArc(pipe, 1, 2);
         Bind(graph);
         new HydraulicSolver().Solve(graph, Tight);
+        foreach (var node in graph.Nodes)
+            node.Model!.CalcFlow = node.Model.CalcFlow.Bind(model);
         pipe.InletFlow = pipe.InletFlow.Bind(model);
         pipe.OutletFlow = pipe.OutletFlow.Bind(model);
         var solver = new DynamicSolver(new HydraulicSolver());

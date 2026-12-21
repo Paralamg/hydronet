@@ -132,8 +132,7 @@ public sealed class TransportSolver
         return new TransportResult(unfed);
 
         Flow Publish(Flow current, Flow transported) => dynamicMode
-            ? new Flow(current.Pressure, current.MassFlowRate, transported.Temperature, transported.Mixture)
-                .Bind(current.PropertiesModel ?? _model)
+            ? PublishDynamic(current, transported, _model)
             : transported;
 
         bool IsLoop(int a) => graph.Arcs[a].Start == graph.Arcs[a].End;
@@ -201,6 +200,14 @@ public sealed class TransportSolver
                 yield return exits[a];
             }
         }
+    }
+
+    internal static Flow PublishDynamic(Flow current, Flow transported, IFluidPropertiesModel networkModel)
+    {
+        var destination = current.PropertiesModel ?? networkModel;
+        destination.Validate(transported.Mixture!);
+        return new Flow(current.Pressure, current.MassFlowRate, transported.Temperature, transported.Mixture)
+            .Bind(destination);
     }
 
     internal static bool SameComposition(IFluidMixture entry, IFluidMixture exit) =>

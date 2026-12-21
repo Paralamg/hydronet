@@ -23,6 +23,7 @@ public class WaveBatchAcceptanceTests
     private sealed class Line
     {
         public readonly DynamicSolver Solver = new(new HydraulicSolver());
+        public readonly Graph Graph = new();
         public readonly PipeModel Pipe;
         public readonly ProducerModel Left;
         public readonly INodeModel Right;
@@ -33,23 +34,22 @@ public class WaveBatchAcceptanceTests
             var a = layered ? Light with { Viscosity = new ViscosityData.Constant(.001) } : Light;
             var b = layered ? Heavy : Twin;
             var model = new OilPropertiesModel([a, b]);
-            var graph = new Graph();
             Left = ProducerModel.FromPressure(1, Pin, Pure(a).Mixture, Temperature);
             Right = rate.HasValue ? ConsumerModel.FromMassFlowRate(2, rate.Value)
                 : ProducerModel.FromPressure(2, Pin, Pure(a).Mixture, Temperature);
-            graph.AddNode(Left);
-            graph.AddNode(Right);
+            Graph.AddNode(Left);
+            Graph.AddNode(Right);
             // Совмещаем границу нефтей с узлом волновой сетки при Δt = 1/210 с.
             var half = Speed((Density + Heavy.Density) / 2) / 210;
             var geometry = layered
                 ? new PipeGeometry(2 * half, Diameter, Roughness, half, [new ElevationPoint(0, 0), new ElevationPoint(2 * half, 2)])
                 : Horizontal(Length, dx);
             Pipe = new PipeModel(7, geometry, PipeMode.Wave, Wall);
-            graph.AddArc(Pipe, 1, 2);
+            Graph.AddArc(Pipe, 1, 2);
             var initial = new Flow(Pin, rate ?? 0, Temperature, Left.Flow.Mixture).Bind(model);
             Left.CalcFlow = Right.CalcFlow = Pipe.InletFlow = Pipe.OutletFlow = initial;
-            new HydraulicSolver().Solve(graph, Tight);
-            Solver.Initialize(graph, new()
+            new HydraulicSolver().Solve(Graph, Tight);
+            Solver.Initialize(Graph, new()
             {
                 MaxSegmentLength = dx, Hydraulic = Tight, WaveSpeedTolerance = 0,
                 InitialBatches = new Dictionary<long, WaveFill>
@@ -220,6 +220,46 @@ public class WaveBatchAcceptanceTests
             balance.Advance();
         Assert.That(line.Profile.Batches[0].End, Is.LessThan(front));
         balance.Check(1.2 * 1.201019e-5);
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    public void StationaryFrontSurvivesInitialization(int refinement)
+    {
+        var half = Speed((Density + Heavy.Density) / 2) / 210;
+        var line = new Line(half, 0, true);
+        var before = line.Profile;
+        var dt = line.Solver.TimeStep;
+
+        line.Solver.Initialize(line.Graph, new() { MaxSegmentLength = half / refinement });
+
+        Assert.That(line.Solver.TimeStep, Is.EqualTo(dt / refinement));
+        Assert.That(line.Profile.Batches.Select(x => x.Batch), Is.EqualTo(before.Batches.Select(x => x.Batch)));
+        Assert.That(line.Profile.Batches[0].End, Is.EqualTo(half).Within(1e-11));
+        Assert.That(line.Profile.HydraulicMass, Is.EqualTo(before.HydraulicMass).Within(1e-10));
+    }
+
+    [TestCase(1)]
+    [TestCase(1.4)]
+    public void MovingFrontAndNextLayerMatchUninterruptedRun(double factor)
+    {
+        var dx = factor * Speed((Density + Heavy.Density) / 2) / 210;
+        var line = new Line(dx, 200, true);
+        var clean = new Line(dx, 200, true);
+        var dt = line.Solver.TimeStep;
+        line.Solver.Step(dt, Tight);
+        clean.Solver.Step(dt, Tight);
+        var before = line.Profile;
+
+        var resumed = new DynamicSolver(new HydraulicSolver());
+        resumed.Initialize(line.Graph, new() { MaxSegmentLength = dx }, line.Solver.Time);
+        Assert.That(resumed.GetBatchProfile(7).Batches, Is.EqualTo(before.Batches));
+        Assert.That(resumed.GetBatchProfile(7).HydraulicMass, Is.EqualTo(before.HydraulicMass));
+        resumed.Step(dt, Tight);
+        clean.Solver.Step(dt, Tight);
+        Assert.That(Bits(line.Graph, resumed), Is.EqualTo(Bits(clean.Graph, clean.Solver)));
+        Assert.That(resumed.GetBatchProfile(7).Batches[0].End, Is.EqualTo(clean.Profile.Batches[0].End));
+        Assert.That(line.Profile.Batches, Is.EqualTo(before.Batches));
     }
 
     [Test]

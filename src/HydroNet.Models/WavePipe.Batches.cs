@@ -99,6 +99,28 @@ internal sealed partial class WavePipe
             _initial.Select((batch, i) => batch with { Mass = masses[i] }).ToArray());
     }
 
+    // У принятого слоя проекция и замороженные свойства могут отличаться из-за допуска
+    // и запаздывания на шаг. Повторное вычисление изменило бы и фронты, и следующий шаг.
+    private bool TryCopyBatchCells(double timeStep, double[] coordinates)
+    {
+        if (_queue is null || _initial is not null || _pipe.WaveSource is not { } source ||
+            source._timeStep != timeStep || !ReferenceEquals(source._batchModel, BatchModel) ||
+            !coordinates.AsSpan().SequenceEqual(source._coordinates))
+            return false;
+
+        _projection = source._projection!.Copy();
+        _pendingProjection = source._pendingProjection;
+        _uniform = source._uniform;
+        _densities = [.. source._densities];
+        _frozenFluids = [.. source._frozenFluids!];
+        _cellStates = [.. source._cellStates];
+        _cellFriction = [.. source._cellFriction];
+        _staticSources = [.. source._staticSources];
+        _cellLength = source._cellLength;
+        _box = source._box;
+        return true;
+    }
+
     private void PrepareBatchCells(double[] coordinates, double[] pressures)
     {
         if (_queue is null)
@@ -114,7 +136,32 @@ internal sealed partial class WavePipe
                 _densities[i] = CreateState((pressures[i] + pressures[i + 1]) / 2, average).Density;
         }
         _projection.Update(_densities, _queue, BatchModel);
+        if (_initial is null)
+            RefineProjection(pressures);
         _frozenFluids = [.. _projection.Cells];
+    }
+
+    // На новой сетке массы партий и давления уже заданы. Согласуем плотности ячеек
+    // с их составом независимо от допуска на слияние партий при последующем переносе.
+    private void RefineProjection(double[] pressures)
+    {
+        const int maxPasses = 64;
+        for (var pass = 0; pass < maxPasses; pass++)
+        {
+            double change = 0;
+            for (var i = 0; i < _densities.Length; i++)
+            {
+                var pressure = (pressures[i] + pressures[i + 1]) / 2;
+                var density = CreateState(pressure, _projection!.Cells[i]).Density;
+                change = Math.Max(change, Math.Abs(density - _densities[i]) / _densities[i]);
+                _densities[i] = density;
+            }
+            _projection!.Update(_densities, _queue!, BatchModel);
+            if (change <= 1e-13)
+                return;
+        }
+        throw new InvalidOperationException(
+            $"Не согласованы плотности и состав ячеек трубы {_pipe.Id} за {maxPasses} проходов.");
     }
 
     private void ProjectAcceptedLayer()
@@ -129,21 +176,20 @@ internal sealed partial class WavePipe
     public void FinishInitialization()
     {
         RequireBuilt();
+        if (_initial is null)
+            return;
         ProjectAcceptedLayer();
-        if (_initial is not null)
+        var scale = _projection!.MassAt(_pipe.Length) / _initial.Sum(b => b.Mass);
+        var batches = new WaveBatch[_initial.Length];
+        for (var i = 0; i < batches.Length; i++)
         {
-            var scale = _projection!.MassAt(_pipe.Length) / _initial.Sum(b => b.Mass);
-            var batches = new WaveBatch[_initial.Length];
-            for (var i = 0; i < batches.Length; i++)
-            {
-                var mass = _boundaries is null ? _initial[i].Mass * scale
-                    : _projection.MassAt(_boundaries[i]) - _projection.MassAt(i == 0 ? 0 : _boundaries[i - 1]);
-                batches[i] = new WaveBatch(_initial[i].Fluid, mass);
-            }
-            _queue = new BatchQueue(BatchModel, _tolerance, batches);
-            _projection.Update(_densities, _queue, BatchModel);
+            var mass = _boundaries is null ? _initial[i].Mass * scale
+                : _projection.MassAt(_boundaries[i]) - _projection.MassAt(i == 0 ? 0 : _boundaries[i - 1]);
+            batches[i] = new WaveBatch(_initial[i].Fluid, mass);
         }
-        RequiresSteadyRefresh = UpdateFrozenCells() && _initial is not null;
+        _queue = new BatchQueue(BatchModel, _tolerance, batches);
+        _projection.Update(_densities, _queue, BatchModel);
+        RequiresSteadyRefresh = UpdateFrozenCells();
     }
 
     private bool UpdateFrozenCells()

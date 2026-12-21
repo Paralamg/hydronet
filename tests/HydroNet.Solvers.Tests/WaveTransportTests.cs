@@ -16,9 +16,11 @@ public class WaveTransportTests
     private static readonly OilPropertiesModel Model = new([Oil, Heavy]);
     private static readonly WaveFluid B = new(new OilMixture([(Heavy, 1)]), Temperature);
 
-    private static DynamicSolver Chain(bool reverse)
+    private static DynamicSolver Chain(bool reverse) => Chain(reverse, out _);
+
+    private static DynamicSolver Chain(bool reverse, out Graph graph)
     {
-        var graph = new Graph();
+        graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
         graph.AddNode(new NodeModel(2, Pin));
         graph.AddNode(ConsumerModel.FromMassFlowRate(3, 10));
@@ -26,6 +28,8 @@ public class WaveTransportTests
         graph.AddArc(new PipeModel(8, Horizontal(800, 100), PipeMode.Wave, Wall), 2, 3);
         Bind(graph);
         new HydraulicSolver().Solve(graph, Tight);
+        foreach (var node in graph.Nodes)
+            node.Model!.CalcFlow = node.Model.CalcFlow.Bind(Model);
         foreach (var arc in graph.Arcs)
         {
             arc.Model!.InletFlow = arc.Model.InletFlow.Bind(Model);
@@ -72,6 +76,68 @@ public class WaveTransportTests
         var orientation = FlowOrientation.BuildDynamic(graph, flows, 1, 1e-12);
         new DynamicMixing(Model).Solve(orientation, [null], [null], 1e-12, default);
         Assert.That(pipe.OutletFlow.Mixture, Is.SameAs(Mix));
+    }
+
+    [Test]
+    public void IncompatibleWavePortRollsBackStep()
+    {
+        var solver = Chain(false, out var graph);
+        var pipe = graph.Arcs[0].Model!;
+        pipe.OutletFlow = pipe.OutletFlow.Bind(Properties);
+        var before = Bits(graph, solver);
+        var batches = solver.GetBatchProfile(7).Batches;
+
+        Assert.Catch<ArgumentException>(() => solver.Step(solver.TimeStep));
+
+        Assert.That(Bits(graph, solver), Is.EqualTo(before));
+        Assert.That(solver.GetBatchProfile(7).Batches, Is.EqualTo(batches));
+        Assert.That(pipe.OutletFlow.Mixture, Is.SameAs(Mix));
+        Assert.That(graph.Nodes[1].Model!.CalcFlow.Mixture, Is.SameAs(Mix));
+    }
+
+    [Test]
+    public void UnboundWavePortUsesNetworkModel()
+    {
+        var solver = Chain(false, out var graph);
+        var pipe = graph.Arcs[0].Model!;
+        var outlet = pipe.OutletFlow;
+        pipe.OutletFlow = new Flow(outlet.Pressure, outlet.MassFlowRate, Temperature, Mix);
+
+        solver.Step(solver.TimeStep);
+
+        Assert.That(pipe.OutletFlow.PropertiesModel, Is.SameAs(Model));
+        Assert.That(pipe.OutletFlow.State.Density, Is.GreaterThan(Density));
+    }
+
+    [Test]
+    public void EquivalentSupplyAllowsUniformStorageInTwoPort()
+    {
+        var (graph, _, box, valve) = TwoPort.BoxPipeTests.MixedLine(3);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var dt = solver.InitializeOnGeometryGrid(graph);
+        ((ProducerModel)graph.Nodes[0].Model!).SetSupply(new OilMixture([(Oil, 1)]), Temperature);
+        valve.ResistanceCoefficient = 4000;
+
+        solver.Step(dt, Tight);
+
+        Assert.That(box.InletFlow.MassFlowRate, Is.Not.EqualTo(box.OutletFlow.MassFlowRate));
+        Assert.That(solver.GetBatchProfile(7).Batches, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public void HeterogeneousStorageRequiresBatchModel()
+    {
+        var (graph, _, _, valve) = TwoPort.BoxPipeTests.MixedLine(3);
+        var solver = new DynamicSolver(new HydraulicSolver());
+        var dt = solver.InitializeOnGeometryGrid(graph);
+        ((ProducerModel)graph.Nodes[0].Model!).SetSupply(Mix, Temperature + 1);
+        valve.ResistanceCoefficient = 4000;
+        var before = Bits(graph, solver);
+
+        var error = Assert.Throws<InvalidOperationException>(() => solver.Step(dt, Tight));
+
+        Assert.That(error!.Message, Does.Contain("8").And.Contain("парти"));
+        Assert.That(Bits(graph, solver), Is.EqualTo(before));
     }
 
     [Test]

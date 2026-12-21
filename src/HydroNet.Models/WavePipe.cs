@@ -213,33 +213,36 @@ internal sealed partial class WavePipe : IRangedWaveArc, IWaveBatchArc
         var flows = ProfileTransfer.Linear(_pipe.ProfileCoordinateArray, _pipe.ProfilePointFlows, coordinates);
         var heights = ProfileTransfer.Linear(_pipe.Coordinates, _pipe.Heights, coordinates);
 
-        PrepareBatchCells(coordinates, pressures);
-        var states = new IFluidState[cells];
-        for (var k = 0; k < cells; k++)
-            states[k] = CreateState(0.5 * (pressures[k] + pressures[k + 1]), _frozenFluids?[k]);
-        BoxSegment? box = null;
-        if (hasBox)
+        if (!TryCopyBatchCells(timeStep, coordinates))
         {
-            var first = points - 2;
-            box = new BoxSegment(boxLength, _area, waveSpeed, CreateState(0.5 * (pressures[first] + pressures[first + 1]), _frozenFluids?[first]),
-                _diameter, _roughness, heights[first + 1] - heights[first], _resistanceMultiplier);
+            PrepareBatchCells(coordinates, pressures);
+            var states = new IFluidState[cells];
+            for (var k = 0; k < cells; k++)
+                states[k] = CreateState(0.5 * (pressures[k] + pressures[k + 1]), _frozenFluids?[k]);
+            BoxSegment? box = null;
+            if (hasBox)
+            {
+                var first = points - 2;
+                box = new BoxSegment(boxLength, _area, waveSpeed, CreateState(0.5 * (pressures[first] + pressures[first + 1]), _frozenFluids?[first]),
+                    _diameter, _roughness, heights[first + 1] - heights[first], _resistanceMultiplier);
+            }
+            _box = box;
+            _cellLength = layout.CellLength;
+            _cellStates = states;
+            _cellFriction = new FrozenPipeFriction[cells];
+            for (var k = 0; k < cells; k++)
+                _cellFriction[k] = new FrozenPipeFriction(states[k], _diameter, _cellLength, _roughness,
+                    heights[k + 1] - heights[k], _resistanceMultiplier);
+            _staticSources = new double[cells];
+            for (var k = 0; k < cells; k++)
+                _staticSources[k] = Source(k, 0).Value;
         }
 
         _timeStep = timeStep;
         _waveSpeed = waveSpeed;
         _cells = cells;
-        _cellLength = layout.CellLength;
-        _box = box;
         _coordinates = coordinates;
         _heights = heights;
-        _cellStates = states;
-        _cellFriction = new FrozenPipeFriction[cells];
-        for (var k = 0; k < cells; k++)
-            _cellFriction[k] = new FrozenPipeFriction(states[k], _diameter, _cellLength, _roughness,
-                heights[k + 1] - heights[k], _resistanceMultiplier);
-        _staticSources = new double[cells];
-        for (var k = 0; k < cells; k++)
-            _staticSources[k] = Source(k, 0).Value;
         (_startSources, _startSlopes) = (new double[cells], new double[cells]);
         (_endSources, _endSlopes) = (new double[cells], new double[cells]);
         _pressures = pressures;

@@ -28,6 +28,14 @@ internal sealed class BatchProjection
 
     public WaveFluid[] Cells { get; }
 
+    public BatchProjection Copy()
+    {
+        var copy = new BatchProjection(_coordinates, _area);
+        _hydraulicMass.CopyTo(copy._hydraulicMass, 0);
+        Cells.CopyTo(copy.Cells, 0);
+        return copy;
+    }
+
     public void Update(ReadOnlySpan<double> densities, BatchQueue queue, IFluidPropertiesModel model)
     {
         Guard.IsNotNull(queue);

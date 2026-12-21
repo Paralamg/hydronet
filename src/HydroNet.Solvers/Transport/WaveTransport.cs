@@ -1,3 +1,4 @@
+using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Network;
@@ -12,6 +13,7 @@ internal sealed class WaveTransport
     private readonly Flow?[] _start;
     private readonly Flow?[] _end;
     private readonly DynamicMixing _mixing;
+    private readonly IFluidPropertiesModel _model;
     private readonly bool _preservesFluid;
     private bool _uniformStep;
 
@@ -25,9 +27,9 @@ internal sealed class WaveTransport
         _start = new Flow?[graph.Arcs.Count];
         _end = new Flow?[graph.Arcs.Count];
         var first = _waves[0];
-        var model = graph.Arcs[first.Index].Model!.InletFlow.PropertiesModel!;
-        var fluid = first.Wave.GetBatchProfile().Batches[0].Batch.Fluid;
-        _mixing = new DynamicMixing(model, new InitialFill(fluid.Mixture, fluid.Temperature));
+        _model = graph.Arcs[first.Index].Model!.InletFlow.PropertiesModel!;
+        var fluid = first.Wave.UniformFluid ?? first.Wave.GetBatchProfile().Batches[0].Batch.Fluid;
+        _mixing = new DynamicMixing(_model, new InitialFill(fluid.Mixture, fluid.Temperature));
     }
 
     // В течение Step границы постоянны. Проверяем все потенциальные подачи, включая
@@ -108,14 +110,13 @@ internal sealed class WaveTransport
             token.ThrowIfCancellationRequested();
             var model = graph.Arcs[i].Model!;
             if (_start[i] is { } start)
-                model.InletFlow = model.InletFlow with { Mixture = start.Mixture, Temperature = start.Temperature };
+                model.InletFlow = TransportSolver.PublishDynamic(model.InletFlow, start, _model);
             if (_end[i] is { } end)
-                model.OutletFlow = model.OutletFlow with { Mixture = end.Mixture, Temperature = end.Temperature };
+                model.OutletFlow = TransportSolver.PublishDynamic(model.OutletFlow, end, _model);
         }
     }
 
     // Равенство на каждой дуге достаточно: независимые компоненты могут перекачивать разную нефть.
-    // Разные объекты даже с одинаковыми долями направляем на полную проверку каталогов.
     private bool IsUniform(bool allBoundaries)
     {
         var graph = _flows.Graph;
@@ -139,18 +140,30 @@ internal sealed class WaveTransport
             if (_flows.IsWave(i))
             {
                 if (_waves[waveIndex++].Wave.UniformFluid is not { } fluid ||
-                    fluid.Temperature != inlet.Temperature || !ReferenceEquals(fluid.Mixture, inlet.Mixture))
+                    fluid.Temperature != inlet.Temperature || !SameMixture(fluid.Mixture, inlet.Mixture))
                     return false;
             }
             else if (!allBoundaries && (_flows.StartMass[i] != 0 || _flows.EndMass[i] != 0) &&
                 (model.GetOutletTemperature(inlet.Temperature) != inlet.Temperature ||
-                 !ReferenceEquals(inlet.Mixture, model.GetOutletMixture(inlet.Mixture))))
+                 !SameMixture(inlet.Mixture, model.GetOutletMixture(inlet.Mixture))))
                 return false;
         }
         return true;
 
-        static bool Matches(Flow a, Flow b) =>
-            a.Temperature == b.Temperature && ReferenceEquals(a.Mixture, b.Mixture);
+        bool Matches(Flow a, Flow b) =>
+            a.Temperature == b.Temperature && SameMixture(a.Mixture, b.Mixture);
+    }
+
+    private bool SameMixture(IFluidMixture? a, IFluidMixture? b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a is null || b is null)
+            return false;
+        // Равенство идентификаторов и долей ещё не гарантирует совпадения паспортов.
+        _model.Validate(a);
+        _model.Validate(b);
+        return TransportSolver.SameComposition(a, b);
     }
 
     private static Flow? Exit(WaveFluid? fluid, Flow port, double rate) => fluid is null ? null :
