@@ -1,4 +1,5 @@
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Transport;
+
 
 namespace HydroNet.Abstractions.Models;
 

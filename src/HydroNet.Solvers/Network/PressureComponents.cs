@@ -1,4 +1,5 @@
 using CommunityToolkit.Diagnostics;
+using HydroNet.Solvers.Numerics;
 
 namespace HydroNet.Solvers.Network;
 

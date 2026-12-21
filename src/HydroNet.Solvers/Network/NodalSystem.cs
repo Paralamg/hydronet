@@ -1,5 +1,5 @@
 using CommunityToolkit.Diagnostics;
-using HydroNet.Abstractions.Solvers;
+using HydroNet.Abstractions.Pipes;
 using MathNet.Numerics.LinearAlgebra.Double;
 using MathNet.Numerics.LinearAlgebra.Storage;
 

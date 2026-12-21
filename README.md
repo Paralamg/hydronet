@@ -27,9 +27,12 @@ dotnet test tests/HydroNet.Solvers.Tests/HydroNet.Solvers.Tests.csproj --filter 
 ```csharp
 using System;
 using HydroNet.Fluids.Oil;
-using HydroNet.Models;
+using HydroNet.Models.Nodes;
+using HydroNet.Models.Pipes;
 using HydroNet.Network;
-using HydroNet.Solvers;
+using HydroNet.Solvers.Hydraulic;
+using HydroNet.Solvers.Initialization;
+using HydroNet.Solvers.Transport;
 
 var batch = new OilPassport(1, 1, 850, 1e6, null,
     new ViscosityData.Constant(1e-4), 2000, 260, 100);
@@ -54,8 +57,9 @@ Start with a graph that has a steady hydraulic profile, a wave pipe with arc ID 
 ```csharp
 using System;
 using System.Collections.Generic;
-using HydroNet.Abstractions.Solvers;
-using HydroNet.Solvers;
+using HydroNet.Abstractions.Waves;
+using HydroNet.Solvers.Dynamic;
+using HydroNet.Solvers.Hydraulic;
 
 var solver = new DynamicSolver(new HydraulicSolver());
 solver.Initialize(graph, new WaveOptions
@@ -113,9 +117,12 @@ dotnet test tests/HydroNet.Solvers.Tests/HydroNet.Solvers.Tests.csproj --filter 
 ```csharp
 using System;
 using HydroNet.Fluids.Oil;
-using HydroNet.Models;
+using HydroNet.Models.Nodes;
+using HydroNet.Models.Pipes;
 using HydroNet.Network;
-using HydroNet.Solvers;
+using HydroNet.Solvers.Hydraulic;
+using HydroNet.Solvers.Initialization;
+using HydroNet.Solvers.Transport;
 
 var batch = new OilPassport(1, 1, 850, 1e6, null,
     new ViscosityData.Constant(1e-4), 2000, 260, 100);

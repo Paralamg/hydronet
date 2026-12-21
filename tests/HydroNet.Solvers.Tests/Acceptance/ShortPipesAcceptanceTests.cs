@@ -1,8 +1,10 @@
-using HydroNet.Models;
+using HydroNet.Models.Nodes;
+using HydroNet.Models.Pipes;
 using HydroNet.Network;
+using HydroNet.Solvers.Dynamic;
 using NUnit.Framework;
 using static HydroNet.Solvers.Tests.Acceptance.AcceptanceSupport;
-using static HydroNet.Solvers.Tests.DynamicSolverTests;
+using static HydroNet.Solvers.Tests.Dynamic.DynamicSolverTests;
 
 namespace HydroNet.Solvers.Tests.Acceptance;
 

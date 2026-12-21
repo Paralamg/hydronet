@@ -1,6 +1,8 @@
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
+using HydroNet.Solvers.Initialization;
+using HydroNet.Solvers.Numerics;
 
 namespace HydroNet.Solvers.Transport;
 

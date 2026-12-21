@@ -1,3 +1,5 @@
+using HydroNet.Solvers.Hydraulic;
+
 namespace HydroNet.Solvers;
 
 /// <summary>Порог активности расходов и допуск узлового баланса при стационарном переносе.</summary>
