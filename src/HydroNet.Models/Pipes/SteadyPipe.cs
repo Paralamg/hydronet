@@ -1,6 +1,6 @@
 using HydroNet.Abstractions.Solvers;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes;
 
 /// <summary>
 /// Стационарная расчётная труба: закон сегментов и профиль описания <see cref="PipeModel"/> без собственного

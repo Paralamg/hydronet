@@ -1,8 +1,9 @@
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Fluids.Oil;
+using HydroNet.Models.Batches;
 using NUnit.Framework;
 
-namespace HydroNet.Models.Tests;
+namespace HydroNet.Models.Tests.Batches;
 
 public class BatchProjectionTests
 {

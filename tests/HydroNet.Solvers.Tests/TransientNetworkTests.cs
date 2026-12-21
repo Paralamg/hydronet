@@ -1,8 +1,8 @@
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
-using HydroNet.Models;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
+using HydroNet.Models.Pipes;
 using HydroNet.Network;
 using NUnit.Framework;
 using static HydroNet.Solvers.Tests.DynamicSolverTests;

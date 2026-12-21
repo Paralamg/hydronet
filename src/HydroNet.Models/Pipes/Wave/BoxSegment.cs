@@ -1,7 +1,8 @@
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Solvers;
+using HydroNet.Models.Laws;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes.Wave;
 
 /// <summary>
 /// Линейное уравнение сегмента в новых значениях концов:

@@ -1,4 +1,4 @@
-namespace HydroNet.Models;
+namespace HydroNet.Models.Batches;
 
 /// <summary>Перенос профиля трубы с одной сетки точек на другую.</summary>
 internal static class ProfileTransfer

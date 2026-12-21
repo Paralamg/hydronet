@@ -1,6 +1,7 @@
 using HydroNet.Abstractions.Models;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models.Nodes;
+using HydroNet.Models.Pipes;
 using HydroNet.Network;
 using HydroNet.Solvers;
 using NUnit.Framework;

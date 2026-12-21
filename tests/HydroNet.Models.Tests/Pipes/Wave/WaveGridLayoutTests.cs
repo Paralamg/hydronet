@@ -1,6 +1,7 @@
+using HydroNet.Models.Pipes.Wave;
 using NUnit.Framework;
 
-namespace HydroNet.Models.Tests;
+namespace HydroNet.Models.Tests.Pipes.Wave;
 
 public class WaveGridLayoutTests
 {

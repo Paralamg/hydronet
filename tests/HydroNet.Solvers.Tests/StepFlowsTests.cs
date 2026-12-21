@@ -1,5 +1,5 @@
-using HydroNet.Models;
 using HydroNet.Abstractions.Models;
+using HydroNet.Models.Pipes;
 using HydroNet.Network;
 using HydroNet.Solvers.Transport;
 using NUnit.Framework;

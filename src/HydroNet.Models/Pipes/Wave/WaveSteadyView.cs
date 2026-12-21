@@ -1,6 +1,6 @@
 using HydroNet.Abstractions.Solvers;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes.Wave;
 
 /// <summary>
 /// Стационарное представление построенной волновой трубы: сегменты её сетки с замороженными свойствами. Нужен для

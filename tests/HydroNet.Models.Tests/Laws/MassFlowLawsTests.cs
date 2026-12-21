@@ -1,9 +1,11 @@
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Fluids.Oil;
+using HydroNet.Models.Laws;
+using HydroNet.Models.Pipes;
 using NUnit.Framework;
 
-namespace HydroNet.Models.Tests;
+namespace HydroNet.Models.Tests.Laws;
 
 public class MassFlowLawsTests
 {

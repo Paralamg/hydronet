@@ -1,4 +1,4 @@
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes;
 
 /// <summary>Точка продольного профиля трубы.</summary>
 /// <param name="Coordinate">Координата вдоль оси от начала трубы, м.</param>

@@ -1,8 +1,10 @@
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Solvers;
+using HydroNet.Models.Batches;
+using HydroNet.Models.Laws;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes.Wave;
 
 /// <summary>
 /// Волновая расчётная труба описания <see cref="PipeModel"/> на собственной сетке под внутренний шаг Δt: N ячеек

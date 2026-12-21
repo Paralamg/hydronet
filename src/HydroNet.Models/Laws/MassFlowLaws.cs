@@ -1,8 +1,9 @@
+using System.Runtime.CompilerServices;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Solvers;
-using System.Runtime.CompilerServices;
+using HydroNet.Models.Pipes;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Laws;
 
 /// <summary>Невязки стационарных законов дуг в Па и их аналитические производные.</summary>
 /// <remarks>

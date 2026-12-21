@@ -2,6 +2,7 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
+using HydroNet.Models.Pipes;
 using HydroNet.Network;
 using HydroNet.Solvers;
 using NUnit.Framework;

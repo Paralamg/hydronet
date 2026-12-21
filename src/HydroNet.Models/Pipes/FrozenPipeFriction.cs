@@ -1,7 +1,8 @@
 using System.Runtime.CompilerServices;
 using HydroNet.Abstractions.Fluids;
+using HydroNet.Models.Laws;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes;
 
 /// <summary>
 /// Закон трения сегмента трубы с замороженными свойствами среды при нулевом перепаде давления: невязка и её

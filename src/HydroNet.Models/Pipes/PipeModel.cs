@@ -3,8 +3,10 @@ using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Models.Arcs;
+using HydroNet.Models.Laws;
+using HydroNet.Models.Pipes.Wave;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes;
 
 /// <summary>
 /// Описание трубы постоянного диаметра с пользовательской сеткой равных сегментов и последним профилем расчёта.

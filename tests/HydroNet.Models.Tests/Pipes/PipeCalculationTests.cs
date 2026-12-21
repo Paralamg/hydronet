@@ -1,7 +1,8 @@
 using HydroNet.Abstractions.Solvers;
+using HydroNet.Models.Pipes;
 using NUnit.Framework;
 
-namespace HydroNet.Models.Tests;
+namespace HydroNet.Models.Tests.Pipes;
 
 public class PipeCalculationTests
 {

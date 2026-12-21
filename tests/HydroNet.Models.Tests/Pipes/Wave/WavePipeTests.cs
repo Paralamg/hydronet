@@ -2,11 +2,13 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models.Nodes;
+using HydroNet.Models.Pipes;
+using HydroNet.Models.Pipes.Wave;
 using HydroNet.Network;
 using HydroNet.Solvers;
 using NUnit.Framework;
 
-namespace HydroNet.Models.Tests;
+namespace HydroNet.Models.Tests.Pipes.Wave;
 
 public class WavePipeTests
 {

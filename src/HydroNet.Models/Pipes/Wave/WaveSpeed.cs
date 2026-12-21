@@ -1,6 +1,6 @@
 using HydroNet.Abstractions.Fluids;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes.Wave;
 
 /// <summary>Скорость волны давления в трубе с упругой стенкой.</summary>
 internal static class WaveSpeed

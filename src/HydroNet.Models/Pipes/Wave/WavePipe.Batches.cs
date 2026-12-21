@@ -1,8 +1,9 @@
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Solvers;
+using HydroNet.Models.Batches;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes.Wave;
 
 internal sealed partial class WavePipe
 {

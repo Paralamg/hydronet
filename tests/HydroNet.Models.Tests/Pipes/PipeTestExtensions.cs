@@ -1,7 +1,7 @@
 using HydroNet.Abstractions.Solvers;
-using HydroNet.Models;
+using HydroNet.Models.Pipes;
 
-namespace HydroNet.Models.Tests;
+namespace HydroNet.Models.Tests.Pipes;
 
 /// <summary>Calculation pipes of a pipe description for tests.</summary>
 internal static class PipeTestExtensions

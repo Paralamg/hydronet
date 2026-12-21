@@ -1,4 +1,4 @@
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes;
 
 /// <summary>Коэффициент сопротивления Дарси с турбулентной формулой Исаева и переходом Данлопа.</summary>
 internal static class PipeHydraulicResistance

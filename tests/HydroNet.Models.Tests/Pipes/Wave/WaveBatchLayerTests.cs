@@ -1,9 +1,10 @@
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Fluids.Oil;
+using HydroNet.Models.Pipes;
 using NUnit.Framework;
 
-namespace HydroNet.Models.Tests;
+namespace HydroNet.Models.Tests.Pipes.Wave;
 
 public class WaveBatchLayerTests
 {

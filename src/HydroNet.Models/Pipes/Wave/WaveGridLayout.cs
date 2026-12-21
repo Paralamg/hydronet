@@ -1,4 +1,4 @@
-namespace HydroNet.Models;
+namespace HydroNet.Models.Pipes.Wave;
 
 /// <summary>
 /// Раскладка волновой трубы под шаг Δt: N ячеек метода характеристик длиной cΔt (Cr = 1) и остаток, который

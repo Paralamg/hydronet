@@ -1,4 +1,5 @@
 using HydroNet.Models.Arcs;
+using HydroNet.Models.Pipes;
 using NUnit.Framework;
 
 namespace HydroNet.Models.Tests.Arcs;

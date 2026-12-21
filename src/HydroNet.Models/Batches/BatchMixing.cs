@@ -2,7 +2,7 @@ using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Solvers;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Batches;
 
 internal static class BatchMixing
 {
