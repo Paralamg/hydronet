@@ -88,6 +88,8 @@ var waveSpeedWarnings = solver.WaveSpeedWarnings;
 
 Continue with `Step(1)` on the same solver. To continue on the same graph with new grid options, call `Initialize(graph, new WaveOptions { MaxSegmentLength = 50 }, solver.Time)`. The wave pipe retains its accepted batches. A rejected step retains the previously accepted time and profiles.
 
+For a hydraulic-only run, set `EnableBatchTracking = false` in `WaveOptions` when calling `Initialize`. Each wave pipe uses the composition and temperature at its geometric start when initialized. Changes in supplied fluid do not propagate. Leave `InitialBatches` empty. Switching tracking off discards the batch queues and makes `GetBatchProfile` unavailable. Tracking defaults to enabled.
+
 With the default oil model, the solver caches specific enthalpy at standard pressure for each batch used in cell mixing. A change in composition or temperature invalidates that entry. After injection, pipes can update their cells in parallel. `WaveOptions.MaxDegreeOfParallelism` also limits this stage. The default uses up to four workers for batch updates. Set it to 1 for sequential execution. Custom property models must explicitly opt in via `SupportsConcurrentEvaluation` and `CanCacheSpecificEnthalpy` independently.
 
 Both end mass flow rates are positive from the start of the arc to its end, in kg/s. Producer supply is positive into the network. At each discharging end, `OutletFlow` at the end or `InletFlow` at the start during reverse flow, the reported composition represents all oil discharged over the latest internal step. This can combine several batches and differ from the oil remaining in the adjacent cell. The batch profile describes the oil currently in the pipe, with coordinates in metres from the start. `GetBatchProfile` takes time proportional to the number of cells and batches.
@@ -148,6 +150,15 @@ Console.WriteLine($"{source.CalcFlow.Pressure} Pa");
 В [примере на C#](#transient-oil-batches) используется граф со стационарным профилем, волновой дугой 7 и поставщиком `source`. До стационарного расчёта зарегистрируйте оба паспорта в `OilPropertiesModel` графа. Первую четверть трубы занимает `firstOil`, остальную часть — `secondOil`. Составы задаются экземплярами `OilMixture`. После первого шага `source.SetSupply(secondOil, 293.15)` задаёт состав и температуру подачи в К для следующего шага.
 
 Продолжайте расчёт вызовами `Step(1)` на том же решателе. Для продолжения на том же графе с другими параметрами сетки вызовите `Initialize(graph, new WaveOptions { MaxSegmentLength = 50 }, solver.Time)`. Волновая труба сохраняет принятые партии. При отклонении шага сохраняются время и профили принятого слоя.
+
+Для расчёта только гидравлики отключите перенос партий при инициализации.
+
+```csharp
+solver.Initialize(graph, new WaveOptions { MaxSegmentLength = 500, EnableBatchTracking = false });
+solver.Step(1);
+```
+
+В этом режиме каждая волновая труба использует состав и температуру в начале дуги на момент инициализации. Изменения состава и температуры подачи по сети не распространяются. Оставьте `InitialBatches` пустым. При повторной инициализации с отключённым переносом прежние очереди теряются, а `GetBatchProfile` становится недоступен. По умолчанию перенос включён.
 
 Со штатной моделью нефти решатель сохраняет удельную энтальпию при стандартном давлении для каждой партии, участвующей в смешении внутри ячейки. При изменении состава или температуры партии значение сбрасывается. После добавления притоков трубы могут обновлять ячейки параллельно. Параметр `WaveOptions.MaxDegreeOfParallelism` ограничивает и эту стадию. По умолчанию для обновления партий используется до четырёх потоков. Значение 1 задаёт последовательный расчёт. Пользовательская модель свойств разрешает параллельные вызовы и кэширование независимо через `SupportsConcurrentEvaluation` и `CanCacheSpecificEnthalpy`.
 

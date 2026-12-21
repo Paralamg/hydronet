@@ -72,6 +72,8 @@ internal sealed class DynamicSetup
         Guard.IsGreaterThan(graph.Nodes.Count, 0, nameof(graph));
 
         Guard.IsNotNull(options.InitialBatches);
+        if (!options.EnableBatchTracking && options.InitialBatches.Count != 0)
+            throw new ArgumentException("Нельзя задать начальные партии при отключённом переносе.", nameof(options));
         Guard.IsNotNull(options.BatchTolerance);
         var tolerance = options.BatchTolerance;
         Guard.IsTrue(double.IsFinite(tolerance.Fraction) && tolerance.Fraction >= 0, nameof(options));
@@ -98,7 +100,7 @@ internal sealed class DynamicSetup
             {
                 if (model is IPipeArc { HasProfile: false } or ISegmentedArc { HasProfile: false })
                     throw new InvalidOperationException($"У волновой дуги {arc.Id} нет профиля.");
-                if (wave is IWaveBatchArc batches)
+                if (options.EnableBatchTracking && wave is IWaveBatchArc batches)
                 {
                     batchWaves.Add(arc.Id, batches);
                     var flow = model.InletFlow;
