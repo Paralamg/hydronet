@@ -1,5 +1,6 @@
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
+using HydroNet.Models.Nodes;
 using HydroNet.Network;
 using HydroNet.Solvers;
 using NUnit.Framework;
@@ -91,7 +92,7 @@ public class ValveModelTests
 
         var graph = new Graph();
         var producer = ProducerModel.FromPressure(1, supplyPressure, Oil.Mixture, 300);
-        var junction = new NodeModel(2);
+        var junction = new JunctionModel(2);
         var consumer = ConsumerModel.FromPressure(3, demandPressure);
         graph.AddNode(producer);
         graph.AddNode(junction);

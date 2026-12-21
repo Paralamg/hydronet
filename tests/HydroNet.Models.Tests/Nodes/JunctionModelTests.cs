@@ -1,11 +1,12 @@
 using HydroNet.Abstractions.Models;
+using HydroNet.Models.Nodes;
 using HydroNet.Network;
 using HydroNet.Solvers;
 using NUnit.Framework;
 
-namespace HydroNet.Models.Tests;
+namespace HydroNet.Models.Tests.Nodes;
 
-public class NodeModelTests
+public class JunctionModelTests
 {
     private static readonly TestOil Oil = new(20e-6);
 
@@ -23,7 +24,7 @@ public class NodeModelTests
 
         var graph = new Graph();
         var producer = ProducerModel.FromPressure(10, supplyPressure, Oil.Mixture, 300);
-        var junction = new NodeModel(40);
+        var junction = new JunctionModel(40);
         var firstConsumer = ConsumerModel.FromMassFlowRate(20, firstDemand);
         var secondConsumer = ConsumerModel.FromMassFlowRate(30, secondDemand);
         graph.AddNode(junction);

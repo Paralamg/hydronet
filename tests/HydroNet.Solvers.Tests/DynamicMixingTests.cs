@@ -1,9 +1,10 @@
-using HydroNet.Solvers.Transport;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models;
+using HydroNet.Models.Nodes;
 using HydroNet.Network;
+using HydroNet.Solvers.Transport;
 using NUnit.Framework;
 
 namespace HydroNet.Solvers.Tests;

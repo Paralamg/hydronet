@@ -3,6 +3,7 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models;
+using HydroNet.Models.Nodes;
 using HydroNet.Network;
 using NUnit.Framework;
 
@@ -531,7 +532,7 @@ public class DynamicSolverTests
         var dt = solver.TimeStep;
         before = Bits(line.Graph, solver);
 
-        line.Graph.AddNode(new NodeModel(99, Pin));
+        line.Graph.AddNode(new JunctionModel(99, Pin));
         Assert.Throws<InvalidOperationException>(() => solver.Step(dt));
                 line.Graph.RemoveNode(99);
         Assert.That(Bits(line.Graph, solver), Is.EqualTo(before));

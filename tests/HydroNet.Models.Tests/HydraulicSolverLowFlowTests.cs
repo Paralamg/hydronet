@@ -1,4 +1,5 @@
 using HydroNet.Abstractions.Models;
+using HydroNet.Models.Nodes;
 using HydroNet.Network;
 using HydroNet.Solvers;
 using NUnit.Framework;
@@ -16,7 +17,7 @@ public class HydraulicSolverLowFlowTests
     {
         var first = new ValveModel(4, 1, 0.03);
         var second = new ValveModel(5, 1, 0.03);
-        var graph = Connect(first, new NodeModel(2));
+        var graph = Connect(first, new JunctionModel(2));
         // Перепад точно представим в double, а каждая задвижка теряет половину.
         var drop = Math.ScaleB(1.0, -29);
         graph.AddNode(ConsumerModel.FromPressure(3, SupplyPressure - drop));
@@ -34,7 +35,7 @@ public class HydraulicSolverLowFlowTests
     public void IdleValveBranchDoesNotDestabilizeTheJunction(double drop)
     {
         var oil = new TestOil(20e-6);
-        var junction = new NodeModel(2);
+        var junction = new JunctionModel(2);
         var inlet = new PipeModel(5, 1000, 0.4, 0.000125, 0);
         var outlet = new PipeModel(6, 1000, 0.4, 0.000125, 0);
         var valve = new ValveModel(7, 0.5, 150);

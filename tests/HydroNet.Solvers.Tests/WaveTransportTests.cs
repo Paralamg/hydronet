@@ -1,9 +1,10 @@
-using HydroNet.Solvers.Transport;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models;
+using HydroNet.Models.Nodes;
 using HydroNet.Network;
+using HydroNet.Solvers.Transport;
 using NUnit.Framework;
 using static HydroNet.Solvers.Tests.DynamicSolverTests;
 
@@ -22,7 +23,7 @@ public class WaveTransportTests
     {
         graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
-        graph.AddNode(new NodeModel(2, Pin));
+        graph.AddNode(new JunctionModel(2, Pin));
         graph.AddNode(ConsumerModel.FromMassFlowRate(3, 10));
         graph.AddArc(new PipeModel(7, Horizontal(800, 100), PipeMode.Wave, Wall), reverse ? 2 : 1, reverse ? 1 : 2);
         graph.AddArc(new PipeModel(8, Horizontal(800, 100), PipeMode.Wave, Wall), 2, 3);
@@ -64,7 +65,7 @@ public class WaveTransportTests
     public void ResidualOutflowUsesPreviousNodeFluid()
     {
         var graph = new Graph();
-        graph.AddNode(new NodeModel(1, Pin));
+        graph.AddNode(new JunctionModel(1, Pin));
         graph.AddNode(ConsumerModel.FromMassFlowRate(2, 1e-13));
         var pipe = new PipeModel(7, Horizontal(800, 100), PipeMode.QuasiSteady);
         graph.AddArc(pipe, 1, 2);

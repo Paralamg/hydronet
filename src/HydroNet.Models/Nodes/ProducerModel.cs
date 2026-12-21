@@ -2,55 +2,25 @@ using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
 
-namespace HydroNet.Models;
+namespace HydroNet.Models.Nodes;
 
 /// <summary>Поставщик с заданным давлением или массовым расходом подачи.</summary>
-public sealed class ProducerModel : INodeModel
+public sealed class ProducerModel : NodeModel
 {
     private ProducerModel(long id, NodeBorderType borderType, Flow flow)
+        : base(id, borderType, flow)
     {
-        Id = id;
-        BorderType = borderType;
-        Flow = flow;
-        CalcFlow = flow;
     }
 
     /// <inheritdoc/>
-    public long Id { get; }
-
-    /// <inheritdoc/>
-    public bool PreservesFluid => true;
-
-    /// <inheritdoc/>
-    public bool IsProducer => true;
-
-    /// <inheritdoc/>
-    public NodeBorderType BorderType { get; }
-
-    /// <inheritdoc/>
-    public Flow Flow { get; private set; }
-
-    /// <inheritdoc/>
-    public Flow CalcFlow { get; set => field = value.Copy(); }
+    public override bool IsProducer => true;
 
     /// <summary>Меняет заданную граничную величину между расчётами, не меняя тип границы, состав, температуру и <see cref="CalcFlow"/>.</summary>
     /// <param name="value">
     /// Для <see cref="NodeBorderType.Pressure"/> — положительное абсолютное давление, Па.
     /// Для <see cref="NodeBorderType.MassFlowRate"/> — неотрицательный массовый расход подачи в сеть, кг/с.
     /// </param>
-    public void SetBoundary(double value)
-    {
-        if (BorderType == NodeBorderType.Pressure)
-        {
-            Guard.IsTrue(double.IsFinite(value) && value > 0, nameof(value));
-            Flow = Flow with { Pressure = value };
-        }
-        else
-        {
-            Guard.IsTrue(double.IsFinite(value) && value >= 0, nameof(value));
-            Flow = Flow with { MassFlowRate = value };
-        }
-    }
+    public void SetBoundary(double value) => ChangeBoundary(value, 1);
 
     /// <summary>Задаёт состав и температуру подачи для следующего расчёта или шага.</summary>
     /// <param name="mixture">Массовый состав подачи.</param>
@@ -70,7 +40,7 @@ public sealed class ProducerModel : INodeModel
     /// <param name="temperature">Температура подачи, К.</param>
     public static ProducerModel FromPressure(long id, double pressure, IFluidMixture mixture, double temperature)
     {
-        Guard.IsTrue(double.IsFinite(pressure) && pressure > 0, nameof(pressure));
+        GuardPressure(pressure, nameof(pressure));
         Guard.IsNotNull(mixture);
         Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
         return new ProducerModel(id, NodeBorderType.Pressure, new Flow(pressure, 0, temperature, mixture));
@@ -85,8 +55,8 @@ public sealed class ProducerModel : INodeModel
     public static ProducerModel FromMassFlowRate(long id, double massFlowRate, IFluidMixture mixture,
         double temperature, double initialPressure = 0)
     {
-        Guard.IsTrue(double.IsFinite(massFlowRate) && massFlowRate >= 0, nameof(massFlowRate));
-        Guard.IsTrue(double.IsFinite(initialPressure) && initialPressure >= 0, nameof(initialPressure));
+        GuardMassFlowRate(massFlowRate, nameof(massFlowRate));
+        GuardInitialPressure(initialPressure, nameof(initialPressure));
         Guard.IsNotNull(mixture);
         Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
         return new ProducerModel(id, NodeBorderType.MassFlowRate,

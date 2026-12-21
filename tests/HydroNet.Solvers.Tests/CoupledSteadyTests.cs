@@ -3,6 +3,7 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Solvers;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models;
+using HydroNet.Models.Nodes;
 using HydroNet.Network;
 using NUnit.Framework;
 
@@ -239,7 +240,7 @@ public class CoupledSteadyTests
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pressure, First, 293.15));
-        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new JunctionModel(2));
         graph.AddNode(ConsumerModel.FromPressure(3, Pressure - drop));
         graph.AddNode(ConsumerModel.FromMassFlowRate(4, 0));
         graph.AddNode(ProducerModel.FromMassFlowRate(5, 2, Second, 313.15));
@@ -268,8 +269,8 @@ public class CoupledSteadyTests
         const double fed = 30;
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pressure, First, 293.15));
-        graph.AddNode(new NodeModel(2));
-        graph.AddNode(new NodeModel(3));
+        graph.AddNode(new JunctionModel(2));
+        graph.AddNode(new JunctionModel(3));
         graph.AddNode(ConsumerModel.FromPressure(4, Pressure));
         graph.AddNode(ProducerModel.FromMassFlowRate(5, fed, Second, 313.15));
         graph.AddArc(new PipeModel(1, 500, 0.3, 0.000125, 0), 1, 2);
@@ -319,11 +320,11 @@ public class CoupledSteadyTests
         double diameter = 0.1 + 0.002 * variant;
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, 2e6, CompressibleFirst, 300));
-        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new JunctionModel(2));
         graph.AddNode(ConsumerModel.FromPressure(3, 1e6));
-        graph.AddNode(new NodeModel(4));
-        graph.AddNode(new NodeModel(5));
-        graph.AddNode(new NodeModel(6));
+        graph.AddNode(new JunctionModel(4));
+        graph.AddNode(new JunctionModel(5));
+        graph.AddNode(new JunctionModel(6));
         graph.AddArc(new PipeModel(1, 1000, 0.3, 1e-4, 0), 1, 2);
         graph.AddArc(new PipeModel(2, 1000, 0.3, 1e-4, 0), 2, 3);
         graph.AddArc(new PipeModel(3, 500, diameter, 1e-4, 0), 2, 4);
@@ -351,8 +352,8 @@ public class CoupledSteadyTests
         const double feed = 0.001;
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromMassFlowRate(1, feed, CompressibleFirst, 300));
-        graph.AddNode(new NodeModel(2));
-        graph.AddNode(new NodeModel(3));
+        graph.AddNode(new JunctionModel(2));
+        graph.AddNode(new JunctionModel(3));
         graph.AddNode(ConsumerModel.FromPressure(4, 1e6));
         graph.AddNode(ProducerModel.FromMassFlowRate(5, feed, CompressibleSecond, 320));
         graph.AddArc(new PipeModel(1, 10, 0.2, 1e-4, 0), 1, 2);

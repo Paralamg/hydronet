@@ -1,6 +1,7 @@
 using HydroNet.Abstractions.Models;
 using HydroNet.Fluids.Oil;
 using HydroNet.Models;
+using HydroNet.Models.Nodes;
 using HydroNet.Network;
 using NUnit.Framework;
 
@@ -101,8 +102,8 @@ public class ValveClosureTests
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, High, Oil, 300));
-        graph.AddNode(new NodeModel(5));
-        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new JunctionModel(5));
+        graph.AddNode(new JunctionModel(2));
         var valve = new ValveModel(3, 0.2, 100) { IsClosed = true };
         graph.AddArc(valve, 1, 5);
         graph.AddArc(new ValveModel(4, 0.2, 100), 5, 2);
@@ -120,7 +121,7 @@ public class ValveClosureTests
         var graph = new Graph();
         var source = ProducerModel.FromPressure(1, High, Oil, 300);
         graph.AddNode(source);
-        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new JunctionModel(2));
         var valve = new ValveModel(3, 0.2, 100);
         graph.AddArc(valve, 1, 2);
         Fill(graph);
@@ -276,8 +277,8 @@ public class ValveClosureTests
     public void DynamicNetworkWithoutPressureFails()
     {
         var graph = new Graph();
-        graph.AddNode(new NodeModel(1));
-        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new JunctionModel(1));
+        graph.AddNode(new JunctionModel(2));
         graph.AddArc(new ValveModel(3, 0.2, 100), 1, 2);
         Fill(graph);
         var solver = new DynamicSolver(new HydraulicSolver());
@@ -293,9 +294,9 @@ public class ValveClosureTests
     public void ClosedValveBetweenUnsupportedPartsFails()
     {
         var graph = new Graph();
-        graph.AddNode(new NodeModel(1));
-        graph.AddNode(new NodeModel(2));
-        graph.AddNode(new NodeModel(5));
+        graph.AddNode(new JunctionModel(1));
+        graph.AddNode(new JunctionModel(2));
+        graph.AddNode(new JunctionModel(5));
         graph.AddArc(new ValveModel(3, 0.2, 100) { IsClosed = true }, 1, 2);
         graph.AddArc(new ValveModel(4, 0.2, 100) { IsClosed = true }, 2, 5);
         Fill(graph);
@@ -313,8 +314,8 @@ public class ValveClosureTests
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, High, Oil, 300));
-        graph.AddNode(new NodeModel(2));
-        graph.AddNode(new NodeModel(5));
+        graph.AddNode(new JunctionModel(2));
+        graph.AddNode(new JunctionModel(5));
         graph.AddArc(new ValveModel(3, 0.2, 100), 1, 2);
         var last = new ValveModel(4, 0.2, 100);
         graph.AddArc(last, 2, 5);
@@ -362,8 +363,8 @@ public class ValveClosureTests
     public void ClosedValveInsideComponentGivesNoReference(long start, long end)
     {
         var graph = new Graph();
-        graph.AddNode(new NodeModel(1));
-        graph.AddNode(new NodeModel(2));
+        graph.AddNode(new JunctionModel(1));
+        graph.AddNode(new JunctionModel(2));
         graph.AddArc(new ValveModel(3, 0.2, 100), 1, 2);
         graph.AddArc(new ValveModel(4, 0.2, 100) { IsClosed = true }, start, end);
         Fill(graph);
