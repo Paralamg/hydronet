@@ -177,7 +177,7 @@ public class CoupledSteadyTests
         var last = graph.Arcs[2].Model!;
         last.OutletFlow = last.OutletFlow with { Pressure = last.OutletFlow.Pressure + 7 };
 
-        var residuals = HydraulicSolver.MeasureResiduals(graph);
+        var residuals = HydraulicResiduals.Measure(graph);
 
         Assert.That(residuals.Mass, Is.EqualTo(double.PositiveInfinity));
         Assert.That(residuals.Pressure, Is.GreaterThanOrEqualTo(7));
@@ -435,7 +435,7 @@ public class CoupledSteadyTests
     private static void LogSolution(Graph graph)
     {
         var sink = graph.Nodes[3].Model!.CalcFlow;
-        var residuals = HydraulicSolver.MeasureResiduals(graph);
+        var residuals = HydraulicResiduals.Measure(graph);
         TestContext.WriteLine($"G = {string.Join(", ", graph.Arcs.Select(a => a.Model!.InletFlow.MassFlowRate))} кг/с, " +
             $"p = {graph.Nodes[2].Model!.CalcFlow.Pressure:G17} Па, T = {sink.Temperature:G17} К, " +
             $"ρ = {sink.State.Density:G17}, ν = {sink.State.KinematicViscosity:G17}, " +

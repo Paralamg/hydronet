@@ -73,7 +73,7 @@ public sealed class StaticSolver
                 _hydraulic.Solve(graph, options.Hydraulic, token);
                 var result = _transport.Solve(graph, fill, transport, token);
                 var delta = previous.MaxChanges(graph);
-                var residuals = HydraulicSolver.MeasureResiduals(graph);
+                var residuals = HydraulicResiduals.Measure(graph);
                 token.ThrowIfCancellationRequested();
                 if (delta.Pressure <= options.PressureAccuracy && delta.Mass <= options.MassFlowAccuracy &&
                     delta.Temperature <= options.TemperatureAccuracy && delta.Fraction <= options.FractionAccuracy &&

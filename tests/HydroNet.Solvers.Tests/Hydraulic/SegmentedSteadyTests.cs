@@ -103,11 +103,11 @@ public class SegmentedSteadyTests
         var shifted = pressures.ToArray();
         shifted[4] += 100;
         pipe.SetSteadyProfile(shifted, flows);
-        Assert.That(HydraulicSolver.MeasureResiduals(graph).Pressure, Is.EqualTo(100).Within(1e-6));
+        Assert.That(HydraulicResiduals.Measure(graph).Pressure, Is.EqualTo(100).Within(1e-6));
         var unequal = flows.ToArray();
         unequal[3] += 1;
         pipe.SetSteadyProfile(pressures, unequal);
-        Assert.That(HydraulicSolver.MeasureResiduals(graph).Mass, Is.EqualTo(1).Within(1e-6));
+        Assert.That(HydraulicResiduals.Measure(graph).Mass, Is.EqualTo(1).Within(1e-6));
         Assert.That(solver.CheckResiduals(graph, new()), Is.False);
     }
 

@@ -289,121 +289,7 @@ public sealed class HydraulicSolver
     {
         Guard.IsNotNull(graph);
         ValidateOptions(options);
-        return MeasureResiduals(graph).Within(options);
-    }
-
-    internal readonly record struct Residuals(double Pressure, double Mass)
-    {
-        public bool Within(HydraulicOptions options) =>
-            Pressure <= options.PressureAccuracy && Mass <= options.FlowRateAccuracy;
-    }
-
-    internal static Residuals MeasureResiduals(Graph graph)
-    {
-        Guard.IsGreaterThan(graph.Nodes.Count, 0);
-        var rows = IndexNodes(graph.Nodes);
-        var balances = new CompensatedSum[graph.Nodes.Count];
-        double pressure = 0, mass = 0;
-        bool inconsistentMass = false;
-        foreach (var arc in graph.Arcs)
-        {
-            var segmented = arc.Model is null ? null : PipeCalculations.For(arc.Model, CalculationKind.Steady) as ISegmentedArc;
-            if (segmented is null && arc.Model is not IHydraulicSolver)
-                throw new ArgumentException($"Модель дуги {arc.Id} не поддерживает стационарный расчёт.");
-
-            var inlet = arc.Model!.InletFlow;
-            var outlet = arc.Model.OutletFlow;
-            ValidateArcState(arc.Id, inlet, outlet);
-            if (arc.Start.Model is null || arc.End.Model is null)
-                throw new ArgumentException($"На конце дуги {arc.Id} отсутствует модель узла.");
-            pressure = Math.Max(pressure, Math.Abs(inlet.Pressure - arc.Start.Model.CalcFlow.Pressure));
-            pressure = Math.Max(pressure, Math.Abs(outlet.Pressure - arc.End.Model.CalcFlow.Pressure));
-
-            // A closed arc has no law: it is consistent only with an exact zero at both ends.
-            if (arc.Model is IClosableArc { IsClosed: true })
-            {
-                inconsistentMass |= inlet.MassFlowRate != 0 || outlet.MassFlowRate != 0;
-                continue;
-            }
-
-            // Unequal or non-finite end rates make the mass residual infinite, while the remaining
-            // arcs are still traversed so that the pressure diagnostics stay complete.
-            if (inlet.MassFlowRate != outlet.MassFlowRate || !double.IsFinite(inlet.MassFlowRate))
-            {
-                inconsistentMass = true;
-                continue;
-            }
-
-            if (segmented is null)
-            {
-                pressure = Math.Max(pressure, Math.Abs(((IHydraulicSolver)arc.Model).SolveHydraulic().Factor));
-                AddArcFlow(balances, rows, arc, inlet.MassFlowRate);
-                continue;
-            }
-
-            var (segmentPressure, segmentMass, consistent) = MeasureSegments(segmented, inlet, outlet);
-            pressure = Math.Max(pressure, segmentPressure);
-            mass = Math.Max(mass, segmentMass);
-            inconsistentMass |= !consistent;
-            if (consistent && arc.Start != arc.End)
-            {
-                // Node balances see the flows of the first and the last segment, as in the nodal system.
-                var count = segmented.SegmentCount;
-                balances[rows[arc.Start]].Add(-(segmented.HasProfile ? segmented.GetSegmentMassFlowRate(0) : inlet.MassFlowRate));
-                balances[rows[arc.End]].Add(segmented.HasProfile ? segmented.GetSegmentMassFlowRate(count - 1) : inlet.MassFlowRate);
-            }
-        }
-
-        for (int i = 0; i < graph.Nodes.Count; i++)
-        {
-            var node = graph.Nodes[i];
-            var model = node.Model ?? throw new ArgumentException($"У узла {node.Id} отсутствует модель.");
-            if (model.BorderType == NodeBorderType.Pressure)
-                pressure = Math.Max(pressure, Math.Abs(model.CalcFlow.Pressure - model.Flow.Pressure));
-            else if (model.BorderType != NodeBorderType.MassFlowRate)
-                throw new ArgumentException($"У узла {node.Id} неизвестный тип граничного условия.");
-            balances[i].Add(model.BorderType == NodeBorderType.Pressure
-                ? model.CalcFlow.MassFlowRate : model.Flow.MassFlowRate);
-            mass = Math.Max(mass, Math.Abs(balances[i].Value));
-        }
-        return new(pressure, inconsistentMass ? double.PositiveInfinity : mass);
-    }
-
-    /// <summary>
-    /// Проверяет сегменты трубы по профилю: невязки законов, совпадение крайних точек с концами трубы
-    /// и баланс во внутренних точках.
-    /// </summary>
-    /// <returns>
-    /// Невязки давления, Па, и массы во внутренних точках, кг/с, и признак согласованности расходов концов
-    /// с расходами крайних сегментов. Без профиля труба из одного сегмента проверяется по концам,
-    /// а многосегментная даёт бесконечную невязку давления.
-    /// </returns>
-    private static (double Pressure, double Mass, bool Consistent) MeasureSegments(ISegmentedArc pipe, Flow inlet, Flow outlet)
-    {
-        var count = pipe.SegmentCount;
-        if (!pipe.HasProfile)
-        {
-            if (count != 1)
-                return (double.PositiveInfinity, 0, true);
-            return (Math.Abs(pipe.SolveSegment(0, inlet.Pressure, outlet.Pressure, inlet.MassFlowRate).Factor), 0, true);
-        }
-
-        double pressure = Math.Max(Math.Abs(pipe.GetPointPressure(0) - inlet.Pressure),
-            Math.Abs(pipe.GetPointPressure(count) - outlet.Pressure));
-        double mass = 0;
-        var consistent = pipe.GetSegmentMassFlowRate(0) == inlet.MassFlowRate;
-        for (var k = 0; k < count; k++)
-        {
-            var flow = pipe.GetSegmentMassFlowRate(k);
-            if (!double.IsFinite(flow))
-                consistent = false;
-            pressure = Math.Max(pressure, Math.Abs(pipe.SolveSegment(k, pipe.GetPointPressure(k),
-                pipe.GetPointPressure(k + 1), flow).Factor));
-            if (k > 0)
-                mass = Math.Max(mass, Math.Abs(pipe.GetSegmentMassFlowRate(k - 1) - flow));
-        }
-
-        return (pressure, mass, consistent);
+        return HydraulicResiduals.Measure(graph).Within(options);
     }
 
     /// <summary>Идентификатор узла графа или «#индекс (дуга id)» для дополнительного расчётного узла.</summary>
@@ -459,7 +345,7 @@ public sealed class HydraulicSolver
                first.All(pair => second.TryGetValue(pair.Key, out var fraction) && fraction == pair.Value);
     }
 
-    private static void ValidateArcState(long arcId, Flow inlet, Flow outlet)
+    internal static void ValidateArcState(long arcId, Flow inlet, Flow outlet)
     {
         if (inlet.Temperature != outlet.Temperature || !SameComposition(inlet, outlet))
             throw new ArgumentException($"У дуги {arcId} разные температуры или составы на концах.");
@@ -673,7 +559,7 @@ public sealed class HydraulicSolver
     }
 
     // Как в FlowOrientation, складываем знаковые вклады в порядке дуг, затем внешнюю подачу.
-    private static void AddArcFlow(CompensatedSum[] sums, Dictionary<Node, int> rows, Arc arc, double rate)
+    internal static void AddArcFlow(CompensatedSum[] sums, Dictionary<Node, int> rows, Arc arc, double rate)
     {
         if (arc.Start == arc.End)
             return;
@@ -955,7 +841,7 @@ public sealed class HydraulicSolver
         _closedIndices = closedIndices;
     }
 
-    private static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)
+    internal static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)
     {
         var rows = new Dictionary<Node, int>(nodes.Count);
         for (var row = 0; row < nodes.Count; row++)
