@@ -1,0 +1,78 @@
+using HydroNet.Abstractions.Solvers;
+using HydroNet.Fluids.Oil;
+using NUnit.Framework;
+
+namespace HydroNet.Models.Tests;
+
+public class BatchQueueTests
+{
+    private static readonly OilPassport OilA = new(1, 1, 850, 101325, 1.5e9,
+        new ViscosityData.Constant(1e-5), 2000, 260, 100);
+    private static readonly OilPassport OilB = OilA with { Id = 2 };
+    private static readonly OilPropertiesModel Model = new([OilA, OilB]);
+    private static readonly OilMixture A = new([(OilA, 1)]);
+    private static readonly OilMixture B = new([(OilB, 1)]);
+
+    [Test]
+    public void TakeAcrossBoundary()
+    {
+        var queue = new BatchQueue(Model, new(), [new(new(A, 290), 2), new(new(B, 310), 5)]);
+        var exit = queue.Take(true, 4)!;
+        Assert.That(exit.Mixture.Fractions[OilA.Id], Is.EqualTo(0.5));
+        Assert.That(exit.Temperature, Is.EqualTo(300));
+        Assert.That(queue.Mass, Is.EqualTo(3));
+        Assert.That(queue.Items.Single().Fluid.Mixture, Is.SameAs(B));
+        Assert.Throws<InvalidOperationException>(() => queue.Take(false, 4));
+        Assert.That(queue.Mass, Is.EqualTo(3));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void MergeByUnion(bool start)
+    {
+        var queue = new BatchQueue(Model, new(), [new(new(A, 300), 1)]);
+        queue.Add(start, new(new(new OilMixture([(OilA, 1)]), 300), 1));
+        Assert.That(queue.Items.Single().Fluid.Mixture, Is.SameAs(A));
+
+        queue.Add(start, new(Fluid(5e-7, 300.0005), 2));
+        var merged = queue.Items.Single();
+        Assert.That(merged.Fluid.Mixture.Fractions[OilB.Id], Is.EqualTo(2.5e-7).Within(1e-15));
+        Assert.That(merged.Fluid.Temperature, Is.EqualTo(300.00025).Within(1e-12));
+
+        foreach (var fluid in new[] { Fluid(2e-6, 300), Fluid(5e-7, 300.002) })
+        {
+            var separate = queue.Copy();
+            separate.Add(start, new(fluid, 1));
+            Assert.That(separate.Items, Has.Count.EqualTo(2));
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void SlowDrift(bool start)
+    {
+        var queue = new BatchQueue(Model, new(), [new(new(A, 300), 1)]);
+        var fluid = Fluid(5e-7, 300.0005);
+        for (var index = 0; index < 1000; index++)
+            queue.Add(start, new(fluid, 0.001));
+
+        Assert.That(queue.Items, Has.Count.EqualTo(1));
+        var item = queue.Items.Single();
+        Assert.That(item.Mass * item.Fluid.Mixture.Fractions[OilA.Id], Is.EqualTo(2 - 5e-7).Within(1e-12));
+        Assert.That(item.Mass * item.Fluid.Mixture.Fractions[OilB.Id], Is.EqualTo(5e-7).Within(1e-15));
+    }
+
+    [Test]
+    public void RejectOverdraw()
+    {
+        var queue = new BatchQueue(Model, new(0, 0), [new(new(A, 290), 2), new(new(B, 310), 5)]);
+        var before = queue.Items;
+        Assert.That(queue.Take(false, 0), Is.Null);
+        Assert.Throws<InvalidOperationException>(() => queue.Take(false, Math.BitIncrement(7)));
+        Assert.That(queue.Items, Is.EqualTo(before));
+        Assert.That(queue.Mass, Is.EqualTo(7));
+    }
+
+    private static WaveFluid Fluid(double fractionB, double temperature)
+        => new(new OilMixture([(OilA, 1 - fractionB), (OilB, fractionB)]), temperature);
+}
