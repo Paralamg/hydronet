@@ -19,4 +19,6 @@ HydroNet — вычислительное ядро на C# для стацион
 ## Коммиты и pull request
 
 - Пиши сообщения коммитов, заголовки и описания pull request на английском языке.
-- Начинай заголовок pull request с глагола в простом прошедшем времени (Simple Past), например `Added`, `Supported` или `Fixed`. Префиксы коммитов вроде `feat:` и `fix:` в заголовке pull request не используй.
+- Оформляй сообщения коммитов по спецификации [Conventional Commits](https://www.conventionalcommits.org/): `<type>(<scope>)?: <description>`. Типы: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`. Описание — в повелительном наклонении со строчной буквы, без точки в конце, например `feat(solvers): add batch tracking to wave pipes`. Сообщение состоит из одной строки заголовка; подробности пиши в описании pull request.
+- Начинай заголовок и описание pull request с глагола в простом прошедшем времени (Simple Past), например `Added`, `Supported` или `Fixed`. Префиксы Conventional Commits вроде `feat:` и `fix:` в pull request не используй.
+- Принимай pull request только через squash merge: все коммиты ветки сжимаются в один коммит в `main` с заголовком pull request. После слияния удаляй исходную ветку на удалённом репозитории и локально.
