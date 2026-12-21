@@ -53,10 +53,25 @@ internal sealed class BatchQueue
         }
     }
 
+    internal bool CanWithdraw(double start, double end)
+    {
+        Guard.IsTrue(double.IsFinite(start) && start >= 0, nameof(start));
+        Guard.IsTrue(double.IsFinite(end) && end >= 0, nameof(end));
+        return HasMass(start, end);
+    }
+
+    private bool HasMass(double start, double end)
+    {
+        var surplus = _mass;
+        surplus.Add(-start);
+        surplus.Add(-end);
+        return surplus.Value >= 0;
+    }
+
     internal WaveFluid? Take(bool start, double mass)
     {
         Guard.IsTrue(double.IsFinite(mass) && mass >= 0, nameof(mass));
-        if (mass > Mass)
+        if (!HasMass(mass, 0))
             throw new InvalidOperationException("Запрошенная масса превышает запас партий в трубе.");
         if (mass == 0)
             return null;
@@ -81,7 +96,6 @@ internal sealed class BatchQueue
             var entry = _buffer[EndIndex(start, lastOffset)];
             partial = entry.Mass;
             partial.Subtract(remaining);
-            // Округление открытого свойства Mass вверх допускает снятие всего фактического запаса.
             if (partial.Value >= 0 || lastOffset == _count - 1)
             {
                 parts.Add(partial.Value > 0 ? new WaveBatch(entry.Fluid, remaining.Value) : entry.Batch);

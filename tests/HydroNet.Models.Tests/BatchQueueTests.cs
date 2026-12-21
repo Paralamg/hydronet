@@ -110,6 +110,25 @@ public class BatchQueueTests
         Assert.That(queue.Items.Single().Mass, Is.EqualTo(1e6 - 1e-8));
     }
 
+    [Test]
+    public void RejectOverdrawHiddenByRoundedMass()
+    {
+        var fluid = new WaveFluid(A, 300);
+        var queue = new BatchQueue(Model, new(), [new(fluid, 1e6)]);
+
+        Assert.That(queue.CanWithdraw(1e6, 1e-11), Is.False);
+        Assert.That(queue.CanWithdraw(1e-11, 1e6), Is.False);
+        Assert.That(queue.CanWithdraw(1e6, 0), Is.True);
+
+        queue.Take(true, 1e-11);
+        Assert.That(queue.Mass, Is.EqualTo(1e6));
+        Assert.That(queue.CanWithdraw(0, 1e6), Is.False);
+        Assert.Throws<InvalidOperationException>(() => queue.Take(false, 1e6));
+        Assert.That(queue.Items.Single().Fluid, Is.SameAs(fluid));
+        Assert.That(queue.CanWithdraw(1e6, 0), Is.False);
+        Assert.That(queue.Take(false, 1e-11), Is.SameAs(fluid));
+    }
+
     private static WaveFluid Fluid(double fractionB, double temperature)
         => new(new OilMixture([(OilA, 1 - fractionB), (OilB, fractionB)]), temperature);
 }
