@@ -12,9 +12,12 @@ internal sealed class WaveTransport
     private readonly Flow?[] _start;
     private readonly Flow?[] _end;
     private readonly DynamicMixing _mixing;
+    private readonly bool _preservesFluid;
+    private bool _uniformStep;
 
     public WaveTransport(Graph graph, IReadOnlyDictionary<long, IWaveBatchArc> waves)
     {
+        _preservesFluid = graph.Arcs.All(a => waves.ContainsKey(a.Id) || a.Model!.PreservesFluid);
         _flows = new StepFlows(graph, waves.Keys.ToHashSet());
         _waves = graph.Arcs.Select((arc, i) => (i, arc.Id)).Where(x => waves.ContainsKey(x.Id))
             .Select(x => (x.i, waves[x.Id])).ToArray();
@@ -26,13 +29,39 @@ internal sealed class WaveTransport
         _mixing = new DynamicMixing(model, new InitialFill(fluid.Mixture, fluid.Temperature));
     }
 
-    public void Capture() => _flows.Capture();
+    // В течение Step границы постоянны. Проверяем все потенциальные подачи, включая
+    // те, которые могут стать активными при реверсе на любом внутреннем шаге.
+    public void BeginUserStep()
+    {
+        _uniformStep = _preservesFluid && IsUniform(allBoundaries: true);
+        if (!_uniformStep)
+            return;
+        foreach (var (i, _) in _waves)
+            _flows.CaptureArc(i);
+    }
+
+    public void Capture()
+    {
+        if (!_uniformStep)
+            _flows.Capture();
+    }
 
     public void Complete(double dt, double tolerance, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (_uniformStep)
+        {
+            foreach (var (i, wave) in _waves)
+            {
+                token.ThrowIfCancellationRequested();
+                _flows.IntegrateArc(i, dt);
+                wave.AdvanceUniform(_flows.StartMass[i], _flows.EndMass[i]);
+                _flows.CaptureArc(i);
+            }
+            return;
+        }
         _flows.Complete(dt);
-        if (IsUniform())
+        if (!_preservesFluid && IsUniform(allBoundaries: false))
         {
             foreach (var (index, pipe) in _waves)
             {
@@ -86,13 +115,13 @@ internal sealed class WaveTransport
 
     // Равенство на каждой дуге достаточно: независимые компоненты могут перекачивать разную нефть.
     // Разные объекты даже с одинаковыми долями направляем на полную проверку каталогов.
-    private bool IsUniform()
+    private bool IsUniform(bool allBoundaries)
     {
         var graph = _flows.Graph;
         for (int i = 0; i < graph.Nodes.Count; i++)
         {
             var node = graph.Nodes[i].Model!;
-            if (_flows.ExternalMass[i] > 0 && (node.IsProducer || node.Flow.Mixture != null) &&
+            if ((allBoundaries || _flows.ExternalMass[i] > 0) && (node.IsProducer || node.Flow.Mixture != null) &&
                 !Matches(node.CalcFlow, node.Flow))
                 return false;
         }
@@ -112,7 +141,7 @@ internal sealed class WaveTransport
                     fluid.Temperature != inlet.Temperature || !ReferenceEquals(fluid.Mixture, inlet.Mixture))
                     return false;
             }
-            else if ((_flows.StartMass[i] != 0 || _flows.EndMass[i] != 0) &&
+            else if (!allBoundaries && (_flows.StartMass[i] != 0 || _flows.EndMass[i] != 0) &&
                 (model.GetOutletTemperature(inlet.Temperature) != inlet.Temperature ||
                  !ReferenceEquals(inlet.Mixture, model.GetOutletMixture(inlet.Mixture))))
                 return false;

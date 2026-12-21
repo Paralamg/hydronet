@@ -59,12 +59,7 @@ internal sealed class StepFlows
         _captured = false;
         _duration = 0;
         for (int i = 0; i < _startRates.Length; i++)
-        {
-            var arc = Graph.Arcs[i];
-            var model = arc.Model ?? throw new InvalidOperationException($"Дуга {arc.Id} не имеет модели.");
-            _startRates[i] = model.InletFlow.MassFlowRate;
-            _endRates[i] = model.OutletFlow.MassFlowRate;
-        }
+            CaptureArc(i);
 
         for (int i = 0; i < _externalRates.Length; i++)
         {
@@ -85,12 +80,7 @@ internal sealed class StepFlows
             throw new InvalidOperationException("Начальные расходы внутреннего шага не сохранены.");
 
         for (int i = 0; i < StartMass.Length; i++)
-        {
-            var arc = Graph.Arcs[i];
-            var model = arc.Model!;
-            StartMass[i] = Integrate(dt, _startRates[i], model.InletFlow.MassFlowRate, arc.Id, "начала дуги");
-            EndMass[i] = Integrate(dt, _endRates[i], model.OutletFlow.MassFlowRate, arc.Id, "конца дуги");
-        }
+            IntegrateArc(i, dt);
 
         for (int i = 0; i < ExternalMass.Length; i++)
         {
@@ -100,6 +90,24 @@ internal sealed class StepFlows
 
         _captured = false;
         _duration = dt;
+    }
+
+    internal void CaptureArc(int i)
+    {
+        var arc = Graph.Arcs[i];
+        var model = arc.Model ?? throw new InvalidOperationException($"Дуга {arc.Id} не имеет модели.");
+        _startRates[i] = model.InletFlow.MassFlowRate;
+        _endRates[i] = model.OutletFlow.MassFlowRate;
+    }
+
+    internal void IntegrateArc(int i, double dt)
+    {
+        var arc = Graph.Arcs[i];
+        var model = arc.Model!;
+        var start = model.InletFlow.MassFlowRate;
+        var end = model.OutletFlow.MassFlowRate;
+        StartMass[i] = Integrate(dt, _startRates[i], start, arc.Id, "начала дуги");
+        EndMass[i] = Integrate(dt, _endRates[i], end, arc.Id, "конца дуги");
     }
 
     // Однородной сети не требуется сборка баланса для узлового смешения.

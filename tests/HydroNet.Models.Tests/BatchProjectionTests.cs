@@ -32,6 +32,18 @@ public class BatchProjectionTests
     }
 
     [Test]
+    public void TwoFrontsInShortLastCell()
+    {
+        var queue = new BatchQueue(Model, new(), [new(First, 1625), new(Second, 50), new(First, 25)]);
+        var projection = new BatchProjection([0, 2, 2.1], 1);
+        projection.Update([800, 1000], queue, Model);
+        var batches = projection.Snapshot(queue).Batches;
+        Assert.That(batches[1].Start, Is.EqualTo(2.025).Within(1e-12));
+        Assert.That(batches[1].End, Is.EqualTo(2.075).Within(1e-12));
+        Assert.That(projection.Cells[1].Mixture.Fractions[B.Id], Is.EqualTo(0.5).Within(1e-12));
+    }
+
+    [Test]
     public void EnthalpyAcrossFront()
     {
         var queue = new BatchQueue(Model, new(), [new(First, 900), new(Second, 400)]);

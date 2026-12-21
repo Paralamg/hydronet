@@ -386,6 +386,7 @@ public sealed class DynamicSolver
         {
             network.RefreshBoundaries();
             network.RefreshClosures();
+            _transport?.BeginUserStep();
             for (var i = 0; i < count; i++)
             {
                 token.ThrowIfCancellationRequested();
