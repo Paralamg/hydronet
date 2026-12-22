@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+        <ServerGarbageCollector>false</ServerGarbageCollector>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="../../src/HydroNet.Models/HydroNet.Models.csproj" />
+        <ProjectReference Include="../../src/HydroNet.Fluids/HydroNet.Fluids.csproj" />
+        <ProjectReference Include="../../src/HydroNet.Solvers/HydroNet.Solvers.csproj" />
+        <ProjectReference Include="../../src/HydroNet.Network/HydroNet.Network.csproj" />
+        <ProjectReference Include="../../src/HydroNet.Numerics/HydroNet.Numerics.csproj" />
+        <InternalsVisibleTo Include="HydroNet.Scaling.Tests" />
+    </ItemGroup>
+
+</Project>
