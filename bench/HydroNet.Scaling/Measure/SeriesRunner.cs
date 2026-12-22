@@ -13,7 +13,7 @@ public sealed record PointOutcome(RunSpec Spec, RunResult? Median, string? SkipR
 /// <remarks>
 /// Бюджет <c>perPoint</c> покрывает все повторы точки, <c>total</c> отсчитывается от первого вызова <see cref="Run"/>
 /// и общий для всех вызовов, память дочернего процесса опрашивается раз в секунду. После пропуска точки по времени,
-/// памяти или ошибке остальные точки того же ряда в этом вызове не запускаются; в ряду
+/// памяти или ошибке остальные точки той же сети того же ряда в этом вызове не запускаются; в ряду
 /// <see cref="ThreadsSeries"/> точки различаются не размером, поэтому запускаются все.
 /// </remarks>
 public sealed class SeriesRunner
@@ -56,7 +56,7 @@ public sealed class SeriesRunner
     /// <summary>Результаты всех выполненных повторов с номером повтора, включая повторы пропущенных точек.</summary>
     public IReadOnlyList<(int Repeat, RunResult Result)> Raw => _raw;
 
-    /// <summary>Выполняет точки по порядку; внутри ряда они должны идти по возрастанию размера.</summary>
+    /// <summary>Выполняет точки по порядку; точки одной сети ряда должны идти по возрастанию размера.</summary>
     /// <param name="specs">Точки.</param>
     /// <param name="repeats">Число повторов точки, каждый в отдельном процессе.</param>
     /// <returns>Итоги в порядке <paramref name="specs"/>.</returns>
@@ -65,7 +65,7 @@ public sealed class SeriesRunner
         ArgumentNullException.ThrowIfNull(specs);
         ArgumentOutOfRangeException.ThrowIfLessThan(repeats, 1);
         _elapsed.Start();
-        var failed = new HashSet<string>();
+        var failed = new HashSet<(string Series, string Network)>();
         var outcomes = new List<PointOutcome>();
         foreach (var spec in specs)
         {
@@ -76,11 +76,12 @@ public sealed class SeriesRunner
         return outcomes;
     }
 
-    private PointOutcome RunPoint(RunSpec spec, int repeats, HashSet<string> failed)
+    private PointOutcome RunPoint(RunSpec spec, int repeats,
+        HashSet<(string Series, string Network)> failed)
     {
         if (_elapsed.Elapsed >= _total)
             return Skip(spec, BudgetExhausted);
-        if (failed.Contains(spec.Series))
+        if (failed.Contains((spec.Series, spec.Network)))
             return Skip(spec, LargerFailed);
 
         var point = Stopwatch.StartNew();
@@ -92,7 +93,7 @@ public sealed class SeriesRunner
             {
                 // Points of the threads series differ by thread count, not size: a failure says nothing about others.
                 if (reason != BudgetExhausted && spec.Series != ThreadsSeries)
-                    failed.Add(spec.Series);
+                    failed.Add((spec.Series, spec.Network));
                 return Skip(spec, reason!);
             }
             results.Add(result);

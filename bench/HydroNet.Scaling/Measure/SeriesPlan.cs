@@ -23,12 +23,12 @@ internal static class SeriesPlan
         var failed = new List<PointOutcome>();
         var specs = series switch
         {
-            "druzhba" => Limit(Enumerable.Range(1, 4)
-                .Select(level => new RunSpec(series, "druzhba", level, Dx, false, 1, 120, Seed))),
+            "druzhba" => Druzhba(batches: false, interval: 120),
             "grid" => Limit(new double[] { 1000, 500, 250, 125 }
                 .Select(dx => new RunSpec(series, "druzhba", 4, dx, false, 1, 60, Seed))),
             "synthetic" => Synthetic(batches: false, interval: 120),
-            "batches" => Synthetic(batches: true, interval: 600),
+            // The same sizes of both networks, the cheap ones first.
+            "batches" => [.. Druzhba(batches: true, interval: 600), .. Synthetic(batches: true, interval: 600)],
             _ => Threads()
         };
         return (specs, failed);
@@ -50,6 +50,9 @@ internal static class SeriesPlan
                 return long.MaxValue;
             }
         }
+
+        List<RunSpec> Druzhba(bool batches, double interval) => Limit(Enumerable.Range(1, 4)
+            .Select(level => new RunSpec(series, "druzhba", level, Dx, batches, 1, interval, Seed)));
 
         List<RunSpec> Synthetic(bool batches, double interval) => Scales(new RunSpec(series, "synthetic", 1, Dx,
                 batches, 1, interval, Seed))

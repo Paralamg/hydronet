@@ -80,6 +80,43 @@ public class SlopesTests
     }
 
     [Test]
+    public void NetworksOfOneSeriesGetSeparateSlopes()
+    {
+        static PointOutcome Druzhba(PointOutcome o) => new(o.Spec with { Network = "druzhba" },
+            o.Median! with { Spec = o.Spec with { Network = "druzhba" } }, null);
+        // Druzhba is linear, synthetic is quadratic in the same sizes.
+        var report = Report(
+            Druzhba(Point(1, 1, series: "batches")), Druzhba(Point(2, 2, series: "batches")),
+            Druzhba(Point(4, 4, series: "batches")),
+            Point(1, 1, series: "batches"), Point(2, 4, series: "batches"), Point(4, 16, series: "batches"));
+
+        var druzhba = Section(report, "## Ряд batches, сеть druzhba");
+        var synthetic = Section(report, "## Ряд batches, сеть synthetic");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Row(druzhba, "| Итого на модельную секунду |"), Does.Contain("1,00").And.Contain("≤ 1,1"));
+            Assert.That(Row(synthetic, "| Итого на модельную секунду |"), Does.Contain("2,00").And.Contain("> 1,1"));
+            Assert.That(druzhba, Does.Not.Contain("| synthetic |"));
+            Assert.That(Row(report, "- `batches`, сеть druzhba:"), Does.Contain("b = 1,00"));
+            Assert.That(Row(report, "- `batches`, сеть synthetic:"), Does.Contain("b = 2,00"));
+        });
+    }
+
+    [Test]
+    public void SeriesOfOneNetworkKeepsItsPlainHeading()
+    {
+        var report = Report(Point(1, 1), Point(2, 2));
+
+        Assert.That(report, Does.Contain("## Ряд synthetic\n").And.Contain("- `synthetic`: ")
+            .And.Not.Contain(", сеть "));
+    }
+
+    // The text from a heading up to the next one.
+    private static string Section(string report, string heading) =>
+        report.Split("\n## ").Single(part => ("## " + part).StartsWith(heading + "\n", StringComparison.Ordinal));
+
+    [Test]
     public void StagesOfInvalidPointsAreNotFitted()
     {
         var report = Report(Point(1, 1), Point(2, 2), Point(4, 4, stagesValid: false));

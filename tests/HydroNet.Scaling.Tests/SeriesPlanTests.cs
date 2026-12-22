@@ -22,8 +22,38 @@ public class SeriesPlanTests
         });
     }
 
+    [Test]
+    public void BatchesRunDruzhbaLevelsBeforeSyntheticScales()
+    {
+        var (specs, failed) = SeriesPlan.Create("batches", 40, [], spec => spec.Size * 10);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(specs.Select(s => (s.Network, s.Size)), Is.EqualTo(new[]
+            {
+                ("druzhba", 1), ("druzhba", 2), ("druzhba", 3), ("druzhba", 4),
+                ("synthetic", 1), ("synthetic", 2), ("synthetic", 4)
+            }));
+            Assert.That(specs, Has.All.Matches<RunSpec>(s => s is { Batches: true, Interval: 600, Dx: 500 }));
+            Assert.That(failed, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void BatchesKeepDruzhbaWhenSyntheticCannotBeCounted()
+    {
+        var (specs, failed) = SeriesPlan.Create("batches", null, [],
+            _ => throw new InvalidOperationException("singular"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(specs.Select(s => s.Network), Is.EqualTo(Enumerable.Repeat("druzhba", 4)));
+            Assert.That(failed.Select(o => (o.Spec.Network, o.SkipReason)),
+                Is.EqualTo(new[] { ("synthetic", (string?)"error: singular") }));
+        });
+    }
+
     [TestCase("synthetic")]
-    [TestCase("batches")]
     [TestCase("threads")]
     public void UnitCountFailureSkipsSyntheticSeries(string series)
     {

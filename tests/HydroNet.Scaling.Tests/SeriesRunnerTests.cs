@@ -120,6 +120,20 @@ public class SeriesRunnerTests
     }
 
     [Test]
+    public void FailureSkipsLargerPointsOfTheSameNetworkOnly()
+    {
+        var runner = Runner((spec, _) => spec.Network == "druzhba"
+            ? Shell("echo boom >&2; exit 1")
+            : Print(Result(spec, 1)));
+        var druzhba = Spec(1, "batches", true) with { Network = "druzhba" };
+
+        var outcomes = runner.Run([druzhba, druzhba with { Size = 2 }, Spec(1, "batches", true)], repeats: 1);
+
+        Assert.That(outcomes.Select(o => o.SkipReason),
+            Is.EqualTo(new[] { "error: boom", "skipped after larger point failed", null }));
+    }
+
+    [Test]
     public void ThreadsFailureDoesNotSkipOtherThreadCounts()
     {
         var runner = Runner((spec, _) => spec.Threads == 4 ? Shell("echo boom >&2; exit 1") : Print(Result(spec, 1)));

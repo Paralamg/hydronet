@@ -46,28 +46,33 @@ public static class ReportWriter
         var sections = new StringBuilder();
         foreach (var series in SeriesPlan.All)
         {
-            var points = outcomes.Where(o => o.Spec.Series == series && o.Median is not null)
-                .Select(o => o.Median!)
-                .OrderBy(r => r.Spec.Size).ThenByDescending(r => r.Spec.Dx).ThenBy(r => r.Spec.Threads)
-                .ToList();
-            if (outcomes.All(o => o.Spec.Series != series))
-                continue;
-
-            sections.AppendLine($"## Ряд {series}").AppendLine();
-            if (points.Count == 0)
+            // Sizes of different networks are not comparable, so each network has its own tables and fits.
+            var networks = outcomes.Where(o => o.Spec.Series == series).GroupBy(o => o.Spec.Network).ToList();
+            foreach (var network in networks)
             {
-                sections.AppendLine("Измеренных точек нет.").AppendLine();
-                verdicts.AppendLine($"- `{series}`: измеренных точек нет.");
-                continue;
+                var several = networks.Count > 1;
+                var label = $"`{series}`" + (several ? $", сеть {network.Key}" : "");
+                var points = network.Where(o => o.Median is not null)
+                    .Select(o => o.Median!)
+                    .OrderBy(r => r.Spec.Size).ThenByDescending(r => r.Spec.Dx).ThenBy(r => r.Spec.Threads)
+                    .ToList();
+
+                sections.AppendLine($"## Ряд {series}" + (several ? $", сеть {network.Key}" : "")).AppendLine();
+                if (points.Count == 0)
+                {
+                    sections.AppendLine("Измеренных точек нет.").AppendLine();
+                    verdicts.AppendLine($"- {label}: измеренных точек нет.");
+                    continue;
+                }
+
+                Measurements(sections, points);
+                verdicts.AppendLine($"- {label}: " + series switch
+                {
+                    "grid" => Grid(sections, points),
+                    SeriesRunner.ThreadsSeries => Threads(sections, points),
+                    _ => SizeSlopes(sections, points)
+                });
             }
-
-            Measurements(sections, points);
-            verdicts.AppendLine($"- `{series}`: " + series switch
-            {
-                "grid" => Grid(sections, points),
-                SeriesRunner.ThreadsSeries => Threads(sections, points),
-                _ => SizeSlopes(sections, points)
-            });
         }
 
         var report = new StringBuilder();
