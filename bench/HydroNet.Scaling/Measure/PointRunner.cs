@@ -72,6 +72,7 @@ public static class PointRunner
         var linearSolves = run.LinearSolves;
         StageTimes? stages = null;
         var valid = false;
+        string? stageChecksum = null;
         if (stagesMeasured)
         {
             var network = Build(spec);
@@ -100,14 +101,18 @@ public static class PointRunner
             linearSolves = hydraulic.Diagnostics.LinearSolves;
             var sum = stages.PrepareMs + stages.HydraulicMs + stages.CompleteMs + stages.WriteMs +
                       stages.TransportMs + stages.SnapshotMs;
-            valid = FieldChecksum.Of(network.Graph) == run.Checksum &&
+            stageChecksum = FieldChecksum.Of(network.Graph);
+            valid = stageChecksum == run.Checksum &&
                     Math.Abs(sum / run.StepMs - 1) <= StageTolerance;
         }
 
         return new RunResult(spec, run.Stats, run.Points, run.SteadyMs, run.SteadyIterations, run.InitializeMs,
             run.StepMs / spec.Interval, run.StepMs * 1e6 / (run.Points * run.InnerSteps),
             iterations / run.InnerSteps, linearSolves / run.InnerSteps, run.BlockCount, run.LargestBlock,
-            run.NonZeros, stages, valid, run.PeakWorkingSetMb, run.AllocatedBytes / spec.Interval, run.Checksum);
+            run.NonZeros, stages, valid, run.PeakWorkingSetMb, run.AllocatedBytes / spec.Interval, run.Checksum)
+        {
+            StageChecksum = stageChecksum
+        };
     }
 
     // A separate method, so that the measured instance is collectable while the stage driver runs.

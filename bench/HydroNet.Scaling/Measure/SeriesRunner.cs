@@ -7,7 +7,11 @@ namespace HydroNet.Scaling.Measure;
 /// <param name="Spec">Параметры точки.</param>
 /// <param name="Median">Медианы по повторам; null, если точка пропущена.</param>
 /// <param name="SkipReason">Причина пропуска; null, если точка измерена.</param>
-public sealed record PointOutcome(RunSpec Spec, RunResult? Median, string? SkipReason);
+public sealed record PointOutcome(RunSpec Spec, RunResult? Median, string? SkipReason)
+{
+    /// <summary>Коммит прогона, в котором получен итог; пусто, если неизвестен.</summary>
+    public string Commit { get; init; } = "";
+}
 
 /// <summary>Выполняет точки рядов в дочерних процессах в пределах бюджетов времени и памяти.</summary>
 /// <remarks>

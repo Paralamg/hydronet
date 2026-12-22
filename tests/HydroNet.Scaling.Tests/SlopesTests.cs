@@ -39,6 +39,26 @@ public class SlopesTests
     private static string Row(string report, string start) =>
         report.Split('\n').First(line => line.StartsWith(start, StringComparison.Ordinal));
 
+    // Every measured and skipped point shows the commit it was measured at; a missing commit is shown as "?".
+    [Test]
+    public void TablesShowCommitOfEveryPoint()
+    {
+        var measured = Point(1, 1);
+        measured = measured with { Median = measured.Median! with { Commit = "e896256" }, Commit = "e896256" };
+        var unknown = Point(2, 2);
+        var skipped = new PointOutcome(Point(4, 4).Spec, null, "timeout") { Commit = "1234567" };
+
+        var report = Report(measured, unknown, skipped);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Row(report, "| synthetic | 1 |"), Does.EndWith("| e896256 |"));
+            Assert.That(Row(report, "| synthetic | 2 |"), Does.EndWith("| ? |"));
+            Assert.That(Row(report, "| synthetic | synthetic | 4 |"), Does.EndWith("| 1234567 |"));
+            Assert.That(report, Does.Contain("Коммит отчёта: abc1234"));
+        });
+    }
+
     [Test]
     public void LinearDataGivesSlopeOne() =>
         Assert.That(Slopes.Fit([(1, 2), (2, 4), (4, 8)]), Is.EqualTo(1.0).Within(1e-12));

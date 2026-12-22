@@ -5,7 +5,7 @@ using HydroNet.Scaling.Measure;
 namespace HydroNet.Scaling.Report;
 
 /// <summary>Среда прогона.</summary>
-/// <param name="Commit">Коммит репозитория.</param>
+/// <param name="Commit">Коммит репозитория, на котором записан отчёт; коммит каждой точки — в таблицах.</param>
 /// <param name="Cpu">Процессор.</param>
 /// <param name="Os">Операционная система.</param>
 /// <param name="Dotnet">Версия .NET.</param>
@@ -84,12 +84,13 @@ public static class ReportWriter
         Skipped(report, outcomes);
 
         Directory.CreateDirectory(directory);
-        File.WriteAllText(Path.Combine(directory, "report.md"), report.ToString());
+        Csv.WriteAtomic(Path.Combine(directory, "report.md"), report.ToString());
     }
 
     private static void Environment(StringBuilder report, EnvironmentInfo env) => report
         .AppendLine("## Среда и метод").AppendLine()
-        .AppendLine($"- Коммит: {env.Commit}")
+        .AppendLine($"- Коммит отчёта: {env.Commit}; коммит, на котором измерена каждая точка, — в столбце " +
+                    "«Коммит» таблиц")
         .AppendLine($"- CPU: {env.Cpu}")
         .AppendLine($"- ОС: {env.Os}")
         .AppendLine($"- .NET: {env.Dotnet}")
@@ -101,21 +102,22 @@ public static class ReportWriter
         .AppendLine("- Память — пик `WorkingSet64`; на macOS сжатые страницы не учитываются.")
         .AppendLine("- `MaxDegreeOfParallelism = 1` во всех рядах, кроме `threads`.")
         .AppendLine("- Ряды, не запускавшиеся в последнем прогоне, сохранены из прежних прогонов в тот же " +
-                    "каталог и могли измеряться в другой среде.")
+                    "каталог и могли измеряться в другой среде и на другом коммите.")
         .AppendLine();
 
     private static void Measurements(StringBuilder text, List<RunResult> points)
     {
         text.AppendLine("| Сеть | Размер | Δx, м | Потоки | Узлы + трубы | Точки | мс на модельную секунду | " +
                         "Стационар, мс | нс на точку | Итерации МГГ на шаг | Блоки | Наибольший блок | " +
-                        "Пик памяти, МБ |")
-            .AppendLine("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|");
+                        "Пик памяти, МБ | Коммит |")
+            .AppendLine("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|");
         foreach (var r in points)
             text.AppendLine($"| {r.Spec.Network} | {r.Spec.Size} | {r.Spec.Dx.ToString(Numbers)} | " +
                             $"{r.Spec.Threads} | {GraphSize(r)} | {r.Points} | " +
                             $"{Format(r.PublicStepMsPerModelSecond, "F3")} | {Format(r.SteadyMs, "F0")} | " +
                             $"{Format(r.NsPerPointUpdate, "F1")} | {Format(r.NewtonPerInnerStep, "F2")} | " +
-                            $"{r.BlockCount} | {r.LargestBlock} | {Format(r.PeakWorkingSetMb, "F0")} |");
+                            $"{r.BlockCount} | {r.LargestBlock} | {Format(r.PeakWorkingSetMb, "F0")} | " +
+                            $"{CommitText(r.Commit)} |");
         text.AppendLine();
     }
 
@@ -216,11 +218,18 @@ public static class ReportWriter
             return;
         }
 
-        report.AppendLine("| Ряд | Сеть | Размер | Δx, м | Потоки | Причина |").AppendLine("|---|---|--:|--:|--:|---|");
-        foreach (var (spec, _, reason) in skipped)
+        report.AppendLine("| Ряд | Сеть | Размер | Δx, м | Потоки | Причина | Коммит |")
+            .AppendLine("|---|---|--:|--:|--:|---|---|");
+        foreach (var outcome in skipped)
+        {
+            var spec = outcome.Spec;
             report.AppendLine($"| {spec.Series} | {spec.Network} | {spec.Size} | {spec.Dx.ToString(Numbers)} | " +
-                              $"{spec.Threads} | {reason?.Replace("|", "\\|")} |");
+                              $"{spec.Threads} | {outcome.SkipReason?.Replace("|", "\\|")} | " +
+                              $"{CommitText(outcome.Commit)} |");
+        }
     }
+
+    private static string CommitText(string commit) => commit.Length == 0 ? "?" : commit;
 
     private static int GraphSize(RunResult result) => result.Stats.Nodes + result.Stats.Pipes;
 

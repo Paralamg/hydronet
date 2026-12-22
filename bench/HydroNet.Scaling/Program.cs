@@ -12,6 +12,7 @@ const long MemoryBytes = 24L << 30;
 const string Usage = """
     Usage:
       HydroNet.Scaling <druzhba|synthetic|grid|batches|threads|all> [--out <dir>] [--max-size <points>]
+      HydroNet.Scaling report [--out <dir>]
       HydroNet.Scaling check <druzhba|synthetic> <level|scale>
       HydroNet.Scaling --point <RunSpec json>
     """;
@@ -24,6 +25,7 @@ try
     {
         ["--point", var json] => Point(json),
         ["check", var network, var size] => Check(network, int.Parse(size)),
+        ["report", .. var options] => Report(options),
         [var series, .. var options] => Series(series, options),
         _ => Fail(Usage)
     };
@@ -61,6 +63,25 @@ static int Check(string name, int size)
     return 0;
 }
 
+// Rebuilds report.md from raw.csv/summary.csv without running points; the environment section describes this machine.
+static int Report(string[] options)
+{
+    var output = Path.Combine("docs", "research", $"scaling-{DateTime.Now:yyyy-MM-dd}");
+    switch (options)
+    {
+        case []: break;
+        case ["--out", var directory]: output = directory; break;
+        default: return Fail(Usage);
+    }
+
+    var (_, outcomes) = Csv.Read(output);
+    if (outcomes.Count == 0)
+        return Fail($"No summary.csv in {Path.GetFullPath(output)}.");
+    ReportWriter.Write(output, outcomes, DescribeEnvironment());
+    Console.WriteLine($"Report: {Path.GetFullPath(Path.Combine(output, "report.md"))}");
+    return 0;
+}
+
 static int Series(string name, string[] options)
 {
     if (name != "all" && !SeriesPlan.All.Contains(name))
@@ -88,7 +109,7 @@ static int Series(string name, string[] options)
 
     void Save()
     {
-        var (raw, merged) = Csv.Merge(previous, runner.Raw, outcomes);
+        var (raw, merged) = Csv.Merge(previous, runner.Raw, outcomes, environment.Commit);
         Csv.Write(output, raw, merged);
         ReportWriter.Write(output, merged, environment);
     }

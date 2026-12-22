@@ -53,4 +53,14 @@ public sealed record StageTimes(double PrepareMs, double HydraulicMs, double Com
 public sealed record RunResult(RunSpec Spec, NetworkStats Stats, long Points, double SteadyMs, int SteadyIterations,
     double InitializeMs, double PublicStepMsPerModelSecond, double NsPerPointUpdate, double NewtonPerInnerStep,
     double LinearSolvesPerInnerStep, int BlockCount, int LargestBlock, int NonZeros, StageTimes? Stages, bool StagesValid,
-    double PeakWorkingSetMb, double AllocatedBytesPerModelSecond, string Checksum);
+    double PeakWorkingSetMb, double AllocatedBytesPerModelSecond, string Checksum)
+{
+    /// <summary>Коммит прогона, в котором получен результат; пусто, если неизвестен.</summary>
+    /// <remarks>Ставится родительским процессом при объединении результатов (<see cref="Csv.Merge"/>).</remarks>
+    public string Commit { get; init; } = "";
+
+    /// <summary>
+    /// Контрольная сумма полей после интервала драйвера стадий; null, если стадии не измерялись. В CSV не пишется.
+    /// </summary>
+    public string? StageChecksum { get; init; }
+}
