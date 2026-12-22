@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using HydroNet.Scaling.Measure;
+using HydroNet.Scaling.Report;
 
 const int Repeats = 3;
 const int Seed = 1;
@@ -80,6 +82,7 @@ static int Series(string name, string[] options)
 
     // Read before anything runs: rows of series not run now are kept.
     var previous = Csv.Read(output);
+    var environment = DescribeEnvironment();
     var outcomes = new List<PointOutcome>();
     SeriesRunner runner = null!;
 
@@ -87,6 +90,7 @@ static int Series(string name, string[] options)
     {
         var (raw, merged) = Csv.Merge(previous, runner.Raw, outcomes);
         Csv.Write(output, raw, merged);
+        ReportWriter.Write(output, merged, environment);
     }
 
     void Complete(PointOutcome outcome)
@@ -119,6 +123,39 @@ static int Series(string name, string[] options)
     Save();
     Console.WriteLine($"Results: {Path.GetFullPath(output)}");
     return 0;
+}
+
+static EnvironmentInfo DescribeEnvironment()
+{
+    var commit = Read("git", "rev-parse", "--short", "HEAD") ?? "unknown";
+    if (Read("git", "status", "--porcelain", "--untracked-files=no") is not null)
+        commit += " (dirty)";
+    var cpu = OperatingSystem.IsMacOS() ? Read("sysctl", "-n", "machdep.cpu.brand_string")
+        : File.Exists("/proc/cpuinfo")
+            ? File.ReadLines("/proc/cpuinfo").FirstOrDefault(line => line.StartsWith("model name"))
+                ?.Split(':', 2)[^1].Trim()
+            : Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER");
+    return new EnvironmentInfo(commit, cpu ?? RuntimeInformation.ProcessArchitecture.ToString(),
+        RuntimeInformation.OSDescription, RuntimeInformation.FrameworkDescription, Environment.ProcessorCount);
+
+    // The first line the command prints; null if it prints nothing or cannot be run.
+    static string? Read(string command, params string[] arguments)
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(command, arguments)
+                { RedirectStandardOutput = true, RedirectStandardError = true })!;
+            var error = process.StandardError.ReadToEndAsync();
+            var line = process.StandardOutput.ReadToEnd().Split('\n')[0].Trim();
+            process.WaitForExit();
+            error.Wait();
+            return process.ExitCode == 0 && line.Length > 0 ? line : null;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
 }
 
 // The same executable in the single-point mode.
