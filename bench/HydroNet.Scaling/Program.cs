@@ -6,7 +6,6 @@ using HydroNet.Scaling.Measure;
 const int Repeats = 3;
 const int Seed = 1;
 const double Dx = 500;
-const long MaxSyntheticPoints = 2_000_000;
 const long MemoryBytes = 24L << 30;
 const string Usage = """
     Usage:
@@ -62,8 +61,7 @@ static int Check(string name, int size)
 
 static int Series(string name, string[] options)
 {
-    string[] all = ["druzhba", "synthetic", "grid", "batches", SeriesRunner.ThreadsSeries];
-    if (name != "all" && !all.Contains(name))
+    if (name != "all" && !SeriesPlan.All.Contains(name))
         return Fail(Usage);
 
     var output = Path.Combine("docs", "research", $"scaling-{DateTime.Now:yyyy-MM-dd}");
@@ -80,70 +78,47 @@ static int Series(string name, string[] options)
         }
     }
 
+    // Read before anything runs: rows of series not run now are kept.
+    var previous = Csv.Read(output);
     var outcomes = new List<PointOutcome>();
     SeriesRunner runner = null!;
+
+    void Save()
+    {
+        var (raw, merged) = Csv.Merge(previous, runner.Raw, outcomes);
+        Csv.Write(output, raw, merged);
+    }
+
+    void Complete(PointOutcome outcome)
+    {
+        outcomes.Add(outcome);
+        Save();
+        var s = outcome.Spec;
+        Console.WriteLine($"{s.Series} {s.Network} size={s.Size} dx={s.Dx} threads={s.Threads}: " +
+                          (outcome.Median is { } m
+                              ? $"points={m.Points} step={m.PublicStepMsPerModelSecond:F3} ms/s " +
+                                $"ns/point={m.NsPerPointUpdate:F1} steady={m.SteadyMs:F0} ms " +
+                                $"stagesValid={m.StagesValid} peak={m.PeakWorkingSetMb:F0} MB"
+                              : $"skipped: {outcome.SkipReason}"));
+    }
+
     runner = new SeriesRunner(TimeSpan.FromMinutes(15), TimeSpan.FromHours(3), MemoryBytes, StartChild)
     {
         // Rewritten after every point, so an interrupted run keeps what it has measured.
-        PointCompleted = outcome =>
-        {
-            outcomes.Add(outcome);
-            Csv.Write(output, runner.Raw, outcomes);
-            var s = outcome.Spec;
-            Console.WriteLine($"{s.Series} {s.Network} size={s.Size} dx={s.Dx} threads={s.Threads}: " +
-                              (outcome.Median is { } m
-                                  ? $"points={m.Points} step={m.PublicStepMsPerModelSecond:F3} ms/s " +
-                                    $"ns/point={m.NsPerPointUpdate:F1} steady={m.SteadyMs:F0} ms " +
-                                    $"stagesValid={m.StagesValid} peak={m.PeakWorkingSetMb:F0} MB"
-                                  : $"skipped: {outcome.SkipReason}"));
-        }
+        PointCompleted = Complete
     };
 
-    foreach (var series in name == "all" ? all : [name])
-        runner.Run(Specs(series, maxSize, outcomes), Repeats);
+    foreach (var series in name == "all" ? SeriesPlan.All : [name])
+    {
+        var (specs, failed) = SeriesPlan.Create(series, maxSize, outcomes, PointRunner.CountPoints);
+        foreach (var outcome in failed)
+            Complete(outcome);
+        runner.Run(specs, Repeats);
+    }
 
-    Csv.Write(output, runner.Raw, outcomes);
+    Save();
     Console.WriteLine($"Results: {Path.GetFullPath(output)}");
     return 0;
-}
-
-static List<RunSpec> Specs(string series, long? maxSize, IReadOnlyList<PointOutcome> measured)
-{
-    var specs = series switch
-    {
-        "druzhba" => Enumerable.Range(1, 4).Select(level => new RunSpec(series, "druzhba", level, Dx, false, 1, 120, Seed)),
-        "synthetic" => SyntheticScales(maxSize).Select(s => new RunSpec(series, "synthetic", s, Dx, false, 1, 120, Seed)),
-        "batches" => SyntheticScales(maxSize).Select(s => new RunSpec(series, "synthetic", s, Dx, true, 1, 600, Seed)),
-        "grid" => new double[] { 1000, 500, 250, 125 }.Select(dx => new RunSpec(series, "druzhba", 4, dx, false, 1, 60, Seed)),
-        _ => ThreadSpecs(maxSize, measured)
-    };
-    // The synthetic scales are already limited; batches points are never run.
-    if (maxSize is { } limit && series is "druzhba" or "grid")
-        specs = specs.Where(spec => PointRunner.CountPoints(spec) <= limit);
-    return specs.ToList();
-}
-
-// s = 1, 2, 4, ... while the network has at most maxSize points; the point count is linear in s.
-static List<int> SyntheticScales(long? maxSize)
-{
-    var unit = PointRunner.CountPoints(new RunSpec("synthetic", "synthetic", 1, Dx, false, 1, 0, Seed));
-    var scales = new List<int>();
-    for (var s = 1; s * unit <= (maxSize ?? MaxSyntheticPoints); s *= 2)
-        scales.Add(s);
-    return scales;
-}
-
-// The largest measured synthetic network; run on its own, the series takes the largest one within the limit.
-static IEnumerable<RunSpec> ThreadSpecs(long? maxSize, IReadOnlyList<PointOutcome> measured)
-{
-    var synthetic = measured.Where(o => o.Spec.Series == "synthetic").ToList();
-    var size = synthetic.Count > 0
-        ? synthetic.Where(o => o.Median is not null).Select(o => o.Spec.Size).DefaultIfEmpty(1).Max()
-        : SyntheticScales(maxSize).DefaultIfEmpty(0).Max();
-    return size == 0
-        ? []
-        : new[] { 1, 4, 6 }.Select(threads =>
-            new RunSpec(SeriesRunner.ThreadsSeries, "synthetic", size, Dx, false, threads, 60, Seed));
 }
 
 // The same executable in the single-point mode.

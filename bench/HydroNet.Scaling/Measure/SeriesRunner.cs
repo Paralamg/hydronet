@@ -13,7 +13,8 @@ public sealed record PointOutcome(RunSpec Spec, RunResult? Median, string? SkipR
 /// <remarks>
 /// Бюджет <c>perPoint</c> покрывает все повторы точки, <c>total</c> отсчитывается от первого вызова <see cref="Run"/>
 /// и общий для всех вызовов, память дочернего процесса опрашивается раз в секунду. После пропуска точки по времени,
-/// памяти или ошибке остальные точки того же ряда в этом вызове не запускаются.
+/// памяти или ошибке остальные точки того же ряда в этом вызове не запускаются; в ряду
+/// <see cref="ThreadsSeries"/> точки различаются не размером, поэтому запускаются все.
 /// </remarks>
 public sealed class SeriesRunner
 {
@@ -24,7 +25,6 @@ public sealed class SeriesRunner
     private const string OutOfMemory = "memory";
     private const string LargerFailed = "skipped after larger point failed";
     private const string BudgetExhausted = "budget exhausted";
-    private const string BatchesDeferred = "deferred: batch fill singular in DynamicSolver";
 
     private readonly TimeSpan _perPoint;
     private readonly TimeSpan _total;
@@ -78,9 +78,6 @@ public sealed class SeriesRunner
 
     private PointOutcome RunPoint(RunSpec spec, int repeats, HashSet<string> failed)
     {
-        // The only check to remove once DynamicSolver handles a non-uniform batch fill.
-        if (spec.Batches)
-            return Skip(spec, BatchesDeferred);
         if (_elapsed.Elapsed >= _total)
             return Skip(spec, BudgetExhausted);
         if (failed.Contains(spec.Series))
@@ -93,7 +90,8 @@ public sealed class SeriesRunner
             var (result, reason) = RunRepeat(spec, repeat, point);
             if (result is null)
             {
-                if (reason != BudgetExhausted)
+                // Points of the threads series differ by thread count, not size: a failure says nothing about others.
+                if (reason != BudgetExhausted && spec.Series != ThreadsSeries)
                     failed.Add(spec.Series);
                 return Skip(spec, reason!);
             }

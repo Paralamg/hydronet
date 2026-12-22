@@ -110,14 +110,24 @@ public class SeriesRunnerTests
     }
 
     [Test]
-    public void BatchSpecsAreDeferredWithoutStarting()
+    public void BatchSpecsRun()
     {
-        var runner = Runner((_, _) => throw new AssertionException("must not start"));
+        var runner = Runner((spec, _) => Print(Result(spec, 1)));
 
-        var outcomes = runner.Run([Spec(1, "batches", true), Spec(2, "batches", true)], repeats: 3);
+        var outcomes = runner.Run([Spec(1, "batches", true), Spec(2, "batches", true)], repeats: 1);
 
-        Assert.That(outcomes.Select(o => o.SkipReason),
-            Is.All.EqualTo("deferred: batch fill singular in DynamicSolver"));
+        Assert.That(outcomes.Select(o => o.SkipReason), Is.All.Null);
+    }
+
+    [Test]
+    public void ThreadsFailureDoesNotSkipOtherThreadCounts()
+    {
+        var runner = Runner((spec, _) => spec.Threads == 4 ? Shell("echo boom >&2; exit 1") : Print(Result(spec, 1)));
+
+        var outcomes = runner.Run(new[] { 1, 4, 6 }.Select(threads => Spec(1, "threads") with { Threads = threads }),
+            repeats: 1);
+
+        Assert.That(outcomes.Select(o => o.SkipReason), Is.EqualTo(new[] { null, "error: boom", null }));
     }
 
     [Test]
