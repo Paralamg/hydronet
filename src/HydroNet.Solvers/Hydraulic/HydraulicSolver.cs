@@ -684,6 +684,12 @@ public sealed class HydraulicSolver
             // A residual within the roundoff carries no flow scale: the secant at the roundoff itself would make the
             // arc stiffer than its neighbours by up to eight orders (a cold start with equal pressures). A difference
             // resolved with half of the digits of the pressures still makes the arc a near short circuit.
+            // The scale deliberately ignores PressureAccuracy. p·2^-26 is about 0.075 Pa at 5 MPa and exceeds the
+            // default tolerance of 1e-3 Pa above about 67 kPa, so it may be coarser than the tolerance; that is harmless
+            // because it sets only the slope of the linearization, while convergence is still judged by the law
+            // residual against PressureAccuracy. A tolerance-based scale would tie the slope to a user setting: a loose
+            // tolerance (1e12 Pa in FirstLinearSolveAfterRebuildCountsAsStructure) turned open valves into nearly
+            // closed ones.
             var scale = residual > roundoff ? residual : Math.Max(roundoff, Math.ScaleB(pressure, -26));
             slope = arc.ZeroFlowSlope(startPressure, endPressure, scale) ?? slope;
         }
