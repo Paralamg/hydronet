@@ -31,6 +31,7 @@ public sealed class NetworkBuilder
     private const double Roughness = 0.15e-3;
     private const double YoungModulus = 2.06e11;
     private const double PoissonRatio = 0.3;
+    private const double InitialMassFlow = 1;
     private static readonly double[] Hm7000 = [260, 0, -1.1e-6];
 
     private readonly double _maxSegmentLength;
@@ -144,9 +145,25 @@ public sealed class NetworkBuilder
     public BuiltNetwork Build()
     {
         new GraphInitializer(_properties).Initialize(_graph);
+        SeedFlows();
         var stats = new NetworkStats(_graph.Nodes.Count, _graph.Arcs.Count, _pipes.Count, _stations, _pumps.Count,
             _closedValves, CountRings(), _pipeLength / 1000);
         return new BuiltNetwork(_graph, _properties, stats, _scenarioPumps, _pipes);
+    }
+
+    // A cold start with zero flows degenerates on level arcs between equal pressures, so every open arc starts with
+    // a small flow from its start to its end. The solver sets dead ends back to zero.
+    private void SeedFlows()
+    {
+        foreach (var arc in _graph.Arcs)
+        {
+            var model = arc.Model!;
+            if (model is IClosableArc { IsClosed: true })
+                continue;
+
+            model.InletFlow = model.InletFlow with { MassFlowRate = InitialMassFlow };
+            model.OutletFlow = model.OutletFlow with { MassFlowRate = InitialMassFlow };
+        }
     }
 
     private long NextNodeId => _graph.Nodes.Count + 1;
