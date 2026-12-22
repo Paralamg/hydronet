@@ -47,8 +47,10 @@ internal sealed class TrunkLayout(NetworkBuilder b, double zeroHeadMargin = 1.0)
     // In the order of construction: parents precede children and the pumps of the network follow the same order.
     private readonly List<Station> _stations = [];
     // Route length between stations built since the last head; a scenario pump is taken at every next 1000 km mark.
-    // Counting per head loads equal trees equally: a nominal-speed pump raises the pressure downstream of it, and
-    // unequal trees would push large flows through the links between them.
+    // Counting per head gives every tree about the same number of scenario pumps: a nominal-speed pump raises the
+    // pressure downstream of it, and very unequal trees would push large flows through the links between them. The
+    // route is counted in the order sections are laid, so which stations get the marks depends on that order (in
+    // Synthetic, on the seed through the per-tree shuffle of branches); equal trees are not marked identically.
     private double _routeKm;
     private double _mark = ScenarioSpacingKm / 2;
 
