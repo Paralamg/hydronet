@@ -34,10 +34,10 @@ public sealed class NetworkBuilder
     internal const double PumpResistance = 1.1e-6;
     private const double YoungModulus = 2.06e11;
     private const double PoissonRatio = 0.3;
-    private const double InitialMassFlow = 1;
     private static readonly double[] Hm7000 = [PumpShutoffHead, 0, -PumpResistance];
 
     private readonly double _maxSegmentLength;
+    private readonly double _initialMassFlow;
     private readonly OilPropertiesModel _properties;
     private readonly OilMixture _defaultOil;
     private readonly Graph _graph = new();
@@ -52,12 +52,15 @@ public sealed class NetworkBuilder
     /// <summary>Создаёт пустой построитель.</summary>
     /// <param name="maxSegmentLength">Наибольший шаг сетки труб, м.</param>
     /// <param name="oils">Сорта нефти; первый — сорт по умолчанию.</param>
-    public NetworkBuilder(double maxSegmentLength, IReadOnlyList<Oil> oils)
+    /// <param name="initialMassFlow">Начальный расход открытых дуг, кг/с. Сети с кольцами нужен порядок рабочего расхода.</param>
+    public NetworkBuilder(double maxSegmentLength, IReadOnlyList<Oil> oils, double initialMassFlow = 1)
     {
         Guard.IsTrue(double.IsFinite(maxSegmentLength) && maxSegmentLength > 0, nameof(maxSegmentLength));
         Guard.IsNotNull(oils);
         Guard.IsNotEmpty(oils, nameof(oils));
+        Guard.IsTrue(double.IsFinite(initialMassFlow) && initialMassFlow > 0, nameof(initialMassFlow));
         _maxSegmentLength = maxSegmentLength;
+        _initialMassFlow = initialMassFlow;
         var passports = oils.Select(oil => new OilPassport(oil.Id, oil.Id, oil.Density, ReferencePressure,
             BulkModulus, new ViscosityData.Constant(oil.Viscosity), null, PourPoint, HeatTransfer)).ToArray();
         _properties = new OilPropertiesModel(passports);
@@ -169,8 +172,8 @@ public sealed class NetworkBuilder
             if (model is IClosableArc { IsClosed: true })
                 continue;
 
-            model.InletFlow = model.InletFlow with { MassFlowRate = InitialMassFlow };
-            model.OutletFlow = model.OutletFlow with { MassFlowRate = InitialMassFlow };
+            model.InletFlow = model.InletFlow with { MassFlowRate = _initialMassFlow };
+            model.OutletFlow = model.OutletFlow with { MassFlowRate = _initialMassFlow };
         }
     }
 

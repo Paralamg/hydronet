@@ -9,7 +9,9 @@ internal record Section(string From, string To, double LengthKm, int DiameterMm,
     double HeightStart, double HeightEnd, double Amplitude = 50);
 
 // Lays trunk pipelines with pumping stations section by section and tunes the pump speeds to the design flows.
-internal sealed class TrunkLayout(NetworkBuilder b)
+// zeroHeadMargin raises the lowest speed above the zero-head speed at the design flow; a generator whose actual flows
+// deviate from the design ones needs it to keep pumps from working as throttles.
+internal sealed class TrunkLayout(NetworkBuilder b, double zeroHeadMargin = 1.0)
 {
     private const double TankPressure = 0.8e6;
     private const double TargetSuction = 1.5e6;
@@ -44,13 +46,17 @@ internal sealed class TrunkLayout(NetworkBuilder b)
 
     // In the order of construction: parents precede children and the pumps of the network follow the same order.
     private readonly List<Station> _stations = [];
-    // Route length between stations built so far; a scenario pump is taken at every next 1000 km mark.
+    // Route length between stations built since the last head; a scenario pump is taken at every next 1000 km mark.
+    // Counting per head loads equal trees equally: a nominal-speed pump raises the pressure downstream of it, and
+    // unequal trees would push large flows through the links between them.
     private double _routeKm;
     private double _mark = ScenarioSpacingKm / 2;
 
     public Station Head(double height, int diameterMm, double flow)
     {
         var head = new Station(InnerDiameter(diameterMm), flow, 0, height) { Suction = TankPressure };
+        _routeKm = 0;
+        _mark = ScenarioSpacingKm / 2;
         head.Outlet = StationBuilder.Head(b, height, TankPressure, head.Diameter);
         _stations.Add(head);
         return head;
@@ -114,11 +120,12 @@ internal sealed class TrunkLayout(NetworkBuilder b)
     }
 
     // A crossover between the suctions of two intermediate stations. Their design pressures are equal, so it carries
-    // little flow and does not take part in the tuning.
+    // little flow and does not take part in the tuning. It has no line valves: the law of a valve is quadratic, and at a
+    // flow close to zero its vanishing derivative makes the nodal matrix numerically singular.
     public void Link(Station from, Station to, double lengthKm, int diameterMm)
     {
         var section = new Section("", "", lengthKm, diameterMm, 1, 0, from.Height, to.Height, 0);
-        Line(section, from.Inlet, to.Inlet, 0, lengthKm, InnerDiameter(diameterMm), from.DistanceKm);
+        Line(section, from.Inlet, to.Inlet, 0, lengthKm, InnerDiameter(diameterMm), from.DistanceKm, valves: false);
     }
 
     public BuiltNetwork Build()
@@ -139,9 +146,9 @@ internal sealed class TrunkLayout(NetworkBuilder b)
                section.Amplitude * Math.Sin(2 * Math.PI * waves * share);
     }
 
-    // One string of a leg, split by open line valves at least every 30 km.
+    // One string of a leg, split into pipes of at most 30 km, by default with open line valves between them.
     private void Line(Section section, long from, long to, double startKm, double endKm, double diameter,
-        double headDistance)
+        double headDistance, bool valves = true)
     {
         var pieces = (int)Math.Ceiling((endKm - startKm) / LineValveSpacingKm);
         var pieceKm = (endKm - startKm) / pieces;
@@ -156,6 +163,12 @@ internal sealed class TrunkLayout(NetworkBuilder b)
                 headDistance + piece * pieceKm);
             if (last)
                 return;
+
+            if (!valves)
+            {
+                node = end;
+                continue;
+            }
 
             node = b.Junction(Height(section, high), PressureGuess);
             b.Valve(end, node, diameter, ValveXi);
@@ -207,8 +220,8 @@ internal sealed class TrunkLayout(NetworkBuilder b)
 
             var tuned = isScenario ? StationBuilder.RunningUnits - 1 : StationBuilder.RunningUnits;
             // The lower bound keeps the head non-negative: a pump must not work as a throttle.
-            var lowest = Math.Max(0.3, Math.Sqrt(NetworkBuilder.PumpResistance * flow * flow /
-                                                 NetworkBuilder.PumpShutoffHead));
+            var lowest = Math.Max(0.3, zeroHeadMargin * Math.Sqrt(NetworkBuilder.PumpResistance * flow * flow /
+                                                                  NetworkBuilder.PumpShutoffHead));
             var frequency = Math.Clamp(
                 Math.Sqrt(Math.Max(0, ((head - fixedHead) / tuned + NetworkBuilder.PumpResistance * flow * flow) /
                                       NetworkBuilder.PumpShutoffHead)), lowest, 1.1);
