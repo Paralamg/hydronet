@@ -53,6 +53,9 @@ public class DruzhbaTests
         });
     }
 
+    [Test]
+    public void SameArgumentsGiveSameGraph() => GraphAssert.Same(Build(Druzhba.MaxLevel), Build(Druzhba.MaxLevel));
+
     [TestCase(0)]
     [TestCase(5)]
     public void UnknownLevelIsRejected(int level) =>

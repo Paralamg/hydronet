@@ -16,8 +16,8 @@ public static class StationBuilder
     private const double UnitDiameterRatio = 702.0 / 996.0;
     private const double SuctionGuess = 0.8e6;
     private const double DischargeGuess = 5.8e6;
-    private const int Units = 4;
-    private const int RunningUnits = 3;
+    internal const int Units = 4;
+    internal const int RunningUnits = 3;
 
     /// <summary>Собирает промежуточную НПС.</summary>
     /// <param name="b">Построитель сети.</param>

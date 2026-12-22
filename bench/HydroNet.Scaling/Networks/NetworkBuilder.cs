@@ -28,11 +28,14 @@ public sealed class NetworkBuilder
     private const double BulkModulus = 1.5e9;
     private const double PourPoint = 255;
     private const double HeatTransfer = 100;
-    private const double Roughness = 0.15e-3;
+    internal const double Roughness = 0.15e-3;
+    // HM-7000: head in metres H = PumpShutoffHead * w^2 - PumpResistance * Q^2, Q in m3/h.
+    internal const double PumpShutoffHead = 260;
+    internal const double PumpResistance = 1.1e-6;
     private const double YoungModulus = 2.06e11;
     private const double PoissonRatio = 0.3;
     private const double InitialMassFlow = 1;
-    private static readonly double[] Hm7000 = [260, 0, -1.1e-6];
+    private static readonly double[] Hm7000 = [PumpShutoffHead, 0, -PumpResistance];
 
     private readonly double _maxSegmentLength;
     private readonly OilPropertiesModel _properties;
