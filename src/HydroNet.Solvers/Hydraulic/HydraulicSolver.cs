@@ -124,6 +124,18 @@ public sealed class HydraulicSolver
     /// <summary>Реакции узлов последнего расчёта по индексу расчётного узла.</summary>
     private double[] _reactions = [];
 
+    /// <summary>Обратные производные 1/F_G арок с законом текущей итерации до ограничения жёсткости.</summary>
+    private double[] _inverseDerivatives = [];
+
+    /// <summary>
+    /// Наибольший диагональный вклад арки в строку свободного узла и сумма остальных вкладов по индексу расчётного
+    /// узла (<see cref="CollectStiffness"/>).
+    /// </summary>
+    private double[] _largestStiffness = [], _restStiffness = [];
+
+    /// <summary>Индекс арки с наибольшим вкладом <see cref="_largestStiffness"/> по индексу расчётного узла.</summary>
+    private int[] _largestArc = [];
+
     /// <summary>
     /// Решает стационарную гидравлическую задачу методом глобального градиента и записывает результат в модели графа.
     /// </summary>
@@ -139,6 +151,9 @@ public sealed class HydraulicSolver
     /// Внешний расход положителен при подаче в сеть.
     /// В качестве приближений используются текущие давления узлов с заданным расходом и расходы в начале дуг.
     /// Вблизи нулевого расхода модель может предоставить секущую через <see cref="IZeroFlowLinearization"/>.
+    /// Проводимость дуги с законом в линеаризации Ньютона ограничивается относительно остальных дуг её узлов, чтобы
+    /// почти нулевой расход квадратичного закона не делал узловую матрицу численно вырожденной; невязка закона не
+    /// меняется, и решение удовлетворяет точному закону.
     /// При двух заданных давлениях и нулевой невязке поправка не нужна.
     /// Закрытая дуга (<see cref="IClosableArc.IsClosed"/>) исключается из уравнений: оба её конца получают
     /// точно 0 кг/с и давления своих узлов. Каждая компонента, оставшаяся после исключения закрытых задвижек,
@@ -515,17 +530,112 @@ public sealed class HydraulicSolver
     /// <remarks>
     /// Обратная производная 1/F_G выбирается так же, как прежде в обратном якобиане: дуга между заданными
     /// давлениями с нулевой невязкой поправки не получает, а около нулевого расхода используется секущая
-    /// <see cref="LawBranch.ZeroFlowSlope"/>.
+    /// <see cref="LawBranch.ZeroFlowSlope"/>. Затем вклад каждой арки с законом в строки её свободных узлов
+    /// ограничивается <see cref="MaxStiffnessRatio"/> относительно остальных арок узла. Затраты O(M) на итерацию.
     /// </remarks>
     private void LinearizeLaws(HydraulicOptions options)
     {
+        var inverse = _inverseDerivatives;
+        for (var index = 0; index < ArcsCount; index++)
+            if (Arcs[index] is LawBranch arc)
+                inverse[index] = InverseFlowDerivative(index, arc, _laws[index], options);
+
+        CollectStiffness();
         for (var index = 0; index < ArcsCount; index++)
         {
             if (Arcs[index] is not LawBranch arc)
                 continue;
 
             var law = _laws[index];
-            _ports[index] = LinearizeLaw(_inletFlows[index], law, InverseFlowDerivative(index, arc, law, options));
+            _ports[index] = LinearizeLaw(_inletFlows[index], law, inverse[index] * StiffnessScale(arc, index, law));
+        }
+    }
+
+    /// <summary>
+    /// Наибольшее отношение диагонального вклада арки с законом в строку свободного узла к сумме вкладов остальных
+    /// арок этого узла в линеаризации Ньютона.
+    /// </summary>
+    /// <remarks>
+    /// Производная квадратичного закона (задвижка, насос) по расходу около нуля почти нулевая, и проводимость
+    /// 1/|F_G| такой арки неограниченно растёт. Если узел арки связан с остальной сетью слабее (конец волновой трубы,
+    /// длинная труба), строки её узлов становятся почти линейно зависимыми и <see cref="SparseBlockSolver"/>
+    /// отвергает матрицу. Ограничение уменьшает только наклон линеаризации, а не невязку закона: решение по-прежнему
+    /// удовлетворяет точному закону, поправка расхода арки лишь недорелаксирована, и в цепочке с более мягким
+    /// соседом её ошибка убывает за итерацию примерно в <see cref="MaxStiffnessRatio"/> раз. При обычных расходах
+    /// ограничение не действует.
+    /// </remarks>
+    internal const double MaxStiffnessRatio = 1e4;
+
+    /// <summary>
+    /// Собирает по свободным узлам наибольший диагональный вклад арки, её индекс и сумму остальных вкладов в
+    /// текущей итерации; у арок с законом — по <see cref="_inverseDerivatives"/> до ограничения.
+    /// </summary>
+    /// <remarks>
+    /// Сумма остальных вкладов копится без наибольшего, поэтому не теряет разрядов, если наибольший вклад на много
+    /// порядков больше. Петли не учитываются. Затраты O(M) без выделения памяти.
+    /// </remarks>
+    private void CollectStiffness()
+    {
+        Array.Clear(_largestStiffness);
+        Array.Clear(_restStiffness);
+        for (var index = 0; index < ArcsCount; index++)
+        {
+            var arc = Arcs[index];
+            if (arc.Start == arc.End)
+                continue;
+
+            if (arc is LawBranch)
+            {
+                var (law, inverse) = (_laws[index], Math.Abs(_inverseDerivatives[index]));
+                AddStiffness(arc.Start, index, inverse * Math.Abs(law.InletPressureDerivative));
+                AddStiffness(arc.End, index, inverse * Math.Abs(law.OutletPressureDerivative));
+            }
+            else
+            {
+                AddStiffness(arc.Start, index, Math.Abs(_ports[index].InletByInlet));
+                AddStiffness(arc.End, index, Math.Abs(_ports[index].OutletByOutlet));
+            }
+        }
+    }
+
+    private void AddStiffness(int node, int arc, double value)
+    {
+        if (_knownFlowRows[node] < 0)
+            return;
+
+        if (value > _largestStiffness[node])
+        {
+            _restStiffness[node] += _largestStiffness[node];
+            (_largestStiffness[node], _largestArc[node]) = (value, arc);
+        }
+        else
+        {
+            _restStiffness[node] += value;
+        }
+    }
+
+    /// <summary>
+    /// Множитель обратной производной арки с законом, при котором её вклад в строку каждого свободного конца не
+    /// больше <see cref="MaxStiffnessRatio"/>, умноженного на сумму вкладов остальных арок этого конца.
+    /// </summary>
+    /// <returns>Число из (0, 1]; 1, если ограничение не действует.</returns>
+    private double StiffnessScale(LawBranch arc, int index, ArcParameters law)
+    {
+        if (arc.Start == arc.End)
+            return 1;
+
+        var inverse = Math.Abs(_inverseDerivatives[index]);
+        return Math.Min(Scale(arc.Start, inverse * Math.Abs(law.InletPressureDerivative)),
+            Scale(arc.End, inverse * Math.Abs(law.OutletPressureDerivative)));
+
+        // Only the largest contribution of a node can exceed the rest; a node with nothing else is not limited.
+        double Scale(int node, double own)
+        {
+            if (_knownFlowRows[node] < 0 || own == 0 || _largestArc[node] != index)
+                return 1;
+
+            var rest = _restStiffness[node];
+            return rest > 0 ? Math.Min(1, MaxStiffnessRatio * rest / own) : 1;
         }
     }
 
@@ -562,14 +672,20 @@ public sealed class HydraulicSolver
             : Math.Abs(_inletFlows[index]) <= options.FlowRateAccuracy;
         if (nearZero)
         {
-            // Масштаб округления давлений ограничивает точность гидростатического баланса.
-            // Полный допуск по давлению здесь скрыл бы реальные малые расходы.
+            // A residual above the roundoff of the pressures is a real pressure difference: the secant at its own
+            // scale lands a quadratic law on its root in one step, so even a flow driven by a few ulps is resolved.
+            // The full pressure tolerance as the scale would make that step too short and hide such flows.
             var (startPressure, endPressure) = (NodesPressure[arc.Start], NodesPressure[arc.End]);
-            var roundoff = Math.Max(double.Epsilon, Math.ScaleB(Math.Max(startPressure, endPressure), -53));
+            var pressure = Math.Max(startPressure, endPressure);
+            var roundoff = Math.Max(double.Epsilon, Math.ScaleB(pressure, -53));
             if (fixedPressures && residual <= Math.Min(options.PressureAccuracy, roundoff))
                 return 0;
 
-            slope = arc.ZeroFlowSlope(startPressure, endPressure, Math.Max(residual, roundoff)) ?? slope;
+            // A residual within the roundoff carries no flow scale: the secant at the roundoff itself would make the
+            // arc stiffer than its neighbours by up to eight orders (a cold start with equal pressures). A difference
+            // resolved with half of the digits of the pressures still makes the arc a near short circuit.
+            var scale = residual > roundoff ? residual : Math.Max(roundoff, Math.ScaleB(pressure, -26));
+            slope = arc.ZeroFlowSlope(startPressure, endPressure, scale) ?? slope;
         }
 
         var inverseDerivative = 1.0 / slope;
@@ -836,6 +952,9 @@ public sealed class HydraulicSolver
         NodesPressure = new double[NodesCount];
         _sums = new CompensatedSum[NodesCount];
         _reactions = new double[NodesCount];
+        _largestStiffness = new double[NodesCount];
+        _restStiffness = new double[NodesCount];
+        _largestArc = new int[NodesCount];
     }
 
     /// <summary>
@@ -893,6 +1012,7 @@ public sealed class HydraulicSolver
         _outletFlows = new double[ArcsCount];
         _laws = new ArcParameters[ArcsCount];
         _ports = new PortLinearization[ArcsCount];
+        _inverseDerivatives = new double[ArcsCount];
     }
 
     /// <summary>
