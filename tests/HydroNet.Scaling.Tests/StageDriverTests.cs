@@ -20,8 +20,7 @@ public class StageDriverTests
     }
 
     [TestCase(false)]
-    [TestCase(true, Ignore = "Public DynamicSolver.Step is singular with a non-uniform batch fill on Druzhba(1); " +
-        "deferred to the solver robustness task.")]
+    [TestCase(true)]
     public void DriverMatchesPublicStepBitwise(bool batches)
     {
         var (publicNet, publicOptions) = Prepare(2000, batches);
