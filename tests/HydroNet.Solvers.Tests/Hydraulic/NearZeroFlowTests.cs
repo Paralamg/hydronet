@@ -49,11 +49,22 @@ public class NearZeroFlowTests
         {
             consumer.SetBoundary(300 - Math.Min(step, 30) * rate);
             solver.Step(1, options);
-            Assert.That(valve.OutletFlow.MassFlowRate,
-                Is.EqualTo(spool.InletFlow.MassFlowRate).Within(options.FlowRateAccuracy), $"step {step}");
+            Assert.Multiple(() =>
+            {
+                Assert.That(valve.OutletFlow.MassFlowRate,
+                    Is.EqualTo(spool.InletFlow.MassFlowRate).Within(options.FlowRateAccuracy), $"step {step}");
+                // CheckResiduals measures only steady states, so the dynamic step is checked by the law of the valve
+                // and the balance of the junction it hangs on.
+                Assert.That(Math.Abs(valve.SolveHydraulic().Factor), Is.LessThanOrEqualTo(options.PressureAccuracy),
+                    $"step {step}");
+                Assert.That(JunctionImbalance(graph, 2), Is.Zero.Within(1e-6), $"step {step}");
+            });
         }
 
         Assert.That(solver.Time, Is.EqualTo(60));
+        // The steady state at the final demand still converges and passes the residual check.
+        hydraulic.Solve(graph, options);
+        Assert.That(hydraulic.CheckResiduals(graph, options), Is.True);
     }
 
     // Symptom 2 of the bench: a cold start with zero flows and equal pressures. The valves of a station have no residual
@@ -157,6 +168,21 @@ public class NearZeroFlowTests
         var density = Properties.CreateState(Mix, Pin, Temperature).Density;
         var expected = density * Area * Math.Sqrt(2 * drop / (density * (lowXi + highXi)));
         Assert.That(low.InletFlow.MassFlowRate, Is.EqualTo(expected).Within(1e-9 * expected));
+    }
+
+    /// <summary>Mass inflow minus outflow of the arc ends at node <paramref name="id"/>, kg/s.</summary>
+    private static double JunctionImbalance(Graph graph, long id)
+    {
+        var balance = 0.0;
+        foreach (var arc in graph.Arcs)
+        {
+            if (arc.End.Id == id)
+                balance += arc.Model!.OutletFlow.MassFlowRate;
+            if (arc.Start.Id == id)
+                balance -= arc.Model!.InletFlow.MassFlowRate;
+        }
+
+        return balance;
     }
 
     private static PipeGeometry Hilly(double length, double amplitude) =>

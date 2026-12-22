@@ -209,6 +209,124 @@ public class DeadEndEliminationTests
         Assert.That(solver.Time, Is.EqualTo(1));
     }
 
+    // A pendant consumer behind a valve (no wave pipe) is a dead end only while its demand is exactly zero: switching the
+    // demand on and off again rebuilds the structure each time, drops and restores the peeling and keeps node 2 balanced.
+    [Test]
+    public void DynamicPendantConsumerDemandToggleRebuildsStructure()
+    {
+        const double demand = 10;
+        var (graph, _) = WaveLineWithJunction();
+        var pendant = ConsumerModel.FromMassFlowRate(5, 0);
+        graph.AddNode(pendant);
+        var valve = new ValveModel(30, Diameter, 2);
+        graph.AddArc(valve, 2, 5);
+        Bind(graph, Pin);
+        var hydraulic = new HydraulicSolver();
+        hydraulic.Solve(graph, Tight);
+        var solver = new DynamicSolver(hydraulic);
+        solver.Initialize(graph, new WaveOptions { MaxSegmentLength = 500 });
+        hydraulic.Diagnostics.Enabled = true;
+        solver.Step(1, Tight);
+        var builds = hydraulic.Diagnostics.StructureBuilds;
+        Assert.That(hydraulic.Diagnostics.PeeledNodes, Is.EqualTo(1));
+
+        pendant.SetBoundary(demand);
+        solver.Step(1, Tight);
+        Assert.Multiple(() =>
+        {
+            Assert.That(hydraulic.Diagnostics.StructureBuilds, Is.EqualTo(builds + 1));
+            Assert.That(hydraulic.Diagnostics.PeeledNodes, Is.Zero);
+            Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(demand).Within(Tight.FlowRateAccuracy));
+            Assert.That(NodeImbalance(graph, 2), Is.Zero.Within(1e-9));
+        });
+
+        pendant.SetBoundary(0);
+        solver.Step(1, Tight);
+        Assert.Multiple(() =>
+        {
+            Assert.That(hydraulic.Diagnostics.StructureBuilds, Is.EqualTo(builds + 2));
+            Assert.That(hydraulic.Diagnostics.PeeledNodes, Is.EqualTo(1));
+            Assert.That((valve.InletFlow.MassFlowRate, valve.OutletFlow.MassFlowRate), Is.EqualTo((0.0, 0.0)));
+            Assert.That(Pressure(graph, 5), Is.EqualTo(Pressure(graph, 2)).Within(Tight.PressureAccuracy));
+            Assert.That(NodeImbalance(graph, 2), Is.Zero.Within(1e-9));
+        });
+    }
+
+    // A pendant inclined multi-segment pipe to a zero-offtake node, both arc orientations, uphill and downhill: the
+    // profile is built at zero flow from the root, so the end holds p_root − ∫ρ(p) g dz with the compressible density.
+    [TestCase(false, 200.0)]
+    [TestCase(false, -200.0)]
+    [TestCase(true, 200.0)]
+    [TestCase(true, -200.0)]
+    public void SteadyPendantInclinedPipeHoldsHydrostaticHead(bool reversed, double rise)
+    {
+        const double length = 10_000;
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(2, 100));
+        graph.AddNode(new JunctionModel(3));
+        graph.AddArc(new ValveModel(10, Diameter, 10), 1, 2);
+        // The node 3 end of the pipe lies `rise` metres above node 2 in both orientations.
+        var (from, to, start, end) = reversed ? (3L, 2L, rise, 0.0) : (2L, 3L, 0.0, rise);
+        var geometry = new PipeGeometry(length, Diameter, Roughness, 1000,
+            [new ElevationPoint(0, start), new ElevationPoint(length, end)]);
+        var pipe = new PipeModel(11, geometry, PipeMode.QuasiSteady, Wall);
+        graph.AddArc(pipe, from, to);
+        Bind(graph);
+        var solver = new HydraulicSolver();
+
+        solver.Solve(graph, Tight);
+
+        var root = Pressure(graph, 2);
+        var expected = Hydrostatic(root, rise);
+        var incompressible = root - Properties.CreateState(Mix, root, Temperature).Density * Gravity * rise;
+        Assert.Multiple(() =>
+        {
+            Assert.That(pipe.SegmentCount, Is.EqualTo(10));
+            Assert.That(solver.Diagnostics.PeeledNodes, Is.EqualTo(1));
+            Assert.That((pipe.InletFlow.MassFlowRate, pipe.OutletFlow.MassFlowRate), Is.EqualTo((0.0, 0.0)));
+            Assert.That(pipe.MassFlowRates, Is.All.EqualTo(0.0));
+            // The segment law averages the density over 20 m of rise; that quadrature error is ~2e-3 Pa in total.
+            Assert.That(Pressure(graph, 3), Is.EqualTo(expected).Within(1e-2));
+            // The density correction is resolved: the incompressible estimate is off by far more than the tolerance.
+            Assert.That(Math.Abs(incompressible - expected), Is.GreaterThan(100));
+            Assert.That(solver.CheckResiduals(graph, Tight), Is.True);
+        });
+    }
+
+    /// <summary>Pressure after a rise of <paramref name="rise"/> metres at rest: dp/dz = −ρ(p) g by RK4, 10⁴ steps.</summary>
+    private static double Hydrostatic(double pressure, double rise)
+    {
+        const int steps = 10_000;
+        var h = rise / steps;
+        double Slope(double p) => -Properties.CreateState(Mix, p, Temperature).Density * Gravity;
+        for (var i = 0; i < steps; i++)
+        {
+            var k1 = Slope(pressure);
+            var k2 = Slope(pressure + h / 2 * k1);
+            var k3 = Slope(pressure + h / 2 * k2);
+            var k4 = Slope(pressure + h * k3);
+            pressure += h / 6 * (k1 + 2 * k2 + 2 * k3 + k4);
+        }
+
+        return pressure;
+    }
+
+    /// <summary>Mass inflow minus outflow of the arc ends at node <paramref name="id"/>, kg/s.</summary>
+    private static double NodeImbalance(Graph graph, long id)
+    {
+        var balance = 0.0;
+        foreach (var arc in graph.Arcs)
+        {
+            if (arc.End.Id == id)
+                balance += arc.Model!.OutletFlow.MassFlowRate;
+            if (arc.Start.Id == id)
+                balance -= arc.Model!.InletFlow.MassFlowRate;
+        }
+
+        return balance;
+    }
+
     /// <summary>Producer 1 — wave pipe 10 km — junction 2 — wave pipe 10 km — consumer 3 (300 kg/s).</summary>
     private static (Graph Graph, ConsumerModel Consumer) WaveLineWithJunction()
     {
