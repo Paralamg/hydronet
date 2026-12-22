@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Pipes;
 using HydroNet.Network;
 using HydroNet.Solvers.Dynamic;
@@ -9,8 +10,9 @@ using HydroNet.Solvers.Transport;
 namespace HydroNet.Scaling.Measure;
 
 /// <summary>
-/// Повторяет успешную ветку <see cref="DynamicSolver.Step"/> с замером стадий: тот же порядок вызовов, допуски и
-/// внутренний шаг, но без снимка состояния и отката.
+/// Повторяет успешную ветку <see cref="DynamicSolver.Step"/> с замером стадий: тот же порядок вызовов, допуски,
+/// внутренний шаг и копии состояния для отката, но без самого отката. Проверка скоростей волны после шага входит в
+/// <see cref="StageTimes.CompleteMs"/>.
 /// </summary>
 /// <remarks>Включает <see cref="HydraulicSolver.Diagnostics"/> переданного решателя. Один экземпляр — одна сеть.</remarks>
 public sealed class StageDriver
@@ -23,7 +25,13 @@ public sealed class StageDriver
     private readonly ITwoPortArc[] _ports;
     private readonly WaveTransport? _transport;
     private readonly bool _hasWaves;
-    private long _prepare, _solve, _complete, _write, _transportTicks;
+    private readonly Graph _graph;
+    private readonly WaveTwoPort[] _waves;
+    private readonly IRestorableArc[] _restorables;
+    private readonly object[] _saved;
+    private GraphSnapshot? _snapshot;
+    private ComputationalNetwork.State? _state;
+    private long _prepare, _solve, _complete, _write, _transportTicks, _snapshotTicks;
     private HydraulicDiagnostics _start = new();
 
     /// <summary>Инициализирует расчёт так же, как <see cref="DynamicSolver.Initialize(Graph, WaveOptions, double)"/>.</summary>
@@ -41,6 +49,10 @@ public sealed class StageDriver
         _ports = setup.Ports;
         _transport = setup.Transport;
         _hasWaves = setup.Waves.Length > 0;
+        _graph = setup.Graph;
+        _waves = setup.Waves;
+        _restorables = setup.Restorables;
+        _saved = new object[_restorables.Length];
         TimeStep = setup.TimeStep;
         Points = setup.Grids.Sum(grid => grid.CharacteristicSegments + (grid.RemainderLength > 0 ? 2L : 1L));
         hydraulic.Diagnostics.Enabled = true;
@@ -62,14 +74,15 @@ public sealed class StageDriver
             return new StageTimes(Ms(_prepare), Ms(_solve), Ms(_complete), Ms(_write), Ms(_transportTicks),
                 Ms(d.EvaluateTicks - _start.EvaluateTicks), Ms(d.LinearizeTicks - _start.LinearizeTicks),
                 Ms(d.AssembleTicks - _start.AssembleTicks), Ms(d.LuTicks - _start.LuTicks),
-                Ms(d.CorrectTicks - _start.CorrectTicks), Ms(d.StructureTicks - _start.StructureTicks));
+                Ms(d.CorrectTicks - _start.CorrectTicks), Ms(d.StructureTicks - _start.StructureTicks),
+                Ms(_snapshotTicks));
         }
     }
 
     /// <summary>Обнуляет накопленные длительности (например, после разогрева).</summary>
     public void ResetTimes()
     {
-        _prepare = _solve = _complete = _write = _transportTicks = 0;
+        _prepare = _solve = _complete = _write = _transportTicks = _snapshotTicks = 0;
         var d = _hydraulic.Diagnostics;
         _start = new HydraulicDiagnostics
         {
@@ -94,9 +107,12 @@ public sealed class StageDriver
         HydraulicSolver.ValidateOptions(options);
         var token = CancellationToken.None;
 
+        var s0 = Stopwatch.GetTimestamp();
+        SaveState();
         var t0 = Stopwatch.GetTimestamp();
         _network.RefreshBoundaries();
         _network.RefreshClosures();
+        _snapshotTicks += t0 - s0;
         var t1 = Stopwatch.GetTimestamp();
         _prepare += t1 - t0;
         _transport?.BeginUserStep();
@@ -124,6 +140,26 @@ public sealed class StageDriver
             _complete += e - d;
             _write += f - e;
         }
+
+        // The public step ends by checking the wave speeds for its warnings.
+        var w0 = Stopwatch.GetTimestamp();
+        foreach (var wave in _waves)
+            wave.Wave.CurrentWaveSpeed();
+        _complete += Stopwatch.GetTimestamp() - w0;
+    }
+
+    // The same copies the public step takes for its rollback; they are never restored here.
+    private void SaveState()
+    {
+        if (_snapshot is null)
+            _snapshot = GraphSnapshot.Capture(_graph);
+        else
+            _snapshot.Recapture(_graph);
+        _state = _network.CaptureState(_state);
+        foreach (var wave in _waves)
+            wave.Wave.SaveLayer();
+        for (var i = 0; i < _restorables.Length; i++)
+            _saved[i] = _restorables[i].SaveAcceptedState();
     }
 
     private static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;

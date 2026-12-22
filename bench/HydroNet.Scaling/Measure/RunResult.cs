@@ -26,9 +26,10 @@ public sealed record RunSpec(string Series, string Network, int Size, double Dx,
 /// <param name="LuMs">МГГ: численные факторизации и решения.</param>
 /// <param name="CorrectMs">МГГ: поправки.</param>
 /// <param name="StructureMs">МГГ: перестройка структуры с первым решением после неё.</param>
+/// <param name="SnapshotMs">Копии принятого состояния перед шагом пользователя для отката.</param>
 public sealed record StageTimes(double PrepareMs, double HydraulicMs, double CompleteMs, double WriteMs,
     double TransportMs, double EvaluateMs, double LinearizeMs, double AssembleMs, double LuMs, double CorrectMs,
-    double StructureMs);
+    double StructureMs, double SnapshotMs);
 
 /// <summary>Итог измерения одной точки ряда.</summary>
 /// <param name="Spec">Параметры точки.</param>
@@ -44,7 +45,7 @@ public sealed record StageTimes(double PrepareMs, double HydraulicMs, double Com
 /// <param name="BlockCount">Число блоков узловой матрицы.</param>
 /// <param name="LargestBlock">Наибольший блок.</param>
 /// <param name="NonZeros">Число ненулевых элементов узловой матрицы.</param>
-/// <param name="Stages">Стадии шага; null, если не измерялись.</param>
+/// <param name="Stages">Стадии шага, суммы за весь интервал <see cref="RunSpec.Interval"/>; null, если не измерялись.</param>
 /// <param name="StagesValid">Драйвер стадий совпал с публичным шагом.</param>
 /// <param name="PeakWorkingSetMb">Пиковый рабочий набор процесса, МБ.</param>
 /// <param name="AllocatedBytesPerModelSecond">Выделенные байты на модельную секунду.</param>

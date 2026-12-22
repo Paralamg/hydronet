@@ -68,7 +68,8 @@ public class StageDriverTests
         }
 
         var t = driver.Times;
-        var sum = t.PrepareMs + t.HydraulicMs + t.CompleteMs + t.WriteMs + t.TransportMs;
+        var sum = t.PrepareMs + t.HydraulicMs + t.CompleteMs + t.WriteMs + t.TransportMs + t.SnapshotMs;
+        Assert.That(t.SnapshotMs, Is.Positive);
         TestContext.Out.WriteLine($"measured {measured:F2} ms, stages {sum:F2} ms: {t}");
         Assert.That(sum / measured, Is.InRange(0.9, 1.1));
     }

@@ -7,6 +7,8 @@
         <Nullable>enable</Nullable>
         <IsPackable>false</IsPackable>
         <ServerGarbageCollector>false</ServerGarbageCollector>
+        <!-- With tiering the public step, measured first, runs on unoptimized code several times slower. -->
+        <TieredCompilation>false</TieredCompilation>
     </PropertyGroup>
 
     <ItemGroup>
