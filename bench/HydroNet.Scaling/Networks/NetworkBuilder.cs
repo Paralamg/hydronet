@@ -41,6 +41,7 @@ public sealed class NetworkBuilder
     private readonly List<PumpModel> _scenarioPumps = [];
     private readonly Dictionary<long, (PipeModel Pipe, double HeadDistanceKm)> _pipes = [];
     private readonly Dictionary<long, PumpModel> _pumps = [];
+    private readonly List<long> _pumpIds = [];
     private int _stations;
     private int _closedValves;
     private double _pipeLength;
@@ -129,8 +130,12 @@ public sealed class NetworkBuilder
         var pump = new PumpModel(NextArcId, Hm7000, relativeFrequency);
         var id = AddArc(pump, from, to);
         _pumps.Add(id, pump);
+        _pumpIds.Add(id);
         return id;
     }
+
+    /// <summary>Идентификаторы дуг насосов в порядке добавления.</summary>
+    public IReadOnlyList<long> PumpIds => _pumpIds;
 
     /// <summary>Учитывает ещё одну НПС.</summary>
     public void MarkStation() => _stations++;
