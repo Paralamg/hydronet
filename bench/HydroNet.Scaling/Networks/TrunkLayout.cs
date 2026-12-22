@@ -120,12 +120,11 @@ internal sealed class TrunkLayout(NetworkBuilder b, double zeroHeadMargin = 1.0)
     }
 
     // A crossover between the suctions of two intermediate stations. Their design pressures are equal, so it carries
-    // little flow and does not take part in the tuning. It has no line valves: the law of a valve is quadratic, and at a
-    // flow close to zero its vanishing derivative makes the nodal matrix numerically singular.
+    // little flow and does not take part in the tuning.
     public void Link(Station from, Station to, double lengthKm, int diameterMm)
     {
         var section = new Section("", "", lengthKm, diameterMm, 1, 0, from.Height, to.Height, 0);
-        Line(section, from.Inlet, to.Inlet, 0, lengthKm, InnerDiameter(diameterMm), from.DistanceKm, valves: false);
+        Line(section, from.Inlet, to.Inlet, 0, lengthKm, InnerDiameter(diameterMm), from.DistanceKm);
     }
 
     public BuiltNetwork Build()
@@ -146,9 +145,9 @@ internal sealed class TrunkLayout(NetworkBuilder b, double zeroHeadMargin = 1.0)
                section.Amplitude * Math.Sin(2 * Math.PI * waves * share);
     }
 
-    // One string of a leg, split into pipes of at most 30 km, by default with open line valves between them.
+    // One string of a leg, split into pipes of at most 30 km, with open line valves between them.
     private void Line(Section section, long from, long to, double startKm, double endKm, double diameter,
-        double headDistance, bool valves = true)
+        double headDistance)
     {
         var pieces = (int)Math.Ceiling((endKm - startKm) / LineValveSpacingKm);
         var pieceKm = (endKm - startKm) / pieces;
@@ -163,12 +162,6 @@ internal sealed class TrunkLayout(NetworkBuilder b, double zeroHeadMargin = 1.0)
                 headDistance + piece * pieceKm);
             if (last)
                 return;
-
-            if (!valves)
-            {
-                node = end;
-                continue;
-            }
 
             node = b.Junction(Height(section, high), PressureGuess);
             b.Valve(end, node, diameter, ValveXi);

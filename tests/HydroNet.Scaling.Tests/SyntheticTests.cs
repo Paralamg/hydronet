@@ -1,4 +1,5 @@
 using HydroNet.Models.Arcs;
+using HydroNet.Models.Pipes;
 using HydroNet.Network;
 using HydroNet.Scaling.Networks;
 using HydroNet.Solvers.Hydraulic;
@@ -67,6 +68,23 @@ public class SyntheticTests
             Assert.That(network.Pipes.Values.Max(pipe => pipe.Pipe.Coordinates[^1]), Is.LessThanOrEqualTo(30_000));
             Assert.That(network.ScenarioPumps.Select(pump => pump.RelativeFrequency), Is.All.EqualTo(1.0));
         });
+    }
+
+    [Test]
+    public void PipesAreSeparatedByLineValves()
+    {
+        var graph = Build(3).Graph;
+        var arcs = graph.Nodes.ToDictionary(node => node.Id, _ => new List<Arc>());
+        foreach (var arc in graph.Arcs)
+        {
+            arcs[arc.Start.Id].Add(arc);
+            arcs[arc.End.Id].Add(arc);
+        }
+
+        // A node joining just two line pipes would make one unsectioned run of more than a pipe length. Station
+        // piping is shorter than a kilometre.
+        Assert.That(arcs.Values.Count(joined => joined.Count == 2 &&
+            joined.All(arc => arc.Model is PipeModel pipe && pipe.Coordinates[^1] > 1000)), Is.Zero);
     }
 
     [Test]
