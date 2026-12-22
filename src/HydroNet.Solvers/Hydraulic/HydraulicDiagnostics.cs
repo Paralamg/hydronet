@@ -25,6 +25,9 @@ internal sealed class HydraulicDiagnostics
     /// <summary>Число блоков, наибольший блок и число хранимых ненулевых элементов узловой матрицы.</summary>
     public int BlockCount, LargestBlock, NonZeros;
 
+    /// <summary>Число тупиковых узлов, исключённых из узловой системы (<see cref="DeadEnds"/>).</summary>
+    public int PeeledNodes;
+
     /// <summary>Обнуляет счётчики и длительности; размеры структуры и <see cref="Enabled"/> сохраняются.</summary>
     public void Reset()
     {

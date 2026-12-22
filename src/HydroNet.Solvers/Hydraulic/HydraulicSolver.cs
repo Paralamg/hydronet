@@ -16,8 +16,8 @@ namespace HydroNet.Solvers.Hydraulic;
 public sealed class HydraulicSolver
 {
     /// <summary>
-    /// Строка узла среди узлов со свободным давлением или −1 для заданного давления и временной опоры, по индексу
-    /// расчётного узла.
+    /// Строка узла среди узлов со свободным давлением или −1 для заданного давления, временной опоры и
+    /// отсечённого тупикового узла, по индексу расчётного узла.
     /// </summary>
     private int[] _knownFlowRows = [];
 
@@ -46,7 +46,19 @@ public sealed class HydraulicSolver
     private int[] _references = [];
 
     /// <summary>
-    /// Активные арки расчётного представления в порядке добавления: все, кроме закрытых (<see cref="IClosableArc"/>).
+    /// Тупиковые ветви структуры <see cref="_prepared"/>; <see langword="null"/> после прямого <see cref="Initialize"/>.
+    /// </summary>
+    private DeadEnds? _deadEnds;
+
+    /// <summary>
+    /// Отсечённые арки тупиковых ветвей в порядке отсечения: арка, её индекс в расчётном представлении и отсечённый
+    /// конец. В <see cref="Arcs"/> они не входят.
+    /// </summary>
+    private (Branch Arc, int Index, int Node)[] _peeled = [];
+
+    /// <summary>
+    /// Арки узловой системы в порядке добавления: все, кроме закрытых (<see cref="IClosableArc"/>) и отсечённых
+    /// тупиковых (<see cref="DeadEnds"/>).
     /// </summary>
     private Branch[] Arcs { get; set; } = [];
 
@@ -131,6 +143,9 @@ public sealed class HydraulicSolver
     /// Закрытая дуга (<see cref="IClosableArc.IsClosed"/>) исключается из уравнений: оба её конца получают
     /// точно 0 кг/с и давления своих узлов. Каждая компонента, оставшаяся после исключения закрытых задвижек,
     /// должна содержать узел с заданным давлением.
+    /// Тупиковые ветви — висячие поддеревья узлов с нулевым заданным расходом (<see cref="DeadEnds"/>), например
+    /// резервная линия до закрытой задвижки, — исключаются из узловой системы: их арки получают точно 0 кг/с, а
+    /// давления узлов после сходимости находятся из законов арок при нулевом расходе от корня ветви к листьям.
     /// Для сходимости проверяются невязки и поправки давлений и расходов.
     /// Каждая арка видна узловой системе как двухполюсник (<see cref="PortLinearization"/>): дуга с законом через
     /// адаптер ĝ = G − F/F_G, Y = −[F_нач, F_кон]/F_G, элемент <see cref="ITwoPortArc"/> — своей линеаризацией
@@ -188,10 +203,14 @@ public sealed class HydraulicSolver
     /// ошибке или отмене состояния моделей <see cref="ModelBranch"/> восстанавливаются.
     /// Опоры компонент (<see cref="PressureComponents"/>), шаблон узловой матрицы, анализ блочного решателя и
     /// рабочие массивы строятся при первом расчёте представления и переиспользуются при повторных: итерации памяти
-    /// не выделяют. При смене режима закрытия (<see cref="ComputationalNetwork.ClosureVersion"/>) или вида расчёта
-    /// того же представления заново строятся активные арки, опоры, строки свободных давлений, шаблон, разбиение на
-    /// блоки и рабочие массивы за O(N + M log M). Временная опора исключена из строк МГГ: её давление — текущее
-    /// давление узла в представлении (принятый слой), заданный расход не заменяется реакцией, а её итоговый
+    /// не выделяют. При смене режима закрытия (<see cref="ComputationalNetwork.ClosureVersion"/>), вида расчёта
+    /// или набора узлов с точно нулевым заданным расходом того же представления заново строятся активные арки,
+    /// опоры, тупиковые ветви (<see cref="DeadEnds"/>), строки свободных давлений, шаблон, разбиение на блоки и
+    /// рабочие массивы за O(N + M log M); набор нулевых расходов сверяется при каждом вызове за O(N). Тупиковые
+    /// ветви ищутся после назначения временных опор: опора не отсекается, и её выбор по полной компоненте не
+    /// меняется. На шаге по времени отсечение останавливается на волновой трубе. Временная опора исключена из
+    /// строк МГГ: её давление — текущее давление узла в представлении (принятый слой), заданный расход не
+    /// заменяется реакцией, а её итоговый
     /// баланс входит в критерий сходимости. Совместимость заданных расходов отсечённых групп проверяется при
     /// каждом вызове с допуском <see cref="HydraulicOptions.FlowRateAccuracy"/>; дисбаланс в пределах допуска остаётся
     /// невязкой строки временной опоры, и при дисбалансе, близком к допуску, МГГ может не сойтись с
@@ -217,8 +236,9 @@ public sealed class HydraulicSolver
         // The structure depends on the topology and the boundary types, which a network keeps for its whole life
         // (RefreshBoundaries rejects a changed type), on the closure mode and on the kind of solve. Repeated steps in
         // one mode reuse the template and the analysis; a new mode of the same network keeps the node arrays.
+        // Dead ends also depend on which given flows are exactly zero, which a step may change.
         if (!ReferenceEquals(_prepared, network) || _preparedVersion != network.ClosureVersion ||
-            _preparedDynamic != dynamicStep)
+            _preparedDynamic != dynamicStep || !_deadEnds!.Matches(network))
         {
             var started = Timestamp();
             _prepared = null;
@@ -226,7 +246,10 @@ public sealed class HydraulicSolver
                 BindNodes(network);
             SelectBranches(network);
             var components = PressureComponents.Analyze(network, Arcs, _closedIndices, dynamicStep);
-            BuildStructure(components);
+            // After the references: a temporary reference is never peeled and keeps the choice of the full component.
+            var deadEnds = DeadEnds.Analyze(network, Arcs, components);
+            Peel(deadEnds);
+            BuildStructure(components, deadEnds);
             (_prepared, _preparedVersion, _preparedDynamic) = (network, network.ClosureVersion, dynamicStep);
             if (Diagnostics.Enabled)
                 Diagnostics.StructureBuilds++;
@@ -248,6 +271,7 @@ public sealed class HydraulicSolver
         {
             SolveHydraulic(options, token);
             token.ThrowIfCancellationRequested();
+            RestoreDeadEnds(options);
             var reactions = GetReactions();
             CommitResults(reactions);
             if (writeSteadyResults)
@@ -775,6 +799,8 @@ public sealed class HydraulicSolver
 
         for (var index = 0; index < ArcsCount; index++)
             network.SetBranchFlows(_activeIndices[index], _inletFlows[index], _outletFlows[index]);
+        foreach (var (_, index, _) in _peeled)
+            network.SetBranchFlows(index, 0, 0);
         foreach (var index in _closedIndices)
             network.SetBranchFlows(index, 0, 0);
     }
@@ -796,7 +822,8 @@ public sealed class HydraulicSolver
         _prepared = null;
         BindNodes(network);
         SelectBranches(network);
-        BuildStructure(null);
+        _peeled = [];
+        BuildStructure(null, null);
     }
 
     /// <summary>Запоминает расчётное представление и создаёт рабочие векторы по всем его узлам.</summary>
@@ -818,23 +845,32 @@ public sealed class HydraulicSolver
     /// <param name="components">
     /// Опоры компонент или <see langword="null"/>, если временных опор нет (<see cref="Initialize"/>).
     /// </param>
+    /// <param name="deadEnds">
+    /// Тупиковые ветви, уже исключённые из <see cref="Arcs"/> (<see cref="Peel"/>), или <see langword="null"/>, если
+    /// их нет (<see cref="Initialize"/>).
+    /// </param>
     /// <remarks>
-    /// Закрытые арки не входят в шаблон. Затраты O(N + M log M), как у построения <see cref="NodalSystem"/>.
+    /// Закрытые и отсечённые арки не входят в шаблон, отсечённые узлы не получают строк. Затраты O(N + M log M), как
+    /// у построения <see cref="NodalSystem"/>.
     /// </remarks>
-    private void BuildStructure(PressureComponents? components)
+    private void BuildStructure(PressureComponents? components, DeadEnds? deadEnds)
     {
         var network = _network!;
+        var peeled = new bool[NodesCount];
+        foreach (var node in deadEnds?.Nodes ?? [])
+            peeled[node] = true;
         var nodesWithKnownFlow = new List<int>();
         var knownFlowRows = new int[NodesCount];
         for (var index = 0; index < NodesCount; index++)
         {
-            var free = !network.IsPressureKnown(index) && components?.IsReference(index) != true;
+            var free = !network.IsPressureKnown(index) && components?.IsReference(index) != true && !peeled[index];
             knownFlowRows[index] = free ? nodesWithKnownFlow.Count : -1;
             if (free)
                 nodesWithKnownFlow.Add(index);
         }
 
         _components = components;
+        _deadEnds = deadEnds;
         _references = components?.References ?? [];
         NodesWithKnownFlow = [.. nodesWithKnownFlow];
         _knownFlowRows = knownFlowRows;
@@ -852,6 +888,7 @@ public sealed class HydraulicSolver
         Diagnostics.BlockCount = _linearSolver.BlockCount;
         Diagnostics.LargestBlock = _linearSolver.LargestBlock;
         Diagnostics.NonZeros = _system.Columns.Length;
+        Diagnostics.PeeledNodes = _peeled.Length;
         _inletFlows = new double[ArcsCount];
         _outletFlows = new double[ArcsCount];
         _laws = new ArcParameters[ArcsCount];
@@ -891,6 +928,70 @@ public sealed class HydraulicSolver
         Arcs = arcs;
         _activeIndices = activeIndices;
         _closedIndices = closedIndices;
+    }
+
+    /// <summary>
+    /// Исключает арки тупиковых ветвей из <see cref="Arcs"/> и запоминает их в порядке отсечения для
+    /// <see cref="RestoreDeadEnds"/>.
+    /// </summary>
+    /// <param name="deadEnds">Тупиковые ветви по текущим <see cref="Arcs"/>.</param>
+    /// <remarks>Затраты O(M).</remarks>
+    private void Peel(DeadEnds deadEnds)
+    {
+        var peeled = new (Branch Arc, int Index, int Node)[deadEnds.Nodes.Length];
+        var removed = new bool[ArcsCount];
+        for (var k = 0; k < peeled.Length; k++)
+        {
+            var arc = deadEnds.Arcs[k];
+            removed[arc] = true;
+            peeled[k] = (Arcs[arc], _activeIndices[arc], deadEnds.Nodes[k]);
+        }
+
+        if (peeled.Length > 0)
+        {
+            var arcs = new Branch[ArcsCount - peeled.Length];
+            var activeIndices = new int[arcs.Length];
+            var kept = 0;
+            for (var index = 0; index < ArcsCount; index++)
+            {
+                if (removed[index])
+                    continue;
+                arcs[kept] = Arcs[index];
+                activeIndices[kept++] = _activeIndices[index];
+            }
+
+            Arcs = arcs;
+            _activeIndices = activeIndices;
+        }
+
+        _peeled = peeled;
+    }
+
+    /// <summary>
+    /// Находит давления отсечённых узлов после сходимости МГГ: от корня каждой тупиковой ветви к листьям закон
+    /// отсечённой арки решается при нулевом расходе относительно давления отсечённого конца.
+    /// </summary>
+    /// <param name="options">Точность скалярного метода Ньютона (<see cref="DeadEnds.SolvePressure{TLaw}"/>).</param>
+    /// <remarks>
+    /// Обратный порядок отсечения гарантирует, что давление другого конца уже известно. Расходы отсечённых арок —
+    /// точный ноль. Арка <see cref="ModelBranch"/> пишет состояние модели при найденном давлении, стационарная
+    /// труба — нулевой профиль. Затраты O(P) вычислений законов на итерацию для P отсечённых арок.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Давление узла не найдено.</exception>
+    private void RestoreDeadEnds(HydraulicOptions options)
+    {
+        for (var k = _peeled.Length - 1; k >= 0; k--)
+        {
+            var (arc, _, node) = _peeled[k];
+            var atEnd = arc.End == node;
+            var known = NodesPressure[atEnd ? arc.Start : arc.End];
+            NodesPressure[node] = arc switch
+            {
+                LawBranch law => DeadEnds.SolvePressure(new BranchAtZeroFlow(law), known, atEnd, options, arc.ArcId),
+                TwoPortBranch { Element: SegmentedTwoPort pipe } => pipe.SolveZeroFlow(known, atEnd, options),
+                _ => throw new UnreachableException()
+            };
+        }
     }
 
     internal static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)
