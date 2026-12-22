@@ -11,6 +11,8 @@
         <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
         <!-- Research branch: sparse LU with reusable symbolic analysis; LGPL-2.1-only. -->
         <PackageReference Include="CSparse" Version="4.4.1" />
+        <InternalsVisibleTo Include="HydroNet.Scaling" />
+        <InternalsVisibleTo Include="HydroNet.Scaling.Tests" />
     </ItemGroup>
 
 </Project>

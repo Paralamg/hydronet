@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
@@ -19,6 +20,9 @@ public sealed class HydraulicSolver
     /// расчётного узла.
     /// </summary>
     private int[] _knownFlowRows = [];
+
+    /// <summary>Счётчики и длительности стадий; по умолчанию выключены.</summary>
+    internal HydraulicDiagnostics Diagnostics { get; } = new();
 
     /// <summary>Расчётное представление текущего вызова.</summary>
     private ComputationalNetwork? _network;
@@ -202,6 +206,8 @@ public sealed class HydraulicSolver
     {
         token.ThrowIfCancellationRequested();
         ValidateOptions(options);
+        if (Diagnostics.Enabled)
+            Diagnostics.Solves++;
 
         // The structure depends on the topology and the boundary types, which a network keeps for its whole life
         // (RefreshBoundaries rejects a changed type), on the closure mode and on the kind of solve. Repeated steps in
@@ -209,6 +215,7 @@ public sealed class HydraulicSolver
         if (!ReferenceEquals(_prepared, network) || _preparedVersion != network.ClosureVersion ||
             _preparedDynamic != dynamicStep)
         {
+            var started = Timestamp();
             _prepared = null;
             if (!ReferenceEquals(_network, network))
                 BindNodes(network);
@@ -216,6 +223,9 @@ public sealed class HydraulicSolver
             var components = PressureComponents.Analyze(network, Arcs, _closedIndices, dynamicStep);
             BuildStructure(components);
             (_prepared, _preparedVersion, _preparedDynamic) = (network, network.ClosureVersion, dynamicStep);
+            if (Diagnostics.Enabled)
+                Diagnostics.StructureBuilds++;
+            Lap(ref Diagnostics.StructureTicks, started);
         }
 
         foreach (var branch in Arcs)
@@ -290,6 +300,16 @@ public sealed class HydraulicSolver
         Guard.IsNotNull(graph);
         ValidateOptions(options);
         return HydraulicResiduals.Measure(graph).Within(options);
+    }
+
+    /// <summary>Начало замера стадии или 0, если диагностика выключена.</summary>
+    private long Timestamp() => Diagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+
+    /// <summary>Добавляет к <paramref name="total"/> время с начала замера, если диагностика включена.</summary>
+    private void Lap(ref long total, long started)
+    {
+        if (Diagnostics.Enabled)
+            total += Stopwatch.GetTimestamp() - started;
     }
 
     /// <summary>Идентификатор узла графа или «#индекс (дуга id)» для дополнительного расчётного узла.</summary>
@@ -381,18 +401,27 @@ public sealed class HydraulicSolver
         {
             token.ThrowIfCancellationRequested();
 
+            var started = Timestamp();
             EvaluateBranches();
             var flowRateBalance = GetFlowRateBalance();
             var balanced = ResidualsWithinTolerance(options, flowRateBalance);
-            if (balanced && (smallStep || (ResidualsAreZero() && Array.TrueForAll(flowRateBalance, r => r == 0))))
+            var converged = balanced &&
+                            (smallStep || (ResidualsAreZero() && Array.TrueForAll(flowRateBalance, r => r == 0)));
+            Lap(ref Diagnostics.EvaluateTicks, started);
+            if (converged)
                 return;
 
             if (iteration == options.MaxIterations && !balanced)
                 break;
 
+            if (Diagnostics.Enabled)
+                Diagnostics.Iterations++;
+            started = Timestamp();
             LinearizeLaws(options);
+            Lap(ref Diagnostics.LinearizeTicks, started);
             var pressureCorrection = SolveNodalSystem();
 
+            started = Timestamp();
             GetFlowCorrections(pressureCorrection, inletCorrection, outletCorrection);
             smallStep = CorrectionsWithinTolerance(pressureCorrection, NodePressureFromFlowRate,
                             options.PressureAccuracy, options.RelativeAccuracy) &&
@@ -404,6 +433,7 @@ public sealed class HydraulicSolver
             // На пределе разрешаем проверить следующую поправку без изменения состояния.
             if (iteration == options.MaxIterations)
             {
+                Lap(ref Diagnostics.CorrectTicks, started);
                 if (smallStep)
                     return;
                 break;
@@ -411,6 +441,7 @@ public sealed class HydraulicSolver
 
             CorrectPressures(pressureCorrection);
             CorrectFlowRates(pressureCorrection, inletCorrection, outletCorrection);
+            Lap(ref Diagnostics.CorrectTicks, started);
         }
 
         throw new InvalidOperationException($"МГГ не достиг заданной точности. Лимит итераций: {options.MaxIterations}.");
@@ -526,6 +557,7 @@ public sealed class HydraulicSolver
         if (NodesWithKnownFlowCount == 0)
             return _pressureCorrection;
 
+        var started = Timestamp();
         var system = _system!;
         system.Reset(NodeFlowRateFromFlowRate);
         for (var index = 0; index < ArcsCount; index++)
@@ -535,7 +567,13 @@ public sealed class HydraulicSolver
         var residual = system.Residual;
         for (var row = 0; row < system.RowCount; row++)
             rightSide[row] = -residual[row];
+        Lap(ref Diagnostics.AssembleTicks, started);
+
+        if (Diagnostics.Enabled)
+            Diagnostics.LinearSolves++;
+        started = Timestamp();
         _linearSolver!.Solve(system.Values, rightSide, _pressureCorrection, system.Magnitudes);
+        Lap(ref Diagnostics.LuTicks, started);
         return _pressureCorrection;
     }
 
@@ -800,6 +838,9 @@ public sealed class HydraulicSolver
         _outletCorrection = new double[ArcsCount];
         _system = new NodalSystem(_knownFlowRows, NodesWithKnownFlowCount, Arcs);
         _linearSolver = new SparseBlockSolver(_system.RowCount, _system.RowPointers, _system.Columns);
+        Diagnostics.BlockCount = _linearSolver.BlockCount;
+        Diagnostics.LargestBlock = _linearSolver.LargestBlock;
+        Diagnostics.NonZeros = _system.Columns.Length;
         _inletFlows = new double[ArcsCount];
         _outletFlows = new double[ArcsCount];
         _laws = new ArcParameters[ArcsCount];
