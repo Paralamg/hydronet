@@ -83,6 +83,11 @@ public sealed class HydraulicSolver
     /// <summary>Решатель узловой системы по независимым блокам шаблона.</summary>
     private SparseBlockSolver? _linearSolver;
 
+    /// <summary>
+    /// Линейный решатель построенной структуры ещё не вызывался: первый вызов делает символический анализ.
+    /// </summary>
+    private bool _analysisPending;
+
     /// <summary>Текущие расходы в начале арок, кг/с.</summary>
     private double[] _inletFlows = [];
 
@@ -573,7 +578,12 @@ public sealed class HydraulicSolver
             Diagnostics.LinearSolves++;
         started = Timestamp();
         _linearSolver!.Solve(system.Values, rightSide, _pressureCorrection, system.Magnitudes);
-        Lap(ref Diagnostics.LuTicks, started);
+        // SparseBlockSolver analyzes the blocks lazily, so the first solve belongs to the structure stage.
+        if (_analysisPending)
+            Lap(ref Diagnostics.StructureTicks, started);
+        else
+            Lap(ref Diagnostics.LuTicks, started);
+        _analysisPending = false;
         return _pressureCorrection;
     }
 
@@ -838,6 +848,7 @@ public sealed class HydraulicSolver
         _outletCorrection = new double[ArcsCount];
         _system = new NodalSystem(_knownFlowRows, NodesWithKnownFlowCount, Arcs);
         _linearSolver = new SparseBlockSolver(_system.RowCount, _system.RowPointers, _system.Columns);
+        _analysisPending = true;
         Diagnostics.BlockCount = _linearSolver.BlockCount;
         Diagnostics.LargestBlock = _linearSolver.LargestBlock;
         Diagnostics.NonZeros = _system.Columns.Length;

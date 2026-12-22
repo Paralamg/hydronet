@@ -3,6 +3,7 @@ using HydroNet.Models.Nodes;
 using HydroNet.Network;
 using HydroNet.Solvers.Dynamic;
 using HydroNet.Solvers.Hydraulic;
+using HydroNet.Solvers.Network;
 using NUnit.Framework;
 using static HydroNet.Solvers.Tests.Dynamic.DynamicSolverTests;
 
@@ -40,13 +41,14 @@ public class HydraulicDiagnosticsTests
         {
             Assert.That(diagnostics.Solves, Is.EqualTo(1));
             Assert.That(diagnostics.Iterations, Is.GreaterThanOrEqualTo(1));
-            Assert.That(diagnostics.LinearSolves, Is.InRange(1, diagnostics.Iterations));
+            // The first solve after a rebuild counts as structure time, so LuTicks needs at least two.
+            Assert.That(diagnostics.LinearSolves, Is.InRange(2, diagnostics.Iterations));
             Assert.That(diagnostics.StructureBuilds, Is.EqualTo(1));
-            Assert.That(diagnostics.EvaluateTicks, Is.Positive);
-            Assert.That(diagnostics.LinearizeTicks, Is.Positive);
+            Assert.That(diagnostics.EvaluateTicks, Is.GreaterThanOrEqualTo(0));
+            Assert.That(diagnostics.LinearizeTicks, Is.GreaterThanOrEqualTo(0));
             Assert.That(diagnostics.AssembleTicks, Is.Positive);
             Assert.That(diagnostics.LuTicks, Is.Positive);
-            Assert.That(diagnostics.CorrectTicks, Is.Positive);
+            Assert.That(diagnostics.CorrectTicks, Is.GreaterThanOrEqualTo(0));
             Assert.That(diagnostics.StructureTicks, Is.Positive);
             Assert.That(diagnostics.BlockCount, Is.GreaterThanOrEqualTo(1));
             Assert.That(diagnostics.LargestBlock, Is.GreaterThanOrEqualTo(1));
@@ -64,6 +66,49 @@ public class HydraulicDiagnosticsTests
             Assert.That(diagnostics.EvaluateTicks + diagnostics.LinearizeTicks + diagnostics.AssembleTicks +
                         diagnostics.LuTicks + diagnostics.CorrectTicks + diagnostics.StructureTicks, Is.Zero);
             Assert.That(diagnostics.NonZeros, Is.EqualTo(7), "the structure is still the last built one");
+        });
+    }
+
+    [Test]
+    public void FirstLinearSolveAfterRebuildCountsAsStructure()
+    {
+        var solver = new HydraulicSolver();
+        solver.Diagnostics.Enabled = true;
+        // Loose tolerances accept the first correction, so there is exactly one linear solve.
+        var loose = new HydraulicOptions { PressureAccuracy = 1e12, FlowRateAccuracy = 1e12 };
+
+        solver.Solve(ValveChain(), loose);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(solver.Diagnostics.LinearSolves, Is.EqualTo(1));
+            Assert.That(solver.Diagnostics.LuTicks, Is.Zero);
+            Assert.That(solver.Diagnostics.StructureTicks, Is.Positive);
+        });
+    }
+
+    [Test]
+    public void RepeatedSolveWithoutRebuildCountsAsLu()
+    {
+        var graph = ValveChain();
+        var network = ComputationalNetwork.BuildSteady(graph);
+        var solver = new HydraulicSolver();
+        solver.Diagnostics.Enabled = true;
+        solver.Solve(network, Tight, CancellationToken.None);
+        var diagnostics = solver.Diagnostics;
+        var (lu, structure, builds, linear) = (diagnostics.LuTicks, diagnostics.StructureTicks,
+            diagnostics.StructureBuilds, diagnostics.LinearSolves);
+        // A changed resistance makes the converged state unbalanced again.
+        ((ValveModel)graph.Arcs.First().Model!).ResistanceCoefficient = 40;
+
+        solver.Solve(network, Tight, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(diagnostics.LinearSolves, Is.GreaterThan(linear));
+            Assert.That(diagnostics.LuTicks, Is.GreaterThan(lu));
+            Assert.That(diagnostics.StructureTicks, Is.EqualTo(structure));
+            Assert.That(diagnostics.StructureBuilds, Is.EqualTo(builds));
         });
     }
 

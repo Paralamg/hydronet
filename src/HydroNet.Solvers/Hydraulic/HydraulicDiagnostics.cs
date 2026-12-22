@@ -15,8 +15,10 @@ internal sealed class HydraulicDiagnostics
     public long Solves, Iterations, LinearSolves, StructureBuilds;
 
     /// <summary>
-    /// Длительности стадий: вычисление арок, небаланса и проверка допусков; линеаризация законов; сборка узловой
-    /// системы; факторизация и решение блоков; поправки; перестройка структуры.
+    /// Длительности стадий. Evaluate — вычисление арок, небаланса и проверка допусков; Linearize — линеаризация
+    /// законов; Assemble — сборка узловой системы; Lu — численные факторизации и решения блоков после первого;
+    /// Correct — поправки; Structure — перестройка шаблона, компонент и блоков вместе с первым линейным решением после
+    /// неё (отложенный символический анализ и первая численная факторизация).
     /// </summary>
     public long EvaluateTicks, LinearizeTicks, AssembleTicks, LuTicks, CorrectTicks, StructureTicks;
 
