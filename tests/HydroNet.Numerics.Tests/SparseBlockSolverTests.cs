@@ -1,32 +1,11 @@
 using MathNet.Numerics.LinearAlgebra.Double;
 using NUnit.Framework;
+using static HydroNet.Numerics.Tests.SparseMatrices;
 
 namespace HydroNet.Numerics.Tests;
 
 public class SparseBlockSolverTests
 {
-    /// <summary>Builds CSR arrays of a dense matrix, keeping only its non-zero entries and the diagonal.</summary>
-    private static (int[] Rows, int[] Columns, double[] Values) Csr(double[,] a)
-    {
-        var n = a.GetLength(0);
-        var rows = new int[n + 1];
-        var columns = new List<int>();
-        var values = new List<double>();
-        for (var i = 0; i < n; i++)
-        {
-            for (var j = 0; j < n; j++)
-                if (a[i, j] != 0 || i == j)
-                {
-                    columns.Add(j);
-                    values.Add(a[i, j]);
-                }
-
-            rows[i + 1] = columns.Count;
-        }
-
-        return (rows, [.. columns], [.. values]);
-    }
-
     [TestCase(new[] { 0, 2 }, new[] { 0, 0 })]
     [TestCase(new[] { 0, 2, 2 }, new[] { 1, 0 })]
     [TestCase(new[] { 1, 1 }, new[] { 0 })]
@@ -179,27 +158,104 @@ public class SparseBlockSolverTests
     }
 
     /// <summary>With degree 1 every factorization runs on the calling thread and gives the same bits.</summary>
+    /// <remarks>
+    /// The parallel path always allocates on the calling thread (closure, options, partitioner), the sequential one
+    /// does not.
+    /// </remarks>
     [Test]
-    [NonParallelizable]
     public void SingleDegreeUsesOnlyCallingThread()
     {
         var (rows, columns, values, b) = IndependentPairs(2500);
-        var expected = new SparseBlockSolver(b.Length, rows, columns).Solve(values, b);
-        var solver = new SparseBlockSolver(b.Length, rows, columns) { MaxDegreeOfParallelism = 1 };
-        var solution = new double[b.Length];
-        solver.Solve(values, b, solution);
 
-        // Every refactorization allocates, so allocations outside this thread reveal other workers. The test host may
-        // allocate a little on its own threads.
-        var (total, own) = (GC.GetTotalAllocatedBytes(true), GC.GetAllocatedBytesForCurrentThread());
-        for (var i = 0; i < 20; i++)
+        (long Bytes, double[] Solution) Run(int degree)
+        {
+            var solver = new SparseBlockSolver(b.Length, rows, columns) { MaxDegreeOfParallelism = degree };
+            var solution = new double[b.Length];
             solver.Solve(values, b, solution);
-        own = GC.GetAllocatedBytesForCurrentThread() - own;
-        total = GC.GetTotalAllocatedBytes(true) - total;
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 20; i++)
+                solver.Solve(values, b, solution);
+            return (GC.GetAllocatedBytesForCurrentThread() - before, solution);
+        }
 
-        TestContext.Out.WriteLine($"own {own} B, total {total} B");
-        Assert.That(total - own, Is.LessThan(0.02 * total));
-        Assert.That(solution.Select(BitConverter.DoubleToInt64Bits), Is.EqualTo(expected.Select(BitConverter.DoubleToInt64Bits)));
+        var (parallel, expected) = Run(0);
+        var (single, actual) = Run(1);
+
+        Assert.That(parallel, Is.GreaterThan(10_000));
+        Assert.That(single, Is.LessThan(parallel / 10));
+        Assert.That(Bits(actual), Is.EqualTo(Bits(expected)));
+    }
+
+    private static long[] Bits(double[] values) => values.Select(BitConverter.DoubleToInt64Bits).ToArray();
+
+    /// <summary>Tridiagonal 3×3 pattern of the reuse tests.</summary>
+    private static readonly double[,] Regular = { { 4, 1, 0 }, { 2, 5, 1 }, { 0, 3, 6 } };
+
+    [Test]
+    public void ReturnsToDiagonalPivotsAfterExchange()
+    {
+        var (rows, columns, values) = Csr(Regular);
+        var solver = new SparseBlockSolver(3, rows, columns);
+        double[] b = [5, 8, 9.5];
+        var first = solver.Solve(values, b);
+
+        var exchanged = (double[])values.Clone();
+        exchanged[0] = 0;
+        Assert.That(solver.Solve(exchanged, [1, 8, 9]), Is.EqualTo(new[] { 1.0, 1, 1 }).Within(1e-14));
+
+        Assert.That(Bits(solver.Solve(values, b)), Is.EqualTo(Bits(first)));
+    }
+
+    [Test]
+    public void RejectionDoesNotAffectNextSolve()
+    {
+        var (rows, columns, values) = Csr(Regular);
+        var solver = new SparseBlockSolver(3, rows, columns);
+        double[] b = [5, 8, 9.5];
+
+        // Rows 0 and 1 coincide.
+        Assert.That(() => solver.Solve([1, 1, 1, 1, 0, 0, 1], b), Throws.InvalidOperationException
+            .With.Message.EqualTo("Матрица коэффициентов численно вырождена."));
+
+        Assert.That(Bits(solver.Solve(values, b)),
+            Is.EqualTo(Bits(new SparseBlockSolver(3, rows, columns).Solve(values, b))));
+    }
+
+    /// <summary>
+    /// A cyclic permutation plus a small diagonal is well conditioned, but diagonal pivots, which the relaxed
+    /// threshold also accepts, multiply the last column by nine at every step. The explicit zeros keep the natural
+    /// elimination order.
+    /// </summary>
+    [Test]
+    public void StrictPivotingSolvesBlockWithLargeGrowth()
+    {
+        const int n = 40;
+        var rows = Enumerable.Range(0, n + 1).Select(i => i * n).ToArray();
+        var columns = Enumerable.Range(0, n * n).Select(k => k % n).ToArray();
+        var values = new double[n * n];
+        for (var i = 0; i < n; i++)
+            (values[i * n + i], values[i * n + (i + n - 1) % n]) = (0.11, i == 0 ? 1 : -1);
+        var b = Enumerable.Range(0, n).Select(i => i == 0 ? 1.11 : -0.89).ToArray();
+
+        Assert.That(new SparseBlockSolver(n, rows, columns).Solve(values, b), Is.All.EqualTo(1.0).Within(1e-13));
+    }
+
+    [Test]
+    public void SolvesOneSidedPattern()
+    {
+        var (rows, columns, values) = Csr(new double[,] { { 4, 1, 0 }, { 0, 5, 1 }, { 0, 0, 6 } });
+        Assert.That(new SparseBlockSolver(3, rows, columns).Solve(values, [5, 6, 6]),
+            Is.EqualTo(new[] { 1.0, 1, 1 }).Within(1e-14));
+    }
+
+    /// <summary>1/1e-310 overflows, so the first scale also covers a diagonal pivot without a reciprocal.</summary>
+    [TestCase(1e-310)]
+    [TestCase(1e307)]
+    public void SolvesExtremeScales(double scale)
+    {
+        var solver = new SparseBlockSolver(2, [0, 2, 4], [0, 1, 0, 1]);
+        Assert.That(solver.Solve([scale, scale / 10, scale / 10, scale], [1.1 * scale, 1.1 * scale]),
+            Is.EqualTo(new[] { 1.0, 1 }).Within(1e-10));
     }
 
     [Test]

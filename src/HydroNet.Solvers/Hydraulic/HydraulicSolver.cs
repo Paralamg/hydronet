@@ -96,9 +96,9 @@ public sealed class HydraulicSolver
     private SparseBlockSolver? _linearSolver;
 
     /// <summary>
-    /// Линейный решатель построенной структуры ещё не вызывался: первый вызов делает символический анализ.
+    /// Линейный решатель построенной структуры ещё не вызывался: первое решение относится к стадии Structure.
     /// </summary>
-    private bool _analysisPending;
+    private bool _firstSolvePending;
 
     /// <summary>Текущие расходы в начале арок, кг/с.</summary>
     private double[] _inletFlows = [];
@@ -599,12 +599,12 @@ public sealed class HydraulicSolver
             Diagnostics.LinearSolves++;
         started = Timestamp();
         _linearSolver!.Solve(system.Values, rightSide, _pressureCorrection, system.Magnitudes);
-        // SparseBlockSolver analyzes the blocks lazily, so the first solve belongs to the structure stage.
-        if (_analysisPending)
+        // The first solve touches the new arrays of the blocks, so it belongs to the structure stage.
+        if (_firstSolvePending)
             Lap(ref Diagnostics.StructureTicks, started);
         else
             Lap(ref Diagnostics.LuTicks, started);
-        _analysisPending = false;
+        _firstSolvePending = false;
         return _pressureCorrection;
     }
 
@@ -861,7 +861,7 @@ public sealed class HydraulicSolver
     /// </param>
     /// <remarks>
     /// Закрытые и отсечённые арки не входят в шаблон, отсечённые узлы не получают строк. Затраты O(N + M log M), как
-    /// у построения <see cref="NodalSystem"/>.
+    /// у построения <see cref="NodalSystem"/>, плюс анализ блоков в конструкторе <see cref="SparseBlockSolver"/>.
     /// </remarks>
     private void BuildStructure(PressureComponents? components, DeadEnds? deadEnds)
     {
@@ -894,7 +894,7 @@ public sealed class HydraulicSolver
         _outletCorrection = new double[ArcsCount];
         _system = new NodalSystem(_knownFlowRows, NodesWithKnownFlowCount, Arcs);
         _linearSolver = new SparseBlockSolver(_system.RowCount, _system.RowPointers, _system.Columns);
-        _analysisPending = true;
+        _firstSolvePending = true;
         Diagnostics.BlockCount = _linearSolver.BlockCount;
         Diagnostics.LargestBlock = _linearSolver.LargestBlock;
         Diagnostics.NonZeros = _system.Columns.Length;
