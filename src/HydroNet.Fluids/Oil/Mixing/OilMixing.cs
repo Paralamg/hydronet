@@ -43,14 +43,12 @@ public sealed class OilMixing : IOilMixingModel
         Guard.IsTrue(double.IsFinite(p) && p > 0, nameof(p));
         Guard.IsTrue(double.IsFinite(t) && t > 0, nameof(t));
 
-        var parts = new (OilPassport, double, double)[mix.Fractions.Count];
+        var parts = new (OilPassport, double, double)[mix.Components.Length];
         var index = 0;
         double total = 0, totalDp = 0;
-        foreach (var (id, weight) in mix.Fractions)
+        foreach (var (oil, weight) in mix.Components)
         {
-            var oil = mix.Passports[id];
-            var (density, dp) = _density.Evaluate(oil, p, t);
-            Guard.IsTrue(double.IsFinite(density) && density > 0 && double.IsFinite(dp), nameof(mix));
+            var (density, dp) = EvaluateDensity(oil, p, t);
             var volume = weight / density;
             var volumeDp = -volume * (dp / density);
             parts[index++] = (oil, volume, volumeDp);
@@ -69,14 +67,29 @@ public sealed class OilMixing : IOilMixingModel
         return new Volumes(parts, (rho, rhoDp));
     }
 
+    /// <summary>Плотность партии, кг/м³, и её производная по давлению; для чистой нефти это свойство смеси.</summary>
+    internal (double Value, double Dp) EvaluateDensity(OilPassport oil, double p, double t)
+    {
+        var (density, dp) = _density.Evaluate(oil, p, t);
+        Guard.IsTrue(double.IsFinite(density) && density > 0 && double.IsFinite(dp), nameof(oil));
+        return (density, dp);
+    }
+
+    /// <summary>Вязкость партии, м²/с, и её производная по давлению; для чистой нефти это свойство смеси.</summary>
+    internal (double Value, double Dp) EvaluateViscosity(OilPassport oil, double p, double t)
+    {
+        var (nu, dp) = _viscosity.Evaluate(oil, p, t);
+        Guard.IsTrue(double.IsFinite(nu) && nu > 0 && double.IsFinite(dp), nameof(oil));
+        return (nu, dp);
+    }
+
     internal (double Value, double Dp) CalculateViscosity(Volumes volumes, double p, double t)
     {
         var (rho, rhoDp) = volumes.Density;
         double mean = 0, meanDp = 0;
         foreach (var (oil, volume, volumeDp) in volumes.Parts)
         {
-            var (nu, nuDp) = _viscosity.Evaluate(oil, p, t);
-            Guard.IsTrue(double.IsFinite(nu) && nu > 0 && double.IsFinite(nuDp), nameof(oil));
+            var (nu, nuDp) = EvaluateViscosity(oil, p, t);
             if (volumes.Parts.Length == 1)
                 return (nu, nuDp);
 

@@ -29,6 +29,34 @@ public interface IFluidPropertiesModel
     /// <returns>Состояние с собственным кешем свойств.</returns>
     IFluidState CreateState(IFluidMixture mixture, double p, double t);
 
+    /// <summary>Вычисляет плотность, не вычисляя вязкость.</summary>
+    /// <param name="mixture">Состав среды.</param>
+    /// <param name="p">Абсолютное давление, Па.</param>
+    /// <param name="t">Температура, К.</param>
+    /// <returns>Те же значения, что у состояния <see cref="CreateState"/>.</returns>
+    /// <remarks>
+    /// Реализация по умолчанию создаёт состояние. Решатель вызывает метод на каждой итерации для каждой задвижки и
+    /// насоса, поэтому собственная реализация без выделения памяти заметно ускоряет расчёт больших сетей.
+    /// </remarks>
+    FluidDensity EvaluateDensity(IFluidMixture mixture, double p, double t)
+    {
+        var state = CreateState(mixture, p, t);
+        return new FluidDensity(state.Density, state.DensityPressureDerivative);
+    }
+
+    /// <summary>Вычисляет плотность и кинематическую вязкость.</summary>
+    /// <param name="mixture">Состав среды.</param>
+    /// <param name="p">Абсолютное давление, Па.</param>
+    /// <param name="t">Температура, К.</param>
+    /// <returns>Те же значения, что у состояния <see cref="CreateState"/>.</returns>
+    /// <remarks>Реализация по умолчанию создаёт состояние, как у <see cref="EvaluateDensity"/>.</remarks>
+    FluidProperties EvaluateProperties(IFluidMixture mixture, double p, double t)
+    {
+        var state = CreateState(mixture, p, t);
+        return new FluidProperties(new FluidDensity(state.Density, state.DensityPressureDerivative),
+            state.KinematicViscosity, state.KinematicViscosityPressureDerivative);
+    }
+
     /// <summary>Восстанавливает температуру смеси по удельной энтальпии.</summary>
     /// <param name="mixture">Состав среды.</param>
     /// <param name="h">Удельная энтальпия, Дж/кг.</param>

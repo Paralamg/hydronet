@@ -58,14 +58,15 @@ public sealed class OilMixture : IFluidMixture
         Guard.IsTrue(total.Value >= 1 - SumTolerance && total.Value <= 1 + SumTolerance,
             nameof(entries), "Сумма массовых долей должна находиться в пределах 1 ± 10⁻¹².");
 
+        Components = [.. fractions.Select(pair => (passports[pair.Key], pair.Value))];
         Fractions = new ReadOnlyDictionary<long, double>(fractions);
-        Passports = new ReadOnlyDictionary<long, OilPassport>(passports);
     }
 
     /// <inheritdoc />
     public IReadOnlyDictionary<long, double> Fractions { get; }
 
-    internal IReadOnlyDictionary<long, OilPassport> Passports { get; }
+    // The entries in the order of Fractions: enumerating the read-only dictionary allocates.
+    internal (OilPassport Oil, double Weight)[] Components { get; }
 
     private struct FractionSum
     {
