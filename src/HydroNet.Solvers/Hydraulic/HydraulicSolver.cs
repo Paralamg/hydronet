@@ -198,6 +198,9 @@ public sealed class HydraulicSolver
     /// группе без заданного давления и волновых труб, отсечённой закрытой аркой, назначается временная опора
     /// (см. примечания).
     /// </param>
+    /// <param name="maxDegree">
+    /// Предел потоков линейного решателя (<see cref="SparseBlockSolver.MaxDegreeOfParallelism"/>), 0 — автоматически.
+    /// </param>
     /// <remarks>
     /// Алгоритм тот же, что у <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>. Во время итераций
     /// <see cref="ModelBranch"/> пишут состояния своих моделей; остальные состояния графа здесь не меняются. При
@@ -227,7 +230,7 @@ public sealed class HydraulicSolver
     /// времени; остальные причины — как у <see cref="Solve(Graph, HydraulicOptions?, CancellationToken)"/>.
     /// </exception>
     internal void Solve(ComputationalNetwork network, HydraulicOptions options, CancellationToken token,
-        bool writeSteadyResults = false, bool dynamicStep = false)
+        bool writeSteadyResults = false, bool dynamicStep = false, int maxDegree = 0)
     {
         token.ThrowIfCancellationRequested();
         ValidateOptions(options);
@@ -257,6 +260,8 @@ public sealed class HydraulicSolver
             Lap(ref Diagnostics.StructureTicks, started);
         }
 
+        if (_linearSolver is not null)
+            _linearSolver.MaxDegreeOfParallelism = maxDegree;
         CloneConditionsFromNetwork();
         _components?.ValidateSupplies(network, options.FlowRateAccuracy);
 
@@ -543,6 +548,9 @@ public sealed class HydraulicSolver
     /// <summary>Число независимых блоков линейного решателя последней построенной структуры; для тестов.</summary>
     internal int BlockCount => _linearSolver?.BlockCount ?? 0;
 
+    /// <summary>Предел потоков линейного решателя в последнем расчёте, 0 — автоматически; для тестов.</summary>
+    internal int LinearSolverDegree => _linearSolver?.MaxDegreeOfParallelism ?? 0;
+
     private double InverseFlowDerivative(int index, LawBranch arc, ArcParameters law, HydraulicOptions options)
     {
         var fixedPressures = _knownFlowRows[arc.Start] < 0 && _knownFlowRows[arc.End] < 0;
@@ -814,7 +822,7 @@ public sealed class HydraulicSolver
     /// <param name="network">Расчётное представление графа.</param>
     /// <remarks>
     /// Активные арки выбираются по текущему режиму закрытия. Время и дополнительная память пропорциональны числу
-    /// расчётных узлов и арок. Следующий <see cref="Solve(ComputationalNetwork, HydraulicOptions, CancellationToken, bool, bool)"/>
+    /// расчётных узлов и арок. Следующий <see cref="Solve(ComputationalNetwork, HydraulicOptions, CancellationToken, bool, bool, int)"/>
     /// строит структуру заново.
     /// </remarks>
     internal void Initialize(ComputationalNetwork network)

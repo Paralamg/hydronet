@@ -1077,6 +1077,20 @@ public class DynamicSolverTests
         Assert.That(hydraulic.System, Is.Not.SameAs(system), "a steady solve builds its own network");
     }
 
+    [TestCase(0)]
+    [TestCase(1)]
+    public void StepPassesDegreeToLinearSolver(int degree)
+    {
+        var line = PumpLine(300);
+        var hydraulic = new HydraulicSolver();
+        var solver = new DynamicSolver(hydraulic);
+        solver.Initialize(line.Graph, new WaveOptions { MaxSegmentLength = 1000, MaxDegreeOfParallelism = degree });
+
+        solver.Step(1, Tight);
+
+        Assert.That(hydraulic.LinearSolverDegree, Is.EqualTo(degree));
+    }
+
     private sealed record Line(Graph Graph, PipeModel Pipe, PumpModel Pump, ConsumerModel Consumer);
 
     /// <summary>Producer at 5 MPa — wave pipe 10 km — junction — pump — consumer with the given demand.</summary>

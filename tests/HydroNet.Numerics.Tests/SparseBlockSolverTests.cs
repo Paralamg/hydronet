@@ -154,11 +154,9 @@ public class SparseBlockSolverTests
         Assert.That(() => empty.Solve([1], [1, 1]), Throws.InvalidOperationException);
     }
 
-    /// <summary>Many independent 2×2 blocks (5000 factorized rows) take the parallel path.</summary>
-    [Test]
-    public void ParallelBlocksMatchSequentialFormula()
+    /// <summary>System of independent 2×2 blocks with the solution of ones.</summary>
+    private static (int[] Rows, int[] Columns, double[] Values, double[] RightSide) IndependentPairs(int pairs)
     {
-        const int pairs = 2500;
         var n = 2 * pairs;
         var rows = new int[n + 1];
         var columns = new int[2 * n];
@@ -177,7 +175,48 @@ public class SparseBlockSolverTests
             (b[i], b[j]) = (4 + p, 3);
         }
 
-        var solver = new SparseBlockSolver(n, rows, columns);
+        return (rows, columns, values, b);
+    }
+
+    /// <summary>With degree 1 every factorization runs on the calling thread and gives the same bits.</summary>
+    [Test]
+    [NonParallelizable]
+    public void SingleDegreeUsesOnlyCallingThread()
+    {
+        var (rows, columns, values, b) = IndependentPairs(2500);
+        var expected = new SparseBlockSolver(b.Length, rows, columns).Solve(values, b);
+        var solver = new SparseBlockSolver(b.Length, rows, columns) { MaxDegreeOfParallelism = 1 };
+        var solution = new double[b.Length];
+        solver.Solve(values, b, solution);
+
+        // Every refactorization allocates, so allocations outside this thread reveal other workers. The test host may
+        // allocate a little on its own threads.
+        var (total, own) = (GC.GetTotalAllocatedBytes(true), GC.GetAllocatedBytesForCurrentThread());
+        for (var i = 0; i < 20; i++)
+            solver.Solve(values, b, solution);
+        own = GC.GetAllocatedBytesForCurrentThread() - own;
+        total = GC.GetTotalAllocatedBytes(true) - total;
+
+        TestContext.Out.WriteLine($"own {own} B, total {total} B");
+        Assert.That(total - own, Is.LessThan(0.02 * total));
+        Assert.That(solution.Select(BitConverter.DoubleToInt64Bits), Is.EqualTo(expected.Select(BitConverter.DoubleToInt64Bits)));
+    }
+
+    [Test]
+    public void NegativeDegreeIsRejected()
+    {
+        var solver = new SparseBlockSolver(1, [0, 1], [0]);
+        Assert.That(solver.MaxDegreeOfParallelism, Is.Zero);
+        Assert.Throws<ArgumentOutOfRangeException>(() => solver.MaxDegreeOfParallelism = -1);
+    }
+
+    /// <summary>Many independent 2×2 blocks (5000 factorized rows) take the parallel path.</summary>
+    [Test]
+    public void ParallelBlocksMatchSequentialFormula()
+    {
+        const int pairs = 2500;
+        var (rows, columns, values, b) = IndependentPairs(pairs);
+        var solver = new SparseBlockSolver(2 * pairs, rows, columns);
         Assert.That(solver.BlockCount, Is.EqualTo(pairs));
         Assert.That(solver.Solve(values, b), Is.All.EqualTo(1).Within(1e-13));
 
