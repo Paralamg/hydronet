@@ -157,7 +157,7 @@ internal sealed class SegmentedTwoPort : ITwoPortArc
         for (var k = 1; k < _segments; k++)
         {
             _pressures[k] += _alpha[k] + _beta[k] * a + _gamma[k] * flowCorrection;
-            if (!double.IsFinite(_pressures[k]) || _pressures[k] <= 0)
+            if (!double.IsFinite(_pressures[k]))
                 throw new InvalidOperationException(
                     $"Поправка дала недопустимое давление {_pressures[k]} Па в точке {k} дуги {_arcId}.");
         }
@@ -172,6 +172,9 @@ internal sealed class SegmentedTwoPort : ITwoPortArc
         _pressures[0] += a;
         _pressures[_segments] += b;
     }
+
+    /// <summary>Наименьшее давление в точках текущего профиля, включая концы, Па. Затраты O(S).</summary>
+    internal double LowestPressure() => _pressures.Min();
 
     /// <summary>
     /// Строит профиль трубы тупиковой ветви при нулевом расходе всех сегментов по давлению одного конца и возвращает

@@ -292,6 +292,7 @@ public sealed class HydraulicSolver
         {
             SolveHydraulic(options, token);
             token.ThrowIfCancellationRequested();
+            RequirePositivePressures();
             RestoreDeadEnds(options);
             var reactions = GetReactions();
             CommitResults(reactions);
@@ -909,13 +910,26 @@ public sealed class HydraulicSolver
         return balance;
     }
 
+    // Newton iterates may pass through non-positive pressures on the way from a poor initial flow; only the solution
+    // has to be physical.
+    private void RequirePositivePressures()
+    {
+        foreach (var node in NodesWithKnownFlow)
+            if (NodesPressure[node] <= 0)
+                throw new InvalidOperationException($"Решение даёт недопустимое давление в узле {NodeLabel(node)}.");
+
+        foreach (var arc in Arcs)
+            if (arc is TwoPortBranch { Element: SegmentedTwoPort pipe } && pipe.LowestPressure() <= 0)
+                throw new InvalidOperationException($"Решение даёт недопустимое давление внутри дуги {arc.ArcId}.");
+    }
+
     private void CorrectPressures(double[] pressureCorrection)
     {
         for (var row = 0; row < NodesWithKnownFlowCount; row++)
         {
             var node = NodesWithKnownFlow[row];
             var pressure = NodePressureFromFlowRate[row] += pressureCorrection[row];
-            if (!double.IsFinite(pressure) || pressure <= 0)
+            if (!double.IsFinite(pressure))
                 throw new InvalidOperationException($"Поправка дала недопустимое давление в узле {NodeLabel(node)}.");
 
             NodesPressure[node] = pressure;
