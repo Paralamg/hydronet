@@ -9,8 +9,12 @@ namespace HydroNet.Models.Arcs;
 /// <remarks>
 /// Использует прямую характеристику Южанина H(Q) с пересчётом по частоте и обточке.
 /// Рабочий объёмный расход вычисляется при среднем абсолютном давлении концов.
+/// Около нулевого расхода характеристика сглажена с ошибкой не больше 0,01 Па, а при обратном расходе продолжена
+/// симметрично относительно напора при нулевом расходе. Это условное продолжение для сходимости расчёта: оно не
+/// описывает турбинный режим и не заменяет обратный клапан. Характеристика из одного постоянного напора не
+/// определяет расход, и решатель отклоняет её.
 /// </remarks>
-public sealed class PumpModel : ArcModel, IHydraulicSolver, IZeroFlowLinearization
+public sealed class PumpModel : ArcModel, IHydraulicSolver
 {
     private readonly double[] _headCharacteristic;
     private readonly double[]? _alternativeHeadCharacteristic;
@@ -72,36 +76,6 @@ public sealed class PumpModel : ArcModel, IHydraulicSolver, IZeroFlowLinearizati
             // Сравниваем в рабочих координатах, чтобы деление на частоту не сместило точку переключения.
             _switchingFlowRate = _baseSwitchingFlowRate * _speedFactor;
         }
-    }
-
-    // Secant of the pump law from zero flow to the flow q at which the highest term of the head polynomial changes
-    // the pressure rise by pressureScale; for a quadratic characteristic |a2| q^2 rho g s^2 = pressureScale.
-    double IZeroFlowLinearization.GetZeroFlowSlope(double pressureScale)
-    {
-        const double secondsPerHour = 3600;
-        const double gravity = 9.81;
-        var density = MeanState.Density;
-        var characteristic = Characteristic(0, density);
-        var degree = characteristic.Length > 2 && characteristic[2] != 0 ? 2 : characteristic.Length - 1;
-        while (degree > 0 && characteristic[degree] == 0)
-            degree--;
-
-        if (degree > 0)
-        {
-            var head = pressureScale / (density * gravity * _speedFactor * _speedFactor);
-            var flow = Math.Pow(head / Math.Abs(characteristic[degree]), 1.0 / degree);
-            // (H(q) - H(0)) / q without the constant term, so that a small q loses no digits.
-            var difference = characteristic[^1];
-            for (var index = characteristic.Length - 2; index > 0; index--)
-                difference = difference * flow + characteristic[index];
-
-            var slope = gravity * _speedFactor * secondsPerHour * difference;
-            if (double.IsFinite(slope) && slope != 0)
-                return slope;
-        }
-
-        // A constant head has no slope of its own: take pressureScale over a flow of 1 m3/h.
-        return -pressureScale * secondsPerHour / density;
     }
 
     /// <summary>Вычисляет невязку прибавки давления и её частные производные.</summary>

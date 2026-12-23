@@ -123,12 +123,6 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
                 _heights[segment + 1] - _heights[segment], _resistanceMultiplier)
             : _box!.SteadyLaw(dp, flow);
 
-    internal double SteadyZeroFlowSlope(int segment, double pressureScale) =>
-        segment < _cells
-            ? PipeModel.ZeroFlowSlope(_cellStates[segment], pressureScale, _diameter, _area, _cellLength,
-                _resistanceMultiplier)
-            : _box!.ZeroFlowSlope(pressureScale);
-
     /// <summary>Записывает стационарный профиль сетки как принятый слой; расходы точек — как у описания трубы.</summary>
     internal void SetSteadyLayer(IReadOnlyList<double> pointPressures, IReadOnlyList<double> segmentMassFlowRates)
     {

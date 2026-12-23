@@ -158,26 +158,6 @@ public sealed class PipeModel : ArcModel, IPipeArc
     /// <inheritdoc/>
     public bool HasProfile => _hasProfile;
 
-    /// <inheritdoc cref="ISegmentedArc.GetSegmentZeroFlowSlope"/>
-    internal double GetSegmentZeroFlowSlope(int segment, double inletPressure, double outletPressure, double pressureScale)
-    {
-        Guard.IsInRange(segment, 0, SegmentCount);
-        return ZeroFlowSlope(StateAt(inletPressure, outletPressure), pressureScale, _diameter, _area, _segmentLength,
-            _resistanceMultiplier);
-    }
-
-    /// <summary>
-    /// Наклон закона сегмента по расходу около нулевого расхода, Па·с/кг: при |Re| &lt; 1 — секущая квадратичного
-    /// участка до перепада <paramref name="pressureScale"/>, выше — наклон ламинарной ветви.
-    /// </summary>
-    internal static double ZeroFlowSlope(IFluidState state, double pressureScale, double diameter, double area,
-        double length, double resistanceMultiplier)
-    {
-        var factor = 64 * state.Density * length * resistanceMultiplier / (2 * diameter);
-        var velocity = Math.Min(Math.Sqrt(pressureScale / factor), state.KinematicViscosity / diameter);
-        return -factor * velocity / (area * state.Density);
-    }
-
     /// <inheritdoc cref="ISegmentedArc.SolveSegment"/>
     /// <remarks>Свойства среды берутся при среднем давлении концов сегмента. Затраты O(1).</remarks>
     internal ArcParameters SolveSegment(int segment, double inletPressure, double outletPressure, double massFlowRate)

@@ -57,10 +57,6 @@ internal sealed class BoxSegment
     public ArcParameters SteadyLaw(double dp, double flow) =>
         MassFlowLaws.FrozenPipe(dp, flow, _state, _diameter, _length, _roughness, _heightDifference, _multiplier);
 
-    /// <summary>Наклон стационарного закона около нулевого расхода, Па·с/кг.</summary>
-    public double ZeroFlowSlope(double pressureScale) =>
-        PipeModel.ZeroFlowSlope(_state, pressureScale, _diameter, _area, _length, _multiplier);
-
     /// <summary>Невязка закона трубы сегмента при нулевом перепаде и её производная по расходу.</summary>
     public (double Value, double Slope) Source(double flow)
     {

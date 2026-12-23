@@ -67,6 +67,20 @@ public static class Scenario
             pump.RelativeFrequency = frequency;
     }
 
+    /// <summary>Задаёт начальное приближение расхода стационара на обоих концах каждой дуги.</summary>
+    /// <param name="network">Сеть.</param>
+    /// <param name="massFlow">Расход, кг/с; вызывается один раз на дугу в порядке их добавления.</param>
+    public static void SetInitialFlow(BuiltNetwork network, Func<double> massFlow)
+    {
+        foreach (var arc in network.Graph.Arcs)
+        {
+            var model = arc.Model!;
+            var flow = massFlow();
+            model.InletFlow = model.InletFlow with { MassFlowRate = flow };
+            model.OutletFlow = model.OutletFlow with { MassFlowRate = flow };
+        }
+    }
+
     private static Dictionary<long, WaveFill> Fill(BuiltNetwork network)
     {
         var fluids = BatchOils.Select(oil => new WaveFluid(

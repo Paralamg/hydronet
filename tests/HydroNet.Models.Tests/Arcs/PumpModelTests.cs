@@ -3,6 +3,7 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
 using HydroNet.Models.Pipes;
+using HydroNet.Models.Tests.Laws;
 using HydroNet.Network;
 using HydroNet.Solvers.Hydraulic;
 using NUnit.Framework;
@@ -54,7 +55,8 @@ public class PumpModelTests
         Assert.That(Slope(Math.BitIncrement(mass)), Is.EqualTo(-2 * 9.81 * 3600).Within(1e-9));
     }
 
-    // Эталонные прибавки давления рассчитаны методом get_head_increment Южанина.
+    // Эталонные прибавки давления рассчитаны методом get_head_increment Южанина; сглаживание у нуля меняет их не
+    // больше чем на SmoothedLaws.Smoothing.
     [TestCase(0.1, 1.0, 0.0, 10.0, 2046462.5110747709)]
     [TestCase(0.1, 0.9, 0.05, 1.0, 1490149.8951118002)]
     [TestCase(1.0, 0.9, 0.05, 1.0, 827339.43099999882)]
@@ -73,7 +75,7 @@ public class PumpModelTests
 
         var equation = pump.SolveHydraulic();
 
-        Assert.That(equation.Factor, Is.EqualTo(expectedPressureRise).Within(1e-8));
+        Assert.That(equation.Factor, Is.EqualTo(expectedPressureRise).Within(SmoothedLaws.Smoothing + 1e-8));
         Assert.That(equation.InletPressureDerivative, Is.EqualTo(1));
         Assert.That(equation.OutletPressureDerivative, Is.EqualTo(-1));
 
@@ -87,45 +89,86 @@ public class PumpModelTests
         Assert.That(equation.FlowRateDerivative, Is.EqualTo(numericalDerivative).Within(0.01 / 850));
     }
 
-    [TestCase(0.0, 1.0, 100.0)]
-    [TestCase(0.0, 0.9, 2e6)]
-    [TestCase(-0.01, 1.0, 1e-6)]
-    public void ZeroFlowSlopeIsSecantOfTheHeadLaw(double linear, double frequency, double pressureScale)
+    [TestCase(new[] { 260, 0, -1.1e-6 })]
+    [TestCase(new[] { 250.739, -0.013956, -2.1523e-6, -2.6927e-10 })]
+    [TestCase(new[] { 260, 0, 0, -1e-9 })]
+    public void FallingHeadKeepsFallingThroughZeroFlow(double[] head)
     {
-        const double quadratic = -1.1e-6;
-        var pump = new PumpModel(1, [260, linear, quadratic], frequency)
+        const double step = 1e-3;
+        foreach (var g in Enumerable.Range(-100, 201).Select(i => 10.0 * i).Concat([1e-6, -1e-6]))
         {
-            InletFlow = Oil.At(500_000, 0),
-            OutletFlow = Oil.At(500_000, 0)
-        };
-        // Interval over which the quadratic term changes the pressure rise by pressureScale.
-        var volume = Math.Sqrt(pressureScale / (850 * 9.81 * frequency * frequency * -quadratic));
-        var mass = 850 * frequency * volume / 3600;
+            var slope = Equation(head, g).FlowRateDerivative;
+            var difference = (Equation(head, g + step).Factor - Equation(head, g - step).Factor) / (2 * step);
+            Assert.That(slope, Is.Negative, $"G = {g}");
+            Assert.That(slope, Is.EqualTo(difference).Within(1e-4 * Math.Abs(slope) + 1e-5), $"G = {g}");
+            if (g < 0)
+                continue;
 
-        var slope = ((IZeroFlowLinearization)pump).GetZeroFlowSlope(pressureScale);
+            var volume = g / 850 * 3600;
+            var rise = 850 * 9.81 * head.Select((c, n) => c * Math.Pow(volume, n)).Sum();
+            Assert.That(Equation(head, g).Factor, Is.EqualTo(rise).Within(SmoothedLaws.Smoothing + 1e-8), $"G = {g}");
+        }
+    }
 
-        var atZero = pump.SolveHydraulic().Factor;
-        pump.InletFlow = pump.OutletFlow = Oil.At(500_000, mass);
-        var secant = (pump.SolveHydraulic().Factor - atZero) / mass;
-        // The finite difference of two residuals of about 2 MPa loses digits on a small interval.
-        var roundoff = 8 * Math.ScaleB(Math.Abs(atZero), -52) / mass;
-        Assert.That(slope, Is.Negative);
-        Assert.That(slope, Is.EqualTo(secant).Within(1e-9 * Math.Abs(secant) + roundoff));
+    [TestCase(new[] { 260, 0, -1.1e-6 })]
+    [TestCase(new[] { 250.739, -0.013956, -2.1523e-6, -2.6927e-10 })]
+    [TestCase(new[] { 260, 0, 0, -1e-9 })]
+    public void HeadIsOddAboutShutoffHead(double[] head)
+    {
+        var shutoff = Equation(head, 0).Factor;
+        Assert.That(shutoff, Is.EqualTo(850 * 9.81 * head[0]).Within(1e-8));
+        foreach (var g in new[] { 1e-3, 1, 100, 1000 })
+            Assert.That(Equation(head, g).Factor + Equation(head, -g).Factor, Is.EqualTo(2 * shutoff).Within(1e-8));
+    }
+
+    [TestCase(0.0)]
+    [TestCase(850.0)]
+    public void ConstantHeadPumpReportsMissingSlope(double flow)
+    {
+        var graph = PumpAndPipe([100], flow);
+
+        var error = Assert.Throws<InvalidOperationException>(() => new HydraulicSolver().Solve(graph));
+
+        Assert.That(error!.Message, Does.Contain("нельзя обратить производную по расходу"));
     }
 
     [Test]
-    public void ZeroFlowSlopeWithoutQuadraticTermIsFiniteAndNonZero()
+    public void CubicOnlyPumpStartsFromRest()
     {
-        var linear = new PumpModel(1, [100, -0.01]) { InletFlow = Oil.At(500_000, 0) };
-        var constant = new PumpModel(2, [100]) { InletFlow = Oil.At(500_000, 0) };
-        linear.OutletFlow = linear.InletFlow;
-        constant.OutletFlow = constant.InletFlow;
+        var graph = PumpAndPipe([260, 0, 0, -1e-9], 0);
+        var solver = new HydraulicSolver();
 
-        Assert.That(((IZeroFlowLinearization)linear).GetZeroFlowSlope(1000),
-            Is.EqualTo(-0.01 * 9.81 * 3600).Within(1e-9));
-        var slope = ((IZeroFlowLinearization)constant).GetZeroFlowSlope(1000);
-        Assert.That(double.IsFinite(slope), Is.True);
-        Assert.That(slope, Is.Negative);
+        solver.Solve(graph);
+
+        Assert.That(graph.Arcs[0].Model!.InletFlow.MassFlowRate, Is.GreaterThan(1));
+        Assert.That(solver.CheckResiduals(graph, new HydraulicOptions()), Is.True);
+    }
+
+    private static ArcParameters Equation(double[] head, double massFlow) =>
+        new PumpModel(1, head)
+        {
+            InletFlow = Oil.At(500_000, massFlow),
+            OutletFlow = Oil.At(500_000, massFlow)
+        }.SolveHydraulic();
+
+    private static Graph PumpAndPipe(double[] head, double initialFlow)
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, 300_000, Oil.Mixture, 300));
+        graph.AddNode(new JunctionModel(2));
+        graph.AddNode(ConsumerModel.FromPressure(3, 500_000));
+        graph.AddArc(new PumpModel(4, head)
+        {
+            InletFlow = new Flow(300_000, initialFlow),
+            OutletFlow = new Flow(300_000, initialFlow)
+        }, 1, 2);
+        graph.AddArc(new PipeModel(5, 10_000, 0.7, 0.125e-3, 0)
+        {
+            InletFlow = new Flow(300_000, initialFlow),
+            OutletFlow = new Flow(300_000, initialFlow)
+        }, 2, 3);
+        Oil.Fill(graph);
+        return graph;
     }
 
     [TestCase(1000.0)]
@@ -170,6 +213,8 @@ public class PumpModelTests
         const double demandPressure = 2_000_000;
         const double expectedFlow = 850 * 0.47035267261467884;
         const double expectedPressureAfterPump = 2131380.2795528672;
+        // The smoothed pump loses up to 0.01 Pa of the 1.3e5 Pa that drive the pipe, 1e-7 of the flow at most.
+        const double flowTolerance = 1e-7 * expectedFlow;
 
         var graph = new Graph();
         var producer = ProducerModel.FromPressure(1, supplyPressure, Oil.Mixture, 300);
@@ -197,11 +242,11 @@ public class PumpModelTests
         Oil.Fill(graph);
         new HydraulicSolver().Solve(graph, new HydraulicOptions { PressureAccuracy = 1e-7, FlowRateAccuracy = 1e-12 });
 
-        Assert.That(junction.CalcFlow.Pressure, Is.EqualTo(expectedPressureAfterPump).Within(1e-7));
+        Assert.That(junction.CalcFlow.Pressure, Is.EqualTo(expectedPressureAfterPump).Within(SmoothedLaws.Smoothing));
         Assert.That(pump.OutletFlow.Pressure, Is.GreaterThan(pump.InletFlow.Pressure));
-        Assert.That(pump.OutletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
-        Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
-        Assert.That(consumer.CalcFlow.MassFlowRate, Is.EqualTo(-expectedFlow).Within(1e-12));
+        Assert.That(pump.OutletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(flowTolerance));
+        Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(flowTolerance));
+        Assert.That(consumer.CalcFlow.MassFlowRate, Is.EqualTo(-expectedFlow).Within(flowTolerance));
     }
 
     // Рабочий порог переключения: 0,09·f·0,95, то есть 0,0855 при f = 1 и 0,07695 при f = 0,9.

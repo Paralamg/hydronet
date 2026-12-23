@@ -245,7 +245,7 @@ public class WavePipeTests
             Assert.That(law.InletPressureDerivative, Is.EqualTo(1));
             Assert.That(law.OutletPressureDerivative, Is.EqualTo(-1));
             Assert.That(law.FlowRateDerivative, Is.LessThan(0));
-            Assert.That(view.GetSegmentZeroFlowSlope(0, 5e6, 5e6, 1), Is.LessThan(0));
+            Assert.That(view.SolveSegment(0, 5e6, 5e6, 0).FlowRateDerivative, Is.LessThan(0));
         });
     }
 

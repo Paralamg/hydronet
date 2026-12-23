@@ -36,9 +36,19 @@ internal static class MassFlowLaws
         var viscosity = oil.KinematicViscosity;
         var area = PipeArea(d);
         var (velocity, reynolds) = PipeKinematics(g, density, viscosity, d, area);
-        var (lambda, derivative) = PipeHydraulicResistance.Evaluate(reynolds, roughness / d);
         var scale = PipeScale(d, length, multiplier);
         var hydrostatic = Hydrostatic(density, dz);
+        if (reynolds < 1)
+        {
+            // Hagen–Poiseuille: linear in G, so the slope stays finite at rest. At a given mass flow the loss is
+            // proportional to the kinematic viscosity and does not depend on the density.
+            var slope = LaminarSlope(scale, viscosity, d, area);
+            var pressureDerivative = -hydrostatic * oil.DensityPressureDerivative / density
+                                     - slope * g * oil.KinematicViscosityPressureDerivative / viscosity;
+            return Equation(dp - hydrostatic - slope * g, pressureDerivative, -slope);
+        }
+
+        var (lambda, derivative) = PipeHydraulicResistance.Evaluate(reynolds, roughness / d);
         var (residual, dynamicPressure, reTerm, flowDerivative) =
             PipeFriction(dp, velocity, reynolds, lambda, derivative, density, area, scale, hydrostatic);
 
@@ -54,6 +64,10 @@ internal static class MassFlowLaws
     internal static double PipeArea(double d) => Math.PI * d * d / 4;
 
     internal static double PipeScale(double d, double length, double multiplier) => multiplier * length / (2 * d);
+
+    /// <summary>Наклон потерь по закону Пуазейля, Па·с/кг.</summary>
+    internal static double LaminarSlope(double scale, double viscosity, double d, double area) =>
+        64 * scale * viscosity / (d * area);
 
     internal static double Hydrostatic(double density, double dz) => density * Gravity * dz;
 
@@ -78,39 +92,96 @@ internal static class MassFlowLaws
         return (residual, dynamicPressure, reTerm, flowDerivative);
     }
 
+    /// <summary>
+    /// Наибольшее отличие e сглаженных законов задвижки и насоса от квадратичных, Па на элемент.
+    /// </summary>
+    // A quadratic law has no slope at rest, so its Newton conductance 1/|F_G| is unbounded near zero flow and makes the
+    // nodal matrix singular next to soft arcs. 0.3 .. 1e-3 Pa keep the scaling bench regular, 1e-5 Pa does not.
+    internal const double SmoothingPressure = 0.01;
+
     /// <summary>Задвижка с диаметром прохода d в м и безразмерным коэффициентом сопротивления loss.</summary>
+    /// <remarks>
+    /// Потери √k·G·√(k·G² + 2e), k = ξ/(2ρA²): нечётны, строго растут и превышают k·G² не больше чем на
+    /// <see cref="SmoothingPressure"/>.
+    /// </remarks>
     internal static ArcParameters Valve(double dp, double g, IFluidState oil, double d, double loss)
     {
         var density = oil.Density;
         var area = Math.PI * d * d / 4;
-        var velocity = g / (density * area);
-        var pressureLoss = loss * density * velocity * Math.Abs(velocity) / 2;
-        var pressureDerivative = pressureLoss * oil.DensityPressureDerivative / density;
-        return Equation(dp - pressureLoss, pressureDerivative, -loss * Math.Abs(velocity) / area);
+        // u = √k·G, so that the loss is u·√(u² + 2e).
+        var rootCoefficient = Math.Sqrt(loss / (2 * density)) / area;
+        var u = rootCoefficient * g;
+        var root = Math.Sqrt(u * u + 2 * SmoothingPressure);
+        var slope = (u * u + SmoothingPressure) / root;
+        var pressureDerivative = u * slope * oil.DensityPressureDerivative / density;
+        return Equation(dp - u * root, pressureDerivative, -2 * rootCoefficient * slope);
     }
 
     /// <summary>
     /// Насос с множителем оборотов и подрезки speed. Напор в м и его производная по рабочему
     /// объёмному расходу при номинальных оборотах в м³/ч вычисляются за O(n) для n коэффициентов.
     /// </summary>
+    /// <remarks>
+    /// Характеристика нечётна относительно напора при нулевом расходе, поэтому падающая при q &gt; 0 падает и при
+    /// q &lt; 0. При q &gt; 0 она отличается от полинома не больше чем на <see cref="SmoothingPressure"/>.
+    /// </remarks>
     internal static ArcParameters Pump(double dp, double g, IFluidState oil, double speed,
         IReadOnlyList<double> coefficients)
     {
         var density = oil.Density;
         var flow = g / density / speed * SecondsPerHour;
-        var head = coefficients[^1];
-        var derivative = 0.0;
-        for (var index = coefficients.Count - 2; index >= 0; index--)
-        {
-            derivative = derivative * flow + head;
-            head = head * flow + coefficients[index];
-        }
-
         var scale = Gravity * speed * speed;
-        var pressureRise = density * scale * head;
+        var (head, derivative) = PumpHead(flow, SmoothingPressure / (density * scale), coefficients);
+
+        // The dependence of the smoothing width on the density is dropped: it adds about 1e-11 to a derivative of 1.
         var pressureDerivative = scale * (head - flow * derivative) * oil.DensityPressureDerivative;
         var flowDerivative = Gravity * speed * SecondsPerHour * derivative;
-        return Equation(dp + pressureRise, pressureDerivative, flowDerivative);
+        return Equation(dp + density * scale * head, pressureDerivative, flowDerivative);
+    }
+
+    // H(q) = c0 + c1·q + c2·q·√(q² + q0²) + Σ cn·q·|q|^(n−1), n ≥ 3; q0 bounds the smoothing error by the given head.
+    private static (double Head, double Derivative) PumpHead(double flow, double smoothing,
+        IReadOnlyList<double> coefficients)
+    {
+        var head = coefficients[0];
+        var derivative = 0.0;
+        var hasSlopeAtRest = false;
+        if (coefficients.Count > 1)
+        {
+            hasSlopeAtRest = coefficients[1] != 0;
+            head += coefficients[1] * flow;
+            derivative = coefficients[1];
+        }
+
+        if (coefficients.Count > 2 && coefficients[2] is var quadratic && quadratic != 0)
+        {
+            hasSlopeAtRest = true;
+            var halfWidth = smoothing / Math.Abs(quadratic); // q0² / 2
+            var root = Math.Sqrt(flow * flow + 2 * halfWidth);
+            head += quadratic * flow * root;
+            derivative += 2 * quadratic * (flow * flow + halfWidth) / root;
+        }
+
+        var magnitude = Math.Abs(flow);
+        var power = magnitude * magnitude;
+        for (var index = 3; index < coefficients.Count; index++, power *= magnitude)
+        {
+            var coefficient = coefficients[index];
+            head += coefficient * flow * power;
+            derivative += index * coefficient * power;
+            if (hasSlopeAtRest || coefficient == 0)
+                continue;
+
+            // Without the lower terms the law is flat at rest: a term bounded by the smoothing head gives it a slope.
+            var width = Math.Pow(smoothing / Math.Abs(coefficient), 1.0 / index);
+            var square = flow * flow + width * width;
+            var bounded = Math.CopySign(smoothing, coefficient) / Math.Sqrt(square);
+            head += bounded * flow;
+            derivative += bounded * width * width / square;
+            hasSlopeAtRest = true;
+        }
+
+        return (head, derivative);
     }
 
     private static ArcParameters Equation(double residual, double meanPressureDerivative, double flowDerivative)

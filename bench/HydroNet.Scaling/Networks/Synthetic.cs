@@ -21,7 +21,8 @@ public static class Synthetic
     private const double MaxAmplitude = 55;
     // Links and unequal branches make the actual flows differ slightly from the design ones.
     private const double ZeroHeadMargin = 1.05;
-    // With rings the steady solution diverges from a cold start at nearly zero flows, kg/s.
+    // Initial flow of the steady solution, kg/s. It converges from any start (see ColdStarts); the value is kept so that
+    // the series stay comparable with the earlier ones.
     private const double InitialMassFlow = 300;
 
     // One tree of a region; a section is listed after the one that reaches its start.

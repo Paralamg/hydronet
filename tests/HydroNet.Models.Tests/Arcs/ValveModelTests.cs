@@ -3,6 +3,7 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
 using HydroNet.Models.Pipes;
+using HydroNet.Models.Tests.Laws;
 using HydroNet.Network;
 using HydroNet.Solvers.Hydraulic;
 using NUnit.Framework;
@@ -14,7 +15,8 @@ public class ValveModelTests
     private static readonly TestOil Oil = new(8e-7);
 
     // Коэффициент, диаметр и плотность взяты из LocalResistance.DerivativeAtZeroflowIsDefined.
-    // Перепады получены из calc_pressure_loss_for_local_resistance.
+    // Перепады получены из calc_pressure_loss_for_local_resistance; закон задвижки сглажен у нуля и превышает их не
+    // больше чем на SmoothedLaws.Smoothing.
     [TestCase(0.1, 16535.617170429527)]
     [TestCase(-0.1, -16535.617170429527)]
     [TestCase(0.0, 0.0)]
@@ -30,12 +32,13 @@ public class ValveModelTests
 
         var equation = valve.SolveHydraulic();
 
-        Assert.That(-equation.Factor, Is.EqualTo(expectedDrop).Within(1e-10));
+        Assert.That(-equation.Factor, Is.EqualTo(expectedDrop).Within(SmoothedLaws.Smoothing + 1e-8));
         Assert.That(equation.InletPressureDerivative, Is.EqualTo(1));
         Assert.That(equation.OutletPressureDerivative, Is.EqualTo(-1));
         if (flowRate == 0)
         {
-            Assert.That(equation.FlowRateDerivative, Is.Zero);
+            Assert.That(equation.Factor, Is.Zero);
+            Assert.That(equation.FlowRateDerivative, Is.EqualTo(-0.213947037).Within(1e-8));
             return;
         }
 
@@ -49,11 +52,13 @@ public class ValveModelTests
     }
 
     [Test]
-    public void FlowDerivativeAtEqualPressuresMatchesYuzhaninNumericalReference()
+    public void FlowDerivativeAtEqualPressuresFollowsSmoothedLaw()
     {
         const double pressure = 100_000;
         const double step = pressure * 1e-6;
-        const double expectedDerivative = 850 * 0.0024591770405372991;
+        // The purely quadratic law of the reference gives 850 * 0.0024591770405372991 = 2.0903 at this step of 0.1 Pa.
+        var expectedDerivative =
+            SmoothedLaws.ValveFlow(step, SmoothedLaws.ValveCoefficient(150, 0.5, 850)) / step;
         var solver = new HydraulicSolver();
 
         // LocalResistance.DerivativeAtZeroflowIsDefined берёт двустороннюю разность по входному давлению.
@@ -62,7 +67,7 @@ public class ValveModelTests
         var derivative = (plus - minus) / (2 * step);
 
         Assert.That(SolveFlow(pressure, 0), Is.Zero);
-        Assert.That(derivative, Is.EqualTo(expectedDerivative).Within(1e-11));
+        Assert.That(derivative, Is.EqualTo(expectedDerivative).Within(1e-9));
 
         double SolveFlow(double inletPressure, double initialFlow)
         {
@@ -91,6 +96,8 @@ public class ValveModelTests
         const double demandPressure = 100_000;
         const double expectedFlow = 850 * 0.091232686067593854;
         const double expectedJunctionPressure = 109892.47452681191;
+        // The smoothed valve loses up to 0.01 Pa more of the 1e4 Pa between the boundaries, 1e-6 of the flow at most.
+        const double flowTolerance = 1e-6 * expectedFlow;
 
         var graph = new Graph();
         var producer = ProducerModel.FromPressure(1, supplyPressure, Oil.Mixture, 300);
@@ -117,11 +124,11 @@ public class ValveModelTests
         Oil.Fill(graph);
         new HydraulicSolver().Solve(graph, new HydraulicOptions { PressureAccuracy = 1e-8, FlowRateAccuracy = 1e-12 });
 
-        Assert.That(junction.CalcFlow.Pressure, Is.EqualTo(expectedJunctionPressure).Within(1e-8));
-        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
-        Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
-        Assert.That(producer.CalcFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(1e-12));
-        Assert.That(consumer.CalcFlow.MassFlowRate, Is.EqualTo(-expectedFlow).Within(1e-12));
+        Assert.That(junction.CalcFlow.Pressure, Is.EqualTo(expectedJunctionPressure).Within(SmoothedLaws.Smoothing + 1e-8));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(flowTolerance));
+        Assert.That(pipe.OutletFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(flowTolerance));
+        Assert.That(producer.CalcFlow.MassFlowRate, Is.EqualTo(expectedFlow).Within(flowTolerance));
+        Assert.That(consumer.CalcFlow.MassFlowRate, Is.EqualTo(-expectedFlow).Within(flowTolerance));
     }
 
     [Test]

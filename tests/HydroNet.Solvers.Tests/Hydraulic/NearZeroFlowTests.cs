@@ -10,18 +10,18 @@ using static HydroNet.Solvers.Tests.Dynamic.DynamicSolverTests;
 
 namespace HydroNet.Solvers.Tests.Hydraulic;
 
-// Quadratic laws (valves, pumps) have a vanishing flow derivative at zero flow, so their Newton conductance 1/|F_G|
-// near zero flow is unbounded. The scaling bench failed with "numerically singular matrix" whenever such an arc carried
-// a tiny flow next to soft arcs (wave pipe ends, long pipes); these networks are the minimal reductions.
+// A purely quadratic law (valve, pump) has a vanishing flow derivative at zero flow, so its Newton conductance 1/|F_G|
+// is unbounded there. The scaling bench failed with "numerically singular matrix" whenever such an arc carried a tiny
+// flow next to soft arcs (wave pipe ends, long pipes); these networks are the minimal reductions. The laws are smoothed
+// near zero flow, which bounds the conductance.
 public class NearZeroFlowTests
 {
     private const double ValveXi = 0.15;
 
     // Symptoms 1 and 4 of the bench: a standby unit behind an open valve ends in a short wave pipe, so a dynamic step
     // keeps it in the nodal system. A slow transient on the line makes the valve carry 1e-8..1e-3 kg/s, where the
-    // tangent of its law is orders stiffer than the wave impedance of the pipe behind it.
-    // With three or more valves in series the middle ones border only valves as stiff as themselves: the first pass of
-    // the stiffness limit leaves them alone and the chain stays singular, so the limit is carried inward pass by pass.
+    // tangent of a quadratic law is orders stiffer than the wave impedance of the pipe behind it. The middle valves of a
+    // chain border only valves as stiff as themselves, so nothing local to a node can tell that the chain is singular.
     [TestCase(1, 1e-3)]
     [TestCase(1, 1e-4)]
     [TestCase(1, 1e-5)]
@@ -29,6 +29,10 @@ public class NearZeroFlowTests
     [TestCase(3, 1e-4)]
     [TestCase(3, 1e-5)]
     [TestCase(5, 1e-4)]
+    [TestCase(20, 1e-3)]
+    [TestCase(20, 1e-5)]
+    [TestCase(40, 1e-3)]
+    [TestCase(40, 1e-5)]
     public void DynamicPendantValvesBeforeShortWavePipeSurviveSlowTransient(int count, double rate)
     {
         var graph = new Graph();
@@ -75,23 +79,18 @@ public class NearZeroFlowTests
             });
         }
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(solver.Time, Is.EqualTo(60));
-            Assert.That(hydraulic.Diagnostics.LimitedArcs, Is.Positive);
-        });
+        Assert.That(solver.Time, Is.EqualTo(60));
         // The steady state at the final demand still converges and passes the residual check.
         hydraulic.Solve(graph, options);
         Assert.That(hydraulic.CheckResiduals(graph, options), Is.True);
     }
 
-    // The stiffness limit acts only near zero flow. At an ordinary flow the tangent conductance of an open line valve
-    // between two wave pipes is still 1e4..3e4 times the wave impedance of a pipe end, and an ungated limit made every
-    // step of a slow transient take a second Newton correction (2.8 corrections per step instead of 2.0). LimitedArcs
-    // catches that directly; the iteration bound only guards against a gross slowdown.
+    // At an ordinary flow the tangent conductance of an open line valve between two wave pipes is 1e4..3e4 times the
+    // wave impedance of a pipe end. Anything that softens it makes every step of a slow transient take a third Newton
+    // correction (2.8 corrections per step instead of 2.0).
     [TestCase(50.0)]
     [TestCase(100.0)]
-    public void OrdinaryFlowThroughValveBetweenWavePipesIsNotLimited(double flow)
+    public void OrdinaryFlowThroughValveBetweenWavePipesTakesTwoIterations(double flow)
     {
         const int steps = 60;
         var graph = new Graph();
@@ -117,17 +116,13 @@ public class NearZeroFlowTests
             solver.Step(1, options);
         }
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(hydraulic.Diagnostics.LimitedArcs, Is.Zero);
-            Assert.That(hydraulic.Diagnostics.Iterations,
-                Is.LessThanOrEqualTo(2.5 * steps * Math.Round(1 / solver.TimeStep)));
-        });
+        Assert.That(hydraulic.Diagnostics.Iterations,
+            Is.LessThanOrEqualTo(2.5 * steps * Math.Round(1 / solver.TimeStep)));
     }
 
     // Symptom 2 of the bench: a cold start with zero flows and equal pressures. The valves of a station have no residual
-    // at all, while the hilly pipes between stations carry a hydrostatic one; a secant at the roundoff of the pressures
-    // made the valve groups stiffer than the pipes by about eight orders.
+    // at all, while the hilly pipes between stations carry a hydrostatic one, so nothing but the law
+    // itself may set the conductance of the valves.
     [Test]
     public void ColdStartWithValveGroupsBetweenHillyPipesConverges()
     {
@@ -202,12 +197,9 @@ public class NearZeroFlowTests
         Assert.That(solver.CheckResiduals(graph, options), Is.True);
     }
 
-    // The stiffness limit changes only the Newton slope, never the law: a small real flow is still resolved exactly.
-    // The first valve is 1e6 times less resistive than the second, so its tangent conductance at the common flow exceeds
-    // the limit relative to the second one by two orders, and a drop of 2^-20 Pa (exact in double at 5 MPa) still drives
-    // the analytic flow.
+    // Two valves whose resistances differ by six orders share a drop far below the smoothing pressure of their laws.
     [Test]
-    public void StiffnessLimitKeepsSmallFlowExact()
+    public void SmallFlowThroughUnequalValvesFollowsSmoothedLaw()
     {
         const double lowXi = 1e-4, highXi = 100;
         var drop = Math.ScaleB(1.0, -20);
@@ -224,8 +216,14 @@ public class NearZeroFlowTests
         solver.Solve(graph, Tight);
 
         var density = Properties.CreateState(Mix, Pin, Temperature).Density;
-        var expected = density * Area * Math.Sqrt(2 * drop / (density * (lowXi + highXi)));
-        Assert.That(low.InletFlow.MassFlowRate, Is.EqualTo(expected).Within(1e-9 * expected));
+        var flow = low.InletFlow.MassFlowRate;
+        Assert.That(Loss(lowXi) + Loss(highXi), Is.EqualTo(drop).Within(1e-6 * drop));
+
+        double Loss(double xi)
+        {
+            var k = xi / (2 * density * Area * Area);
+            return Math.Sqrt(k) * flow * Math.Sqrt(k * flow * flow + 2 * 0.01);
+        }
     }
 
     /// <summary>Mass inflow minus outflow of the arc ends at node <paramref name="id"/>, kg/s.</summary>
