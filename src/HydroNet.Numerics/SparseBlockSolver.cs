@@ -177,6 +177,12 @@ public sealed class SparseBlockSolver
             return;
         }
 
+        SolveParallel(values, rightSide, solution);
+    }
+
+    // Kept apart from Solve: the closure is allocated on entry.
+    private void SolveParallel(double[] values, double[] rightSide, double[] solution)
+    {
         try
         {
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, _blocks.Length),

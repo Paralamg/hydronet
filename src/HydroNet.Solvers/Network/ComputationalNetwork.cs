@@ -26,6 +26,7 @@ internal sealed class ComputationalNetwork
     private readonly List<double> _branchOutletFlows = [];
     private readonly List<(long Id, IArcModel Model)> _modelArcs = [];
     private readonly List<ModelBranch> _modelBranches = [];
+    private (Flow Inlet, Flow Outlet)[] _modelArcStates = [];
     private readonly List<SegmentedPipe> _pipes = [];
     private readonly List<SegmentedTwoPort> _steadyPipes = [];
     private readonly List<bool> _closed = [];
@@ -43,7 +44,7 @@ internal sealed class ComputationalNetwork
     public IReadOnlyList<Branch> Branches => _branches;
 
     /// <summary>Модели дуг графа, чьи состояния концов использует представление, с идентификаторами дуг.</summary>
-    internal IReadOnlyList<(long Id, IArcModel Model)> ModelArcs => _modelArcs;
+    internal List<(long Id, IArcModel Model)> ModelArcs => _modelArcs;
 
     /// <summary>Возвращает узел графа для расчётного узла или <see langword="null"/> для дополнительного узла.</summary>
     /// <param name="i">Индекс расчётного узла.</param>
@@ -155,15 +156,6 @@ internal sealed class ComputationalNetwork
     }
 
     /// <summary>
-    /// Снимает состояния концов моделей арок <see cref="ModelBranch"/> — единственных состояний графа, которые
-    /// меняет узловой решатель во время итераций.
-    /// </summary>
-    /// <returns>Состояния в порядке арок; пустой массив, если таких арок нет.</returns>
-    /// <remarks>
-    /// Значения возвращает <see cref="RestoreModelArcStates"/>.
-    /// Затраты O(K) для K арок с законом модели.
-    /// </remarks>
-    /// <summary>
     /// Состояние сети, которое переживает шаг и служит начальным приближением следующего: давления и внешние расходы
     /// узлов, расходы ветвей и профили стационарных двухполюсников.
     /// </summary>
@@ -209,14 +201,22 @@ internal sealed class ComputationalNetwork
         }
     }
 
+    /// <summary>
+    /// Снимает состояния концов моделей арок <see cref="ModelBranch"/> — единственных состояний графа, которые
+    /// меняет узловой решатель во время итераций.
+    /// </summary>
+    /// <returns>Состояния в порядке арок в общем буфере сети: он действителен до следующего вызова.</returns>
+    /// <remarks>
+    /// Значения возвращает <see cref="RestoreModelArcStates"/>. Затраты O(K) для K арок с законом модели; повторный
+    /// снимок не выделяет память.
+    /// </remarks>
     internal (Flow Inlet, Flow Outlet)[] CaptureModelArcStates()
     {
-        if (_modelBranches.Count == 0)
-            return [];
-        var states = new (Flow, Flow)[_modelBranches.Count];
-        for (var i = 0; i < states.Length; i++)
-            states[i] = (_modelBranches[i].Model.InletFlow, _modelBranches[i].Model.OutletFlow);
-        return states;
+        if (_modelArcStates.Length != _modelBranches.Count)
+            _modelArcStates = new (Flow, Flow)[_modelBranches.Count];
+        for (var i = 0; i < _modelArcStates.Length; i++)
+            _modelArcStates[i] = (_modelBranches[i].Model.InletFlow, _modelBranches[i].Model.OutletFlow);
+        return _modelArcStates;
     }
 
     /// <summary>

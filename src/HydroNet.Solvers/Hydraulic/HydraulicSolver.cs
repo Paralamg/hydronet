@@ -387,11 +387,14 @@ public sealed class HydraulicSolver
         if (ReferenceEquals(inlet.Mixture, outlet.Mixture))
             return true;
 
-        var first = inlet.Mixture?.Fractions;
-        var second = outlet.Mixture?.Fractions;
-        return first is not null && second is not null && first.Count == second.Count &&
-               first.All(pair => second.TryGetValue(pair.Key, out var fraction) && fraction == pair.Value);
+        return inlet.Mixture is { } first && outlet.Mixture is { } second &&
+               SameFractions(first.Fractions, second.Fractions);
     }
+
+    // Kept apart from SameComposition: the closure is allocated on entry, and most arcs share one mixture object.
+    private static bool SameFractions(IReadOnlyDictionary<long, double> first, IReadOnlyDictionary<long, double> second) =>
+        first.Count == second.Count &&
+        first.All(pair => second.TryGetValue(pair.Key, out var fraction) && fraction == pair.Value);
 
     internal static void ValidateArcState(long arcId, Flow inlet, Flow outlet)
     {
