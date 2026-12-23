@@ -197,11 +197,11 @@ public class PipeModelTests
     public void SegmentLawMatchesPipeLaw(double g)
     {
         var pipe = CreateSegmented(250, 1000, [new(0, 0), new(500, 10), new(1000, -10)]);
-        var state = SegProperties.CreateState(SegMix, 1.1e6, 293.15);
+        var oil = SegProperties.EvaluateProperties(SegMix, 1.1e6, 293.15);
 
         var actual = pipe.SolveSegment(1, 1.2e6, 1.0e6, g);
 
-        var expected = MassFlowLaws.Pipe(0.2e6, g, state, 0.1, 250, 0.0001, 5, 1.15);
+        var expected = MassFlowLaws.Pipe(0.2e6, g, oil, 0.1, 250, 0.0001, 5, 1.15);
         Assert.That(actual, Is.EqualTo(expected));
     }
 

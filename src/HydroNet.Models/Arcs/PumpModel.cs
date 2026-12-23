@@ -85,9 +85,9 @@ public sealed class PumpModel : ArcModel, IHydraulicSolver
     /// </remarks>
     public ArcParameters SolveHydraulic()
     {
-        var state = MeanState;
-        return MassFlowLaws.Pump(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate, state,
-            _speedFactor, Characteristic(InletFlow.MassFlowRate, state.Density));
+        var density = DensityAt(InletFlow.Pressure, OutletFlow.Pressure);
+        return MassFlowLaws.Pump(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate, density,
+            _speedFactor, Characteristic(InletFlow.MassFlowRate, density.Value));
     }
 
     // Сравниваем в кг/с. Обратное деление G на ρ может сдвинуть границу на один шаг double.
