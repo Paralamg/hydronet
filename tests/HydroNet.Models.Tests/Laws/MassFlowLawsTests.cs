@@ -31,6 +31,9 @@ public class MassFlowLawsTests
     [TestCase("Valve", -1e-3)]
     [TestCase("Valve", 22.5)]
     [TestCase("Valve", -22.5)]
+    [TestCase("Pump", 0.0)]
+    [TestCase("Pump", 1e-3)]
+    [TestCase("Pump", -1e-3)]
     [TestCase("Pump", 22.5)]
     [TestCase("Pump", -22.5)]
     public void MassTangents(string law, double g)

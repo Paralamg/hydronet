@@ -25,7 +25,8 @@ namespace HydroNet.Solvers.Tests;
 /// equilibrium). Both transient scenarios were recorded again when the interior points of the method of
 /// characteristics started solving the trapezoid friction exactly with λ frozen at a predicted flow (a shift of up to
 /// 1.2e4 Pa in the pump line and 6.2e3 Pa in the valve scenario). The steady and valve scenarios were recorded again
-/// when the valve law was smoothed near zero flow (a shift of up to 5.0e-3 and 7.0e-3 Pa).
+/// when the valve law was smoothed near zero flow (a shift of up to 5.0e-3 and 7.0e-3 Pa), and the steady and pump line
+/// ones when the pump law was (up to 1.0e-2 Pa).
 /// Set the environment variable <c>HYDRONET_RECORD_RECONCILIATION</c> to a directory to write
 /// fresh files there instead of comparing.
 /// </remarks>
