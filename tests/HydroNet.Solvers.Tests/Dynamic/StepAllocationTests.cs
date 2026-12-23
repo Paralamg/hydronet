@@ -1,3 +1,4 @@
+using HydroNet.Abstractions.Models;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
 using HydroNet.Network;
@@ -58,6 +59,40 @@ public class StepAllocationTests
             Assert.That(after[i].InletFlow.PropertiesModel, Is.SameAs(before[i].InletFlow.PropertiesModel));
             Assert.That(after[i].OutletFlow.PropertiesModel, Is.SameAs(before[i].OutletFlow.PropertiesModel));
         }
+    }
+
+    // DynamicSolver restores the arcs from its own snapshot as well, which would hide a broken rollback buffer.
+    [Test]
+    public void FailedHydraulicSolveRestoresArcsFromReusedBuffer()
+    {
+        var (graph, pump) = Star(2);
+        var hydraulic = new HydraulicSolver();
+        var setup = DynamicSetup.Build(graph, new WaveOptions { MaxSegmentLength = 1000 }, hydraulic,
+            waveSpeed => WaveTimeStep.Choose(waveSpeed, 1000).TimeStep);
+        for (var i = 0; i < 3; i++)
+        {
+            // Every accepted step changes the arcs, so a buffer left from an earlier step differs.
+            pump.RelativeFrequency = 1 - 0.05 * i;
+            Solve(DynamicSolverTests.Tight);
+            foreach (var port in setup.Ports)
+                port.CompleteStep();
+            setup.Network.WriteResults();
+        }
+        var before = States();
+
+        pump.RelativeFrequency = 0.5;
+        Assert.Throws<InvalidOperationException>(() =>
+            Solve(new HydraulicOptions { PressureAccuracy = 1e-6, MaxIterations = 1 }));
+
+        Assert.That(States(), Is.EqualTo(before));
+
+        void Solve(HydraulicOptions options)
+        {
+            setup.Preparation.BeginStep(setup.TimeStep, default);
+            hydraulic.Solve(setup.Network, options, default, dynamicStep: true);
+        }
+
+        (Flow, Flow)[] States() => [.. graph.Arcs.Select(arc => (arc.Model!.InletFlow, arc.Model.OutletFlow))];
     }
 
     /// <summary>
