@@ -221,6 +221,25 @@ public class SparseBlockSolverTests
             Is.EqualTo(Bits(new SparseBlockSolver(3, rows, columns).Solve(values, b))));
     }
 
+    /// <summary>
+    /// A cyclic permutation plus a small diagonal is well conditioned, but diagonal pivots, which the relaxed
+    /// threshold also accepts, multiply the last column by nine at every step. The explicit zeros keep the natural
+    /// elimination order.
+    /// </summary>
+    [Test]
+    public void StrictPivotingSolvesBlockWithLargeGrowth()
+    {
+        const int n = 40;
+        var rows = Enumerable.Range(0, n + 1).Select(i => i * n).ToArray();
+        var columns = Enumerable.Range(0, n * n).Select(k => k % n).ToArray();
+        var values = new double[n * n];
+        for (var i = 0; i < n; i++)
+            (values[i * n + i], values[i * n + (i + n - 1) % n]) = (0.11, i == 0 ? 1 : -1);
+        var b = Enumerable.Range(0, n).Select(i => i == 0 ? 1.11 : -0.89).ToArray();
+
+        Assert.That(new SparseBlockSolver(n, rows, columns).Solve(values, b), Is.All.EqualTo(1.0).Within(1e-13));
+    }
+
     [Test]
     public void SolvesOneSidedPattern()
     {

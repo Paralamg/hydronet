@@ -93,6 +93,32 @@ public class SymmetricPatternLuTests
         Assert.That(factors.TryFactorize([a, b, c, d]), Is.EqualTo(accepted));
     }
 
+    /// <summary>Entries left from other values, also from a failed factorization, would change the factors.</summary>
+    [TestCase("grid")]
+    [TestCase("full")]
+    public void RefactorizationMatchesFreshFactors(string name)
+    {
+        var (_, values, reused) = Prepare(Matrix(name));
+        var (_, _, fresh) = Prepare(Matrix(name));
+        double[] Solution(SymmetricPatternLu factors)
+        {
+            var x = Enumerable.Range(0, Matrix(name).GetLength(0)).Select(i => Math.Sin(i + 1)).ToArray();
+            factors.Solve(x);
+            return x;
+        }
+
+        var other = values.Select((value, i) => value * (1 + 0.01 * Math.Cos(i))).ToArray();
+        var broken = (double[])values.Clone();
+        broken[^1] = double.NaN;
+
+        Assert.That(reused.TryFactorize(other), Is.True);
+        Assert.That(reused.TryFactorize(broken), Is.False);
+        Assert.That(reused.TryFactorize(values), Is.True);
+        Assert.That(fresh.TryFactorize(values), Is.True);
+        Assert.That(Solution(reused).Select(BitConverter.DoubleToInt64Bits),
+            Is.EqualTo(Solution(fresh).Select(BitConverter.DoubleToInt64Bits)));
+    }
+
     [Test]
     public void RefactorizationAllocatesNothing()
     {
