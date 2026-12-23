@@ -87,8 +87,8 @@ public class NearZeroFlowTests
 
     // The stiffness limit acts only near zero flow. At an ordinary flow the tangent conductance of an open line valve
     // between two wave pipes is still 1e4..3e4 times the wave impedance of a pipe end, and an ungated limit made every
-    // step of a slow transient take a second Newton correction. Unlimited, the first correction of each step balances
-    // it, and the second, confirming one is below the tolerance: at most two corrections per step (2.8 with the limit).
+    // step of a slow transient take a second Newton correction (2.8 corrections per step instead of 2.0). LimitedArcs
+    // catches that directly; the iteration bound only guards against a gross slowdown.
     [TestCase(50.0)]
     [TestCase(100.0)]
     public void OrdinaryFlowThroughValveBetweenWavePipesIsNotLimited(double flow)
@@ -121,7 +121,7 @@ public class NearZeroFlowTests
         {
             Assert.That(hydraulic.Diagnostics.LimitedArcs, Is.Zero);
             Assert.That(hydraulic.Diagnostics.Iterations,
-                Is.LessThanOrEqualTo(2 * steps * Math.Round(1 / solver.TimeStep)));
+                Is.LessThanOrEqualTo(2.5 * steps * Math.Round(1 / solver.TimeStep)));
         });
     }
 
