@@ -548,9 +548,9 @@ public sealed class HydraulicSolver
         if (fixedPressures && residual == 0)
             return 0;
 
-        // Between fixed pressures a residual at the roundoff of the pressures needs no correction, even of an arc whose
-        // law is flat at rest.
-        if (fixedPressures && slope == 0 && _inletFlows[index] == 0)
+        // Between fixed pressures a residual at the roundoff of the pressures needs no correction: an arc at rest keeps
+        // an exact zero flow instead of rounding noise, and its law may even be flat there.
+        if (fixedPressures && _inletFlows[index] == 0)
         {
             var pressure = Math.Max(NodesPressure[arc.Start], NodesPressure[arc.End]);
             var roundoff = Math.Max(double.Epsilon, Math.ScaleB(pressure, -53));

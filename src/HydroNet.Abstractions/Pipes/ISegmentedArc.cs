@@ -17,7 +17,11 @@ public interface ISegmentedArc
     bool HasProfile { get; }
 
     /// <summary>Вычисляет невязку закона сегмента и её производные за O(1).</summary>
-    /// <remarks>Производная по расходу должна быть ненулевой и при нулевом расходе.</remarks>
+    /// <remarks>
+    /// Производная по расходу должна быть ненулевой и при нулевом расходе.
+    /// На промежуточных итерациях давления могут быть нулевыми или отрицательными; требования к закону те же, что в
+    /// <see cref="IHydraulicSolver.SolveHydraulic"/>.
+    /// </remarks>
     /// <param name="segment">Номер сегмента от 0 до <see cref="SegmentCount"/> − 1.</param>
     /// <param name="inletPressure">Давление в начале сегмента, Па.</param>
     /// <param name="outletPressure">Давление в конце сегмента, Па.</param>

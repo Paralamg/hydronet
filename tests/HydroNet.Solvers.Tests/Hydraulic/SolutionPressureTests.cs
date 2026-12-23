@@ -28,6 +28,27 @@ public class SolutionPressureTests
         Assert.That(States(graph), Is.EqualTo(before));
     }
 
+    // The loss of the pipe is comparable with the bulk modulus of the oil, so a density derivative left over below the
+    // property floor would keep Newton from converging and hide the real reason behind the iteration limit.
+    [TestCase(0.1, 200)]
+    [TestCase(0.1, 2000)]
+    [TestCase(0.7, 50_000)]
+    [TestCase(0.7, 200_000)]
+    public void GrosslyUnreachableRegimeReportsSolutionPressure(double diameter, double demand)
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
+        graph.AddNode(ConsumerModel.FromMassFlowRate(2, demand));
+        graph.AddArc(new PipeModel(3, 50_000, diameter, Roughness, 0), 1, 2);
+        Bind(graph);
+        var before = States(graph);
+
+        var error = Assert.Throws<InvalidOperationException>(() => new HydraulicSolver().Solve(graph));
+
+        Assert.That(error!.Message, Does.StartWith("Решение даёт недопустимое давление"));
+        Assert.That(States(graph), Is.EqualTo(before));
+    }
+
     [Test]
     public void RejectedDynamicStepKeepsAcceptedState()
     {
@@ -48,8 +69,9 @@ public class SolutionPressureTests
         var (time, before) = (solver.Time, States(graph));
 
         consumer.SetBoundary(1e6);
-        Assert.Throws<InvalidOperationException>(() => solver.Step(1, options));
+        var error = Assert.Throws<InvalidOperationException>(() => solver.Step(1, options));
 
+        Assert.That(error!.Message, Does.StartWith("Решение даёт недопустимое давление"));
         Assert.That(solver.Time, Is.EqualTo(time));
         Assert.That(States(graph), Is.EqualTo(before));
     }

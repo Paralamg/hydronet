@@ -147,9 +147,29 @@ public class HydraulicSolverLowFlowTests
         Oil.Fill(graph);
         new HydraulicSolver().Solve(graph);
 
-        Assert.That(pipe.InletFlow.MassFlowRate, Is.Zero.Within(1e-9));
+        Assert.That(pipe.InletFlow.MassFlowRate, Is.Zero);
         Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(
             SmoothedLaws.ValveFlow(10_000, SmoothedLaws.ValveCoefficient(150, 0.5, 850))).Within(1e-8));
+    }
+
+    // The pressures balance the shutoff head up to rounding, while the other branch keeps the solver iterating.
+    [TestCase(new[] { 0.1, 0, -1e-5 })]
+    [TestCase(new[] { 0.3, 0, -1e-5 })]
+    [TestCase(new[] { 0.7, 0, -1e-5 })]
+    [TestCase(new[] { 0.1, 0, 0, -1e-8 })]
+    [TestCase(new[] { 0.3, 0, 0, -1e-8 })]
+    [TestCase(new[] { 0.7, 0, 0, -1e-8 })]
+    public void PumpAtShutoffHeadRemainsAtRestWhileAnotherBranchIterates(double[] head)
+    {
+        var pump = new PumpModel(3, head);
+        var graph = Connect(pump, ConsumerModel.FromPressure(2, SupplyPressure + 850 * 9.81 * head[0]));
+        graph.AddNode(ConsumerModel.FromPressure(4, 490_000));
+        graph.AddArc(new ValveModel(5, 0.5, 150), 1, 4);
+
+        Oil.Fill(graph);
+        new HydraulicSolver().Solve(graph);
+
+        Assert.That(pump.InletFlow.MassFlowRate, Is.Zero);
     }
 
     private static Graph Connect(IArcModel arc, INodeModel outlet, TestOil? oil = null)

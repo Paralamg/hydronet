@@ -35,11 +35,30 @@ public abstract class ArcModel : IArcModel
 
     /// <summary>
     /// Свойства среды входа при среднем абсолютном давлении двух точек, Па, но не ниже
-    /// <see cref="MinPropertyPressure"/>.
+    /// <see cref="MinPropertyPressure"/>. Ниже этого давления свойства постоянны и их производные по давлению равны нулю.
     /// </summary>
-    protected IFluidState StateAt(double inletPressure, double outletPressure) =>
-        InletFlow.StateAt(Math.Max(MinPropertyPressure, inletPressure * 0.5 + outletPressure * 0.5));
+    protected IFluidState StateAt(double inletPressure, double outletPressure)
+    {
+        var pressure = inletPressure * 0.5 + outletPressure * 0.5;
+        return pressure < MinPropertyPressure
+            ? new PressureIndependentState(InletFlow.StateAt(MinPropertyPressure))
+            : InletFlow.StateAt(pressure);
+    }
 
     /// <summary>Свойства среды входа при среднем абсолютном давлении концов дуги.</summary>
     protected IFluidState MeanState => StateAt(InletFlow.Pressure, OutletFlow.Pressure);
+
+    // Created only for iterates below the property floor. The derivatives must match the frozen properties: at a loss
+    // comparable with the bulk modulus the leftover ones keep Newton from converging.
+    private sealed class PressureIndependentState(IFluidState state) : IFluidState
+    {
+        public double Density => state.Density;
+        public double DensityPressureDerivative => 0;
+        public double KinematicViscosity => state.KinematicViscosity;
+        public double KinematicViscosityPressureDerivative => 0;
+        public double DynamicViscosity => state.DynamicViscosity;
+        public double HeatCapacity => state.HeatCapacity;
+        public double SpecificEnthalpy => state.SpecificEnthalpy;
+        public double StandardDensity => state.StandardDensity;
+    }
 }
