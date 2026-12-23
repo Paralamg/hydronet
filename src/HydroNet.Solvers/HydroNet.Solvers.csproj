@@ -12,6 +12,8 @@
         <ProjectReference Include="../HydroNet.Network/HydroNet.Network.csproj" />
         <ProjectReference Include="../HydroNet.Numerics/HydroNet.Numerics.csproj" />
         <InternalsVisibleTo Include="HydroNet.Solvers.Tests" />
+        <InternalsVisibleTo Include="HydroNet.Scaling" />
+        <InternalsVisibleTo Include="HydroNet.Scaling.Tests" />
     </ItemGroup>
 
 </Project>

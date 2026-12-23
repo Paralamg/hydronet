@@ -1,3 +1,4 @@
+using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
@@ -84,6 +85,79 @@ public class PumpModelTests
         var numericalDerivative = (plus - minus) / (2 * step);
 
         Assert.That(equation.FlowRateDerivative, Is.EqualTo(numericalDerivative).Within(0.01 / 850));
+    }
+
+    [TestCase(0.0, 1.0, 100.0)]
+    [TestCase(0.0, 0.9, 2e6)]
+    [TestCase(-0.01, 1.0, 1e-6)]
+    public void ZeroFlowSlopeIsSecantOfTheHeadLaw(double linear, double frequency, double pressureScale)
+    {
+        const double quadratic = -1.1e-6;
+        var pump = new PumpModel(1, [260, linear, quadratic], frequency)
+        {
+            InletFlow = Oil.At(500_000, 0),
+            OutletFlow = Oil.At(500_000, 0)
+        };
+        // Interval over which the quadratic term changes the pressure rise by pressureScale.
+        var volume = Math.Sqrt(pressureScale / (850 * 9.81 * frequency * frequency * -quadratic));
+        var mass = 850 * frequency * volume / 3600;
+
+        var slope = ((IZeroFlowLinearization)pump).GetZeroFlowSlope(pressureScale);
+
+        var atZero = pump.SolveHydraulic().Factor;
+        pump.InletFlow = pump.OutletFlow = Oil.At(500_000, mass);
+        var secant = (pump.SolveHydraulic().Factor - atZero) / mass;
+        // The finite difference of two residuals of about 2 MPa loses digits on a small interval.
+        var roundoff = 8 * Math.ScaleB(Math.Abs(atZero), -52) / mass;
+        Assert.That(slope, Is.Negative);
+        Assert.That(slope, Is.EqualTo(secant).Within(1e-9 * Math.Abs(secant) + roundoff));
+    }
+
+    [Test]
+    public void ZeroFlowSlopeWithoutQuadraticTermIsFiniteAndNonZero()
+    {
+        var linear = new PumpModel(1, [100, -0.01]) { InletFlow = Oil.At(500_000, 0) };
+        var constant = new PumpModel(2, [100]) { InletFlow = Oil.At(500_000, 0) };
+        linear.OutletFlow = linear.InletFlow;
+        constant.OutletFlow = constant.InletFlow;
+
+        Assert.That(((IZeroFlowLinearization)linear).GetZeroFlowSlope(1000),
+            Is.EqualTo(-0.01 * 9.81 * 3600).Within(1e-9));
+        var slope = ((IZeroFlowLinearization)constant).GetZeroFlowSlope(1000);
+        Assert.That(double.IsFinite(slope), Is.True);
+        Assert.That(slope, Is.Negative);
+    }
+
+    [TestCase(1000.0)]
+    [TestCase(0.0)]
+    public void SteadySolveConvergesWithPumpInDeadEnd(double initialFlow)
+    {
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, 800_000, Oil.Mixture, 300));
+        graph.AddNode(new JunctionModel(2));
+        graph.AddNode(new JunctionModel(3));
+        graph.AddNode(ConsumerModel.FromPressure(4, 500_000));
+        var supply = new ValveModel(1, 1, 0.15);
+        var delivery = new ValveModel(2, 1, 20);
+        var pump = new PumpModel(3, [260, 0, -1.1e-6])
+        {
+            InletFlow = new Flow(800_000, initialFlow),
+            OutletFlow = new Flow(800_000, initialFlow)
+        };
+        var closed = new ValveModel(4, 0.7, 0.15) { IsClosed = true };
+        graph.AddArc(supply, 1, 2);
+        graph.AddArc(delivery, 2, 4);
+        graph.AddArc(pump, 2, 3);
+        graph.AddArc(closed, 3, 4);
+        Oil.Fill(graph);
+
+        new HydraulicSolver().Solve(graph, new HydraulicOptions { MaxIterations = 200 });
+
+        Assert.That(pump.InletFlow.MassFlowRate, Is.Zero.Within(1e-6));
+        Assert.That(closed.InletFlow.MassFlowRate, Is.Zero);
+        Assert.That(supply.InletFlow.MassFlowRate, Is.Positive);
+        Assert.That(pump.OutletFlow.Pressure - pump.InletFlow.Pressure,
+            Is.EqualTo(850 * 9.81 * 260).Within(1));
     }
 
     [TestCase(0.3)]

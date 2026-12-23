@@ -1,5 +1,7 @@
+using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Pipes;
+using HydroNet.Solvers.Hydraulic;
 
 namespace HydroNet.Solvers.Network;
 
@@ -169,6 +171,45 @@ internal sealed class SegmentedTwoPort : ITwoPortArc
             _flows[^1] = l.OutletFlow + l.OutletByInlet * a + l.OutletByOutlet * b;
         _pressures[0] += a;
         _pressures[_segments] += b;
+    }
+
+    /// <summary>
+    /// Строит профиль трубы тупиковой ветви при нулевом расходе всех сегментов по давлению одного конца и возвращает
+    /// давление другого.
+    /// </summary>
+    /// <param name="knownPressure">Давление известного конца, Па.</param>
+    /// <param name="knownAtInlet">Известно давление начала трубы; иначе — конца.</param>
+    /// <param name="options">Точность скалярного метода Ньютона (<see cref="DeadEnds.SolvePressure{TLaw}"/>).</param>
+    /// <returns>Давление другого конца, Па.</returns>
+    /// <remarks>
+    /// Законы сегментов решаются по очереди от известного конца, O(S) вычислений закона на итерацию. Профиль
+    /// пишется в трубу позже, как обычно, через <see cref="WriteProfile"/>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Давление точки не найдено (см. <see cref="DeadEnds.SolvePressure{TLaw}"/>).</exception>
+    public double SolveZeroFlow(double knownPressure, bool knownAtInlet, HydraulicOptions options)
+    {
+        Array.Clear(_flows);
+        if (knownAtInlet)
+        {
+            _pressures[0] = knownPressure;
+            for (var k = 0; k < _segments; k++)
+                _pressures[k + 1] = DeadEnds.SolvePressure(new SegmentAtZeroFlow(_pipe, k), _pressures[k],
+                    unknownIsOutlet: true, options, _arcId);
+            return _pressures[_segments];
+        }
+
+        _pressures[_segments] = knownPressure;
+        for (var k = _segments - 1; k >= 0; k--)
+            _pressures[k] = DeadEnds.SolvePressure(new SegmentAtZeroFlow(_pipe, k), _pressures[k + 1],
+                unknownIsOutlet: false, options, _arcId);
+        return _pressures[0];
+    }
+
+    /// <summary>Закон сегмента трубы при нулевом расходе.</summary>
+    private readonly record struct SegmentAtZeroFlow(ISegmentedArc Pipe, int Segment) : IZeroFlowLaw
+    {
+        public ArcParameters Solve(double startPressure, double endPressure) =>
+            Pipe.SolveSegment(Segment, startPressure, endPressure, 0);
     }
 
     /// <inheritdoc/>
