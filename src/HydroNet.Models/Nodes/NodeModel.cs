@@ -34,7 +34,7 @@ public abstract class NodeModel : INodeModel
     public Flow Flow { get; protected set; }
 
     /// <inheritdoc/>
-    public Flow CalcFlow { get; set => field = value.Copy(); }
+    public Flow CalcFlow { get; set; }
 
     /// <summary>Меняет заданную граничную величину, не меняя тип границы и <see cref="CalcFlow"/>.</summary>
     /// <param name="value">Положительное абсолютное давление, Па, или неотрицательная величина расхода, кг/с.</param>

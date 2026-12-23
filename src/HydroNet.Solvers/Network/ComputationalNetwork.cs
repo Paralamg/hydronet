@@ -160,8 +160,7 @@ internal sealed class ComputationalNetwork
     /// </summary>
     /// <returns>Состояния в порядке арок; пустой массив, если таких арок нет.</returns>
     /// <remarks>
-    /// Значения хранятся как есть; копия привязки без кеша свойств создаётся только при откате
-    /// (<see cref="RestoreModelArcStates"/>), поэтому успешный расчёт на снимок памяти почти не тратит.
+    /// Значения возвращает <see cref="RestoreModelArcStates"/>.
     /// Затраты O(K) для K арок с законом модели.
     /// </remarks>
     /// <summary>
@@ -221,16 +220,15 @@ internal sealed class ComputationalNetwork
     }
 
     /// <summary>
-    /// Возвращает моделям арок <see cref="ModelBranch"/> состояния <see cref="CaptureModelArcStates"/> копиями
-    /// <see cref="Flow.Copy"/> с пустым кешем свойств.
+    /// Возвращает моделям арок <see cref="ModelBranch"/> состояния <see cref="CaptureModelArcStates"/>.
     /// </summary>
     internal void RestoreModelArcStates((Flow Inlet, Flow Outlet)[] states)
     {
         for (var i = 0; i < states.Length; i++)
         {
             var model = _modelBranches[i].Model;
-            model.InletFlow = states[i].Inlet.Copy();
-            model.OutletFlow = states[i].Outlet.Copy();
+            model.InletFlow = states[i].Inlet;
+            model.OutletFlow = states[i].Outlet;
         }
     }
 

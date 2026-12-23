@@ -19,10 +19,10 @@ public abstract class ArcModel : IArcModel
     public long Id { get; }
 
     /// <inheritdoc/>
-    public Flow InletFlow { get; set => field = value.Copy(); }
+    public Flow InletFlow { get; set; }
 
     /// <inheritdoc/>
-    public Flow OutletFlow { get; set => field = value.Copy(); }
+    public Flow OutletFlow { get; set; }
 
     /// <inheritdoc/>
     public virtual bool PreservesFluid => true;
