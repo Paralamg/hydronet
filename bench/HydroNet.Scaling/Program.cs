@@ -14,6 +14,7 @@ const string Usage = """
       HydroNet.Scaling <druzhba|synthetic|grid|batches|threads|all> [--out <dir>] [--max-size <points>]
       HydroNet.Scaling report [--out <dir>]
       HydroNet.Scaling check <druzhba|synthetic> <level|scale>
+      HydroNet.Scaling starts <scale>
       HydroNet.Scaling --point <RunSpec json>
     """;
 
@@ -25,6 +26,7 @@ try
     {
         ["--point", var json] => Point(json),
         ["check", var network, var size] => Check(network, int.Parse(size)),
+        ["starts", var scale] => Starts(int.Parse(scale)),
         ["report", .. var options] => Report(options),
         [var series, .. var options] => Series(series, options),
         _ => Fail(Usage)
@@ -61,6 +63,21 @@ static int Check(string name, int size)
     Console.WriteLine($"steady {watch.Elapsed.TotalMilliseconds:F0} ms, pressure " +
                       $"{pressures.Min() / 1e6:F3} .. {pressures.Max() / 1e6:F3} MPa");
     return 0;
+}
+
+// Steady solves of 40 synthetic networks from six initial flows; exit code 1 if any of them fails.
+static int Starts(int scale)
+{
+    const int seeds = 40;
+    var failed = false;
+    foreach (var result in ColdStarts.Run(scale, seeds))
+    {
+        Console.WriteLine($"start {result.Start} kg/s: failures {result.Failures}/{seeds}, iterations mean " +
+                          $"{result.MeanIterations:F1}, max {result.MaxIterations}");
+        failed |= result.Failures > 0;
+    }
+
+    return failed ? 1 : 0;
 }
 
 // Rebuilds report.md from raw.csv/summary.csv without running points; the environment section describes this machine.

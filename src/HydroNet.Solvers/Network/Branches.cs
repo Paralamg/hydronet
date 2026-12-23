@@ -46,15 +46,6 @@ internal abstract class LawBranch(int start, int end, long arcId) : Branch(start
     /// <param name="endPressure">Давление в конечном узле, Па.</param>
     /// <param name="massFlowRate">Массовый расход от начала к концу, кг/с.</param>
     public abstract ArcParameters Solve(double startPressure, double endPressure, double massFlowRate);
-
-    /// <summary>
-    /// Возвращает наклон секущей невязки по расходу около нуля, Па·с/кг,
-    /// или <see langword="null"/>, если арка не предоставляет линеаризацию.
-    /// </summary>
-    /// <param name="startPressure">Давление в начальном узле, Па.</param>
-    /// <param name="endPressure">Давление в конечном узле, Па.</param>
-    /// <param name="pressureScale">Положительный характерный перепад давления, Па.</param>
-    public virtual double? ZeroFlowSlope(double startPressure, double endPressure, double pressureScale) => null;
 }
 
 /// <summary>Арка элемента <see cref="ITwoPortArc"/>: два концевых расхода, внутренние неизвестные исключены в элементе.</summary>
@@ -101,11 +92,6 @@ internal sealed class ModelBranch : LawBranch
         Write(startPressure, endPressure, massFlowRate);
         return _equation.SolveHydraulic();
     }
-
-    /// <inheritdoc/>
-    /// <remarks>Модель читает собственное состояние, записанное последним вызовом <see cref="Solve"/>.</remarks>
-    public override double? ZeroFlowSlope(double startPressure, double endPressure, double pressureScale) =>
-        Model is IZeroFlowLinearization linearization ? linearization.GetZeroFlowSlope(pressureScale) : null;
 
     /// <summary>Записывает давления концов и общий расход в состояния концов модели.</summary>
     public void Write(double startPressure, double endPressure, double massFlowRate)

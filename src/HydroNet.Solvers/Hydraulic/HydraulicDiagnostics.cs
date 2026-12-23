@@ -15,12 +15,6 @@ internal sealed class HydraulicDiagnostics
     public long Solves, Iterations, LinearSolves, StructureBuilds;
 
     /// <summary>
-    /// Сумма по итерациям числа арок, жёсткость которых ограничена около нулевого расхода
-    /// (<see cref="HydraulicSolver.MaxStiffnessRatio"/>); ноль, если ограничение не действовало.
-    /// </summary>
-    public long LimitedArcs;
-
-    /// <summary>
     /// Длительности стадий. Evaluate — вычисление арок, небаланса и проверка допусков; Linearize — линеаризация
     /// законов; Assemble — сборка узловой системы; Lu — численные факторизации и решения блоков после первого;
     /// Correct — поправки; Structure — перестройка шаблона, компонент и блоков вместе с первым линейным решением после
@@ -37,7 +31,7 @@ internal sealed class HydraulicDiagnostics
     /// <summary>Обнуляет счётчики и длительности; размеры структуры и <see cref="Enabled"/> сохраняются.</summary>
     public void Reset()
     {
-        Solves = Iterations = LinearSolves = StructureBuilds = LimitedArcs = 0;
+        Solves = Iterations = LinearSolves = StructureBuilds = 0;
         EvaluateTicks = LinearizeTicks = AssembleTicks = LuTicks = CorrectTicks = StructureTicks = 0;
     }
 }
