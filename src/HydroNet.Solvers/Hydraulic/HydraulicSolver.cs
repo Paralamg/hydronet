@@ -600,6 +600,12 @@ public sealed class HydraulicSolver
     private const int MaxStiffnessPasses = 8;
 
     /// <summary>
+    /// Относительное уменьшение множителя, ниже которого проход <see cref="LimitStiffness"/> считается ничего не
+    /// изменившим: пересчитанный вклад уже ограниченной арки отличается от границы на округление.
+    /// </summary>
+    private const double StiffnessPassTolerance = 1e-9;
+
+    /// <summary>
     /// Вычисляет множители <see cref="_stiffnessScales"/>: вклад арки с законом и почти нулевым расходом в строку
     /// свободного узла, где он наибольший, не больше <see cref="MaxStiffnessRatio"/>, умноженного на сумму вкладов
     /// остальных арок этого узла.
@@ -617,8 +623,8 @@ public sealed class HydraulicSolver
     /// ограниченная арка входит в сумму остальных вкладов узла не своим вкладом, а им, делённым на
     /// <see cref="MaxStiffnessRatio"/>, — мягкой опорой, к которой её ограничили. Так граница с концов кластера
     /// передаётся внутрь на одну арку за проход, а не растёт в 1e4 раз на каждую. Проходы кончаются, когда ни один
-    /// множитель не уменьшился, но не больше <see cref="MaxStiffnessPasses"/>: в более длинной цепочке середина
-    /// остаётся неограниченной. Затраты O(M) на проход без выделения памяти.
+    /// множитель не уменьшился больше чем на округление (<see cref="StiffnessPassTolerance"/>), но не больше
+    /// <see cref="MaxStiffnessPasses"/>: в более длинной цепочке середина остаётся неограниченной. Затраты O(M) на проход без выделения памяти.
     /// </para>
     /// </remarks>
     private void LimitStiffness()
@@ -655,7 +661,9 @@ public sealed class HydraulicSolver
                     if (Diagnostics.Enabled && scales[index] == 1)
                         Diagnostics.LimitedArcs++;
                     scales[index] *= scale;
-                    limited = true;
+                    // A limited arc recomputed in the next pass lands within a few ulps of its bound; such a change
+                    // carries nothing inward and must not keep the passes going.
+                    limited |= scale < 1 - StiffnessPassTolerance;
                 }
             }
 
