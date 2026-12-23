@@ -21,9 +21,7 @@ namespace HydroNet.Solvers.Network;
 /// и без заполнения.
 /// </para>
 /// <para>
-/// Наклон c_k выбирается так же, как прежде для арки сегмента: около нулевого расхода (|G_k| не больше допуска)
-/// — секущая <see cref="ISegmentedArc.GetSegmentZeroFlowSlope"/>. Если γ_S = 0 (все наклоны нулевые), поправку
-/// расхода найти нельзя. Профиль пишется в трубу только методом <see cref="WriteProfile"/> после успешного
+/// Если γ_S = 0 (все наклоны c_k нулевые), поправку расхода найти нельзя. Профиль пишется в трубу только методом <see cref="WriteProfile"/> после успешного
 /// расчёта; при отказе рабочее состояние просто отбрасывается.
 /// </para>
 /// </remarks>
@@ -77,10 +75,6 @@ internal sealed class SegmentedTwoPort : ITwoPortArc
             _flows[k] = pipe.HasProfile ? pipe.GetSegmentMassFlowRate(k) : model.InletFlow.MassFlowRate;
     }
 
-    /// <summary>Допуск по расходу, кг/с: при |G_k| не больше него используется секущая около нуля.</summary>
-    /// <remarks>Задаётся узловым решателем из допусков текущего расчёта.</remarks>
-    public double FlowRateAccuracy { get; set; }
-
     /// <summary>Начальный расход в начале трубы, кг/с.</summary>
     public double InletFlow => _flows[0];
 
@@ -119,13 +113,6 @@ internal sealed class SegmentedTwoPort : ITwoPortArc
                 throw new InvalidOperationException($"У дуги {_arcId} закон сегмента не зависит от давления в его конце.");
 
             var slope = law.FlowRateDerivative;
-            if (Math.Abs(flow) <= FlowRateAccuracy)
-            {
-                // The same secant as the former segment arc between free nodes.
-                var roundoff = Math.Max(double.Epsilon, Math.ScaleB(Math.Max(start, end), -53));
-                slope = _pipe.GetSegmentZeroFlowSlope(k, start, end, Math.Max(Math.Abs(law.Factor), roundoff));
-            }
-
             _offsets[k] = k == 0 ? 0 : _offsets[k - 1] + (_flows[k - 1] - flow);
             var b = law.OutletPressureDerivative;
             _alpha[k + 1] = -(law.Factor + law.InletPressureDerivative * _alpha[k] + slope * _offsets[k]) / b;

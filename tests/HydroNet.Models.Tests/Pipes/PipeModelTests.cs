@@ -18,9 +18,10 @@ public class PipeModelTests
     private const double InletPressure = 1_000_000;
     private const double OutletPressure = 750_000;
 
-    // Эталонные перепады получены из dunlop_combiner<isaev> и формулы импульса victorsouth/pde_solvers.
+    // Эталонные перепады получены из dunlop_combiner<isaev> и формулы импульса victorsouth/pde_solvers. При Re < 1
+    // эталон ограничивал λ значением 64; здесь λ = 64/Re, поэтому потери при Re = 0,5 вдвое больше эталонных.
     [TestCase(0.0, 100062.0)]
-    [TestCase(0.5, 100062.048875)]
+    [TestCase(0.5, 100062.09775)]
     [TestCase(1.0, 100062.1955)]
     [TestCase(1000.0, 100257.5)]
     [TestCase(2000.0, 100453.0)]
@@ -74,11 +75,16 @@ public class PipeModelTests
     }
 
     [Test]
-    public void ZeroFlowHasHydrostaticDropAndZeroFlowDerivative()
+    public void ZeroFlowHasHydrostaticDropAndLaminarFlowDerivative()
     {
         var pipe = CreatePipe(0);
+        var laminar = CreatePipe(FlowAt(0.5)).SolveSingleSegment().FlowRateDerivative;
 
-        Assert.That(pipe.SolveSingleSegment().FlowRateDerivative, Is.Zero);
+        var equation = pipe.SolveSingleSegment();
+
+        Assert.That(InletPressure - OutletPressure - equation.Factor, Is.EqualTo(100062).Within(1e-8));
+        Assert.That(laminar, Is.Negative);
+        Assert.That(equation.FlowRateDerivative, Is.EqualTo(laminar).Within(1e-9 * -laminar));
         Assert.That(pipe.InletFlow, Is.EqualTo(Oil.At(InletPressure, 0)));
         Assert.That(pipe.OutletFlow, Is.EqualTo(Oil.At(OutletPressure, 0)));
     }

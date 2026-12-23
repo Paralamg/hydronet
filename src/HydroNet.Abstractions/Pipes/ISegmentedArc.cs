@@ -17,18 +17,12 @@ public interface ISegmentedArc
     bool HasProfile { get; }
 
     /// <summary>Вычисляет невязку закона сегмента и её производные за O(1).</summary>
+    /// <remarks>Производная по расходу должна быть ненулевой и при нулевом расходе.</remarks>
     /// <param name="segment">Номер сегмента от 0 до <see cref="SegmentCount"/> − 1.</param>
     /// <param name="inletPressure">Давление в начале сегмента, Па.</param>
     /// <param name="outletPressure">Давление в конце сегмента, Па.</param>
     /// <param name="massFlowRate">Массовый расход через сегмент, кг/с.</param>
     ArcParameters SolveSegment(int segment, double inletPressure, double outletPressure, double massFlowRate);
-
-    /// <summary>Возвращает наклон секущей невязки сегмента по расходу около нуля, Па·с/кг.</summary>
-    /// <param name="segment">Номер сегмента.</param>
-    /// <param name="inletPressure">Давление в начале сегмента, Па.</param>
-    /// <param name="outletPressure">Давление в конце сегмента, Па.</param>
-    /// <param name="pressureScale">Положительный характерный перепад давления для выбора секущей, Па.</param>
-    double GetSegmentZeroFlowSlope(int segment, double inletPressure, double outletPressure, double pressureScale);
 
     /// <summary>Возвращает давление в точке сетки, Па.</summary>
     /// <param name="point">Номер точки от 0 до <see cref="SegmentCount"/>.</param>

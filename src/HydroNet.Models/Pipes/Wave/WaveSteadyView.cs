@@ -20,12 +20,6 @@ internal sealed class WaveSteadyView(WavePipe wave) : ISegmentedArc
         return wave.SteadySegmentLaw(segment, inletPressure - outletPressure, massFlowRate);
     }
 
-    public double GetSegmentZeroFlowSlope(int segment, double inletPressure, double outletPressure, double pressureScale)
-    {
-        CommunityToolkit.Diagnostics.Guard.IsInRange(segment, 0, SegmentCount);
-        return wave.SteadyZeroFlowSlope(segment, pressureScale);
-    }
-
     public double GetPointPressure(int point) => wave.AcceptedPressures[point];
 
     public double GetSegmentMassFlowRate(int segment) =>

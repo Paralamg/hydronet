@@ -17,6 +17,9 @@ public class MassFlowLawsTests
     private static readonly OilPropertiesModel Properties = new([Light, Heavy]);
     private static readonly OilMixture Mix = new([(Light, 8d / 17), (Heavy, 9d / 17)]);
 
+    [TestCase("Pipe", 0.0)]
+    [TestCase("Pipe", 1e-3)]
+    [TestCase("Pipe", -1e-3)]
     [TestCase("Pipe", 2.25)]
     [TestCase("Pipe", -2.25)]
     [TestCase("Pipe", 6.75)]
@@ -67,6 +70,21 @@ public class MassFlowLawsTests
         Assert.That(pipe.OutletPressureDerivative, Is.EqualTo(-1 + correction).Within(1e-13));
     }
 
+    // Re ≈ 440·|G| here, so Re = 1 lies between 0.002 and 0.003 kg/s.
+    [TestCase(0.0)]
+    [TestCase(1e-4)]
+    [TestCase(-1e-4)]
+    [TestCase(2e-3)]
+    [TestCase(2.25)]
+    public void PipeIsPoiseuilleDownToZeroFlow(double g)
+    {
+        var oil = Properties.CreateState(Mix, 1e6, 293.15);
+        var pipe = MassFlowLaws.Pipe(0, g, oil, 0.1, 20_000, 0.0001, 0, 1.15);
+        var slope = -128 * 33.75e-6 * 20_000 * 1.15 / (Math.PI * Math.Pow(0.1, 4));
+        Assert.That(pipe.Factor, Is.EqualTo(slope * g).Within(1e-8));
+        Assert.That(pipe.FlowRateDerivative, Is.EqualTo(slope).Within(1e-8));
+    }
+
     [Test]
     public void PressureChangesUseWorkingFlowAndScaledPumpHead()
     {
@@ -82,20 +100,14 @@ public class MassFlowLawsTests
     public void ZeroFlowHasExactZeroTangentsAndPositiveLossSecants()
     {
         var oil = Properties.CreateState(Mix, 1e6, 293.15);
-        ArcParameters Pipe(double g) => MassFlowLaws.Pipe(0, g, oil, 0.1, 20_000, 0, 12, 1);
         ArcParameters Valve(double g) => MassFlowLaws.Valve(0, g, oil, 0.1, 3);
 
-        Assert.That(Pipe(0).FlowRateDerivative, Is.Zero);
-        Assert.That(Pipe(0).Factor, Is.EqualTo(-100062).Within(1e-9));
         Assert.That(Valve(0).FlowRateDerivative, Is.Zero);
         Assert.That(Valve(0).Factor, Is.Zero);
-        const double step = 0.001; // |Re| < 1, потери квадратичны и у трубы.
-        foreach (Func<double, ArcParameters> law in new Func<double, ArcParameters>[] { Pipe, Valve })
-        {
-            var lossSlope = (law(0).Factor - law(step).Factor) / step;
-            Assert.That(lossSlope, Is.Positive);
-            Assert.That(law(step).FlowRateDerivative, Is.EqualTo(-2 * lossSlope).Within(1e-7));
-        }
+        const double step = 0.001;
+        var lossSlope = (Valve(0).Factor - Valve(step).Factor) / step;
+        Assert.That(lossSlope, Is.Positive);
+        Assert.That(Valve(step).FlowRateDerivative, Is.EqualTo(-2 * lossSlope).Within(1e-7));
     }
 
     // Re ≈ 440·|G| here: zero, below the cut-off |Re| = 1, laminar, Dunlop transition and Isaev turbulence, both ways.

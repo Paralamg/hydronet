@@ -134,8 +134,4 @@ internal sealed class SegmentBranch(int start, int end, long arcId, ISegmentedAr
     /// <inheritdoc/>
     public override ArcParameters Solve(double startPressure, double endPressure, double massFlowRate) =>
         Pipe.SolveSegment(Segment, startPressure, endPressure, massFlowRate);
-
-    /// <inheritdoc/>
-    public override double? ZeroFlowSlope(double startPressure, double endPressure, double pressureScale) =>
-        Pipe.GetSegmentZeroFlowSlope(Segment, startPressure, endPressure, pressureScale);
 }

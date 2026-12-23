@@ -277,9 +277,6 @@ public sealed class HydraulicSolver
             Lap(ref Diagnostics.StructureTicks, started);
         }
 
-        foreach (var branch in Arcs)
-            if (branch is TwoPortBranch { Element: SegmentedTwoPort pipe })
-                pipe.FlowRateAccuracy = options.FlowRateAccuracy;
         CloneConditionsFromNetwork();
         _components?.ValidateSupplies(network, options.FlowRateAccuracy);
 

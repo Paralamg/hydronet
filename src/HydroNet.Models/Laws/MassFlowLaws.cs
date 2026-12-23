@@ -36,9 +36,19 @@ internal static class MassFlowLaws
         var viscosity = oil.KinematicViscosity;
         var area = PipeArea(d);
         var (velocity, reynolds) = PipeKinematics(g, density, viscosity, d, area);
-        var (lambda, derivative) = PipeHydraulicResistance.Evaluate(reynolds, roughness / d);
         var scale = PipeScale(d, length, multiplier);
         var hydrostatic = Hydrostatic(density, dz);
+        if (reynolds < 1)
+        {
+            // Hagen–Poiseuille: linear in G, so the slope stays finite at rest. At a given mass flow the loss is
+            // proportional to the kinematic viscosity and does not depend on the density.
+            var slope = LaminarSlope(scale, viscosity, d, area);
+            var pressureDerivative = -hydrostatic * oil.DensityPressureDerivative / density
+                                     - slope * g * oil.KinematicViscosityPressureDerivative / viscosity;
+            return Equation(dp - hydrostatic - slope * g, pressureDerivative, -slope);
+        }
+
+        var (lambda, derivative) = PipeHydraulicResistance.Evaluate(reynolds, roughness / d);
         var (residual, dynamicPressure, reTerm, flowDerivative) =
             PipeFriction(dp, velocity, reynolds, lambda, derivative, density, area, scale, hydrostatic);
 
@@ -54,6 +64,10 @@ internal static class MassFlowLaws
     internal static double PipeArea(double d) => Math.PI * d * d / 4;
 
     internal static double PipeScale(double d, double length, double multiplier) => multiplier * length / (2 * d);
+
+    /// <summary>Наклон потерь по закону Пуазейля, Па·с/кг.</summary>
+    internal static double LaminarSlope(double scale, double viscosity, double d, double area) =>
+        64 * scale * viscosity / (d * area);
 
     internal static double Hydrostatic(double density, double dz) => density * Gravity * dz;
 

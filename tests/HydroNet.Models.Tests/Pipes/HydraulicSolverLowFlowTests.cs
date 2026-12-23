@@ -146,7 +146,7 @@ public class HydraulicSolverLowFlowTests
         Oil.Fill(graph);
         new HydraulicSolver().Solve(graph);
 
-        Assert.That(pipe.InletFlow.MassFlowRate, Is.Zero);
+        Assert.That(pipe.InletFlow.MassFlowRate, Is.Zero.Within(1e-9));
         Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(850 * 0.07776600617463815).Within(1e-8));
     }
 

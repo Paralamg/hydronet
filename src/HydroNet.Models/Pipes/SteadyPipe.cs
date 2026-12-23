@@ -26,10 +26,6 @@ internal sealed class SteadyPipe(PipeModel pipe) : ISegmentedArc, IRestorableArc
         pipe.SolveSegment(segment, inletPressure, outletPressure, massFlowRate);
 
     /// <inheritdoc/>
-    public double GetSegmentZeroFlowSlope(int segment, double inletPressure, double outletPressure, double pressureScale) =>
-        pipe.GetSegmentZeroFlowSlope(segment, inletPressure, outletPressure, pressureScale);
-
-    /// <inheritdoc/>
     public double GetPointPressure(int point) => pipe.GetPointPressure(point);
 
     /// <inheritdoc/>

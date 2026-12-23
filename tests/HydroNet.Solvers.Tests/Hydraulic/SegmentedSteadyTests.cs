@@ -182,7 +182,6 @@ public class SegmentedSteadyTests
         public double GetOutletTemperature(double t) => t;
         public IFluidMixture GetOutletMixture(IFluidMixture mixture) => mixture;
         public ArcParameters SolveSegment(int segment, double p1, double p2, double g) => new(p1 - p2 - g, 1, -1, -1);
-        public double GetSegmentZeroFlowSlope(int segment, double p1, double p2, double scale) => -1;
         public double GetPointPressure(int point) => throw new InvalidOperationException();
         public double GetSegmentMassFlowRate(int segment) => throw new InvalidOperationException();
         public void SetSteadyProfile(IReadOnlyList<double> pressures, IReadOnlyList<double> flows) =>

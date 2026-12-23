@@ -47,6 +47,12 @@ internal readonly struct FrozenPipeFriction
     public (double Residual, double FlowDerivative) At(double g)
     {
         var (velocity, reynolds) = MassFlowLaws.PipeKinematics(g, _density, _viscosity, _diameter, _area);
+        if (reynolds < 1)
+        {
+            var slope = MassFlowLaws.LaminarSlope(_scale, _viscosity, _diameter, _area);
+            return (0 - _hydrostatic - slope * g, -slope);
+        }
+
         var (lambda, derivative) = PipeHydraulicResistance.Evaluate(reynolds, _resistance);
         var (residual, _, _, flowDerivative) = MassFlowLaws.PipeFriction(0, velocity, reynolds, lambda, derivative,
             _density, _area, _scale, _hydrostatic);
