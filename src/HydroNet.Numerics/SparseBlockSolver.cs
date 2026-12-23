@@ -1,7 +1,4 @@
 using CommunityToolkit.Diagnostics;
-using CSparse;
-using CSparse.Double;
-using CSparse.Double.Factorization;
 
 namespace HydroNet.Numerics;
 
@@ -11,9 +8,12 @@ namespace HydroNet.Numerics;
 /// </summary>
 /// <remarks>
 /// Шаблон CSR задаётся один раз; меняются только значения. Блоки из одного уравнения хранятся плоскими массивами
-/// и решаются делением первыми, за O(1) каждый и без отдельных объектов; больший блок — разреженным LU (CSparse.NET, упорядочение минимальной степени по A + Aᵀ, частичный выбор ведущего
-/// элемента). Упорядочение и символьный анализ блока выполняются при первом решении и затем переиспользуются
-/// (<see cref="SparseLU.Refactorize"/>). Блоки независимы; параллельно решаются, только если факторизуемых
+/// и решаются делением первыми, за O(1) каждый и без отдельных объектов; больший блок — разреженным LU. Порядок
+/// исключения (минимальная степень по A + Aᵀ) и структура факторов блока строятся в конструкторе и затем
+/// переиспользуются. Ведущие элементы берутся с диагонали, такое решение не выделяет память. Если диагональный
+/// элемент меньше десятой доли своего столбца или решение не прошло проверку, блок решается заново с перестановками
+/// строк; такое решение выделяет память. Отвергнуть блок может только строгий частичный выбор ведущего элемента.
+/// Блоки независимы; параллельно решаются, только если факторизуемых
 /// блоков много (не меньше 64 блоков и 4096 строк в блоках больше одного уравнения) и это допускает
 /// <see cref="MaxDegreeOfParallelism"/>. Решение
 /// каждого блока проверяется на конечность и относительную обратную ошибку η = ‖Ax − b‖∞ / (‖A‖∞‖x‖∞ + ‖b‖∞)
@@ -44,7 +44,9 @@ public sealed class SparseBlockSolver
     /// <param name="columns">Индексы столбцов от 0 до n − 1, строго возрастающие внутри каждой строки.</param>
     /// <exception cref="ArgumentException">Некорректный порядок системы или шаблон CSR.</exception>
     /// <remarks>
-    /// Затраты O(n + nnz). Блоки — компоненты связности неориентированного графа шаблона, поэтому в каждом
+    /// Затраты O(n + nnz) на разбиение и анализ порядка исключения каждого блока: почти линейный для разветвлённых
+    /// сетей, заметно дороже одного решения для сильно закольцованных. Блоки — компоненты связности неориентированного
+    /// графа шаблона, поэтому в каждом
     /// блоке матрица A(блок, блок) содержит все ненулевые элементы его строк и столбцов.
     /// </remarks>
     public SparseBlockSolver(int order, int[] rowPointers, int[] columns)
@@ -151,7 +153,7 @@ public sealed class SparseBlockSolver
         return solution;
     }
 
-    /// <summary>Решает систему с текущими значениями шаблона в заданный массив, не выделяя память.</summary>
+    /// <summary>Решает систему с текущими значениями шаблона в заданный массив.</summary>
     /// <param name="values">Значения элементов в порядке шаблона CSR конструктора.</param>
     /// <param name="rightSide">Правая часть b длины <see cref="Order"/>.</param>
     /// <param name="solution">Массив решения x длины <see cref="Order"/>; не совпадает с <paramref name="rightSide"/>.</param>
@@ -165,7 +167,8 @@ public sealed class SparseBlockSolver
     /// </exception>
     /// <remarks>
     /// Затраты те же, что у <see cref="Solve(double[], double[])"/>, плюс оценка обусловленности факторизуемых
-    /// блоков. При исключении содержимое <paramref name="solution"/> не определено.
+    /// блоков. Пока блокам не нужны перестановки строк, последовательное решение не выделяет память. При исключении
+    /// содержимое <paramref name="solution"/> не определено.
     /// </remarks>
     public void Solve(double[] values, double[] rightSide, double[] solution, double[]? magnitudes = null)
     {
@@ -252,224 +255,219 @@ public sealed class SparseBlockSolver
             parent[Math.Max(ra, rb)] = Math.Min(ra, rb);
     }
 
-    /// <summary>Блок из двух и более уравнений: его строки, локальная матрица CSC и отображение элементов шаблона на неё.</summary>
+    /// <summary>
+    /// Блок из двух и более уравнений: строки в порядке исключения, локальная матрица CSR и её факторы.
+    /// </summary>
     private sealed class Block
     {
         private readonly int[] _rows;
         private readonly int[] _rowPointers;
         private readonly int[] _columns;
-        private readonly int[] _rowSources;
-        private readonly int[] _columnSources;
-        private readonly double[] _values;
-        private readonly double[] _rightSide;
-        private readonly double[] _solution;
-        private readonly SparseMatrix _matrix;
-        private readonly double[] _rowScales, _x, _y, _z, _w;
-        private SparseLU? _factors;
+        private readonly int[] _sources;
+        private readonly double[] _values, _rightSide, _solution, _rowSums, _x, _y, _z, _extra;
+        private readonly SymmetricPatternLu _factors;
+        private PivotingLu? _pivoting;
 
         public Block(int[] rows, int[] local, int[] rowPointers, int[] columns)
         {
-            _rows = rows;
             var n = rows.Length;
-            var count = rows.Sum(row => rowPointers[row + 1] - rowPointers[row]);
-            _rowPointers = new int[n + 1];
-            _columns = new int[count];
-            _rowSources = new int[count];
-            _values = new double[count];
-            _rightSide = new double[n];
-            _solution = new double[n];
+            var (pointers, localColumns) = Extract(rows, local, rowPointers, columns, null);
+            var (order, starts, indices) = MinimumDegree.Analyze(pointers, localColumns);
 
-            // Local CSR: positions of the global pattern, used for the backward error.
-            var position = 0;
-            for (var i = 0; i < n; i++)
+            // The block is stored in elimination order: the factors then need no permutation.
+            _rows = new int[n];
+            _extra = new double[n];
+            for (var k = 0; k < n; k++)
             {
-                for (var k = rowPointers[rows[i]]; k < rowPointers[rows[i] + 1]; k++)
-                {
-                    _columns[position] = local[columns[k]];
-                    _rowSources[position++] = k;
-                }
-
-                _rowPointers[i + 1] = position;
+                _rows[k] = rows[order[k]];
+                _extra[k] = (order[k] % 2 == 0 ? 1 : -1) * (1 + (double)order[k] / (n - 1));
             }
 
-            // Local CSC for CSparse, built once: entries are counted per column and placed in row order.
-            var columnPointers = new int[n + 1];
-            foreach (var column in _columns)
-                columnPointers[column + 1]++;
-            for (var j = 0; j < n; j++)
-                columnPointers[j + 1] += columnPointers[j];
-            var next = (int[])columnPointers.Clone();
-            var rowIndices = new int[count];
-            _columnSources = new int[count];
-            for (var i = 0; i < n; i++)
-                for (var k = _rowPointers[i]; k < _rowPointers[i + 1]; k++)
-                {
-                    var slot = next[_columns[k]]++;
-                    rowIndices[slot] = i;
-                    _columnSources[slot] = _rowSources[k];
-                }
-
-            _matrix = new SparseMatrix(n, n, _values, rowIndices, columnPointers);
-            (_rowScales, _x, _y, _z, _w) = (new double[n], new double[n], new double[n], new double[n], new double[n]);
+            for (var k = 0; k < n; k++)
+                local[_rows[k]] = k;
+            _sources = new int[localColumns.Length];
+            (_rowPointers, _columns) = Extract(_rows, local, rowPointers, columns, _sources);
+            _factors = new SymmetricPatternLu(starts, indices, _rowPointers, _columns);
+            _values = new double[_columns.Length];
+            (_rightSide, _solution, _rowSums) = (new double[n], new double[n], new double[n]);
+            (_x, _y, _z) = (new double[n], new double[n], new double[n]);
         }
 
         public int Size => _rows.Length;
 
-        public void Solve(double[] values, double[] rightSide, double[] solution)
+        private static (int[] Pointers, int[] Columns) Extract(int[] rows, int[] local, int[] rowPointers,
+            int[] columns, int[]? sources)
         {
-            for (var k = 0; k < _columnSources.Length; k++)
-                _values[k] = values[_columnSources[k]];
-            for (var i = 0; i < _rows.Length; i++)
-                _rightSide[i] = rightSide[_rows[i]];
+            var pointers = new int[rows.Length + 1];
+            for (var i = 0; i < rows.Length; i++)
+                pointers[i + 1] = pointers[i] + rowPointers[rows[i] + 1] - rowPointers[rows[i]];
+            var result = new int[pointers[^1]];
+            var position = 0;
+            foreach (var row in rows)
+                for (var k = rowPointers[row]; k < rowPointers[row + 1]; k++)
+                {
+                    if (sources is not null)
+                        sources[position] = k;
+                    result[position++] = local[columns[k]];
+                }
 
-            SolveSparse();
-            CheckCondition(values);
-
-            foreach (var value in _solution)
-                if (!double.IsFinite(value))
-                    throw new InvalidOperationException("Решение линейной системы содержит NaN или бесконечность.");
-            CheckBackwardError(values);
-            for (var i = 0; i < _rows.Length; i++)
-                solution[_rows[i]] = _solution[i];
+            return (pointers, result);
         }
 
-        private void SolveSparse()
+        public void Solve(double[] values, double[] rightSide, double[] solution)
         {
-            try
+            var (sources, local, rows) = (_sources, _values, _rows);
+            for (var k = 0; k < sources.Length; k++)
+                local[k] = values[sources[k]];
+            for (var i = 0; i < rows.Length; i++)
+                _rightSide[i] = rightSide[rows[i]];
+
+            // Only strict partial pivoting may reject a block: the cheaper pivot choices pass it on.
+            _pivoting = null;
+            if (!_factors.TryFactorize(local) || SolveAndCheck() is not null)
             {
-                if (_factors is null)
-                    _factors = SparseLU.Create(_matrix, ColumnOrdering.MinimumDegreeAtPlusA, 1.0);
-                else
-                    _factors.Refactorize(_matrix, 1.0);
-            }
-            catch (Exception error)
-            {
-                _factors = null;
-                throw new InvalidOperationException(SingularMessage, error);
+                _pivoting = PivotingLu.Factorize(_rowPointers, _columns, local, 0.1);
+                if (_pivoting is null || SolveAndCheck() is not null)
+                {
+                    _pivoting = PivotingLu.Factorize(_rowPointers, _columns, local, 1) ??
+                                throw new InvalidOperationException(SingularMessage);
+                    if (SolveAndCheck() is { } error)
+                        throw new InvalidOperationException(error);
+                }
             }
 
-            _factors.Solve(_rightSide, _solution);
+            for (var i = 0; i < rows.Length; i++)
+                solution[rows[i]] = _solution[i];
+        }
+
+        /// <summary>Решает систему с готовыми факторами; возвращает причину отказа или <see langword="null"/>.</summary>
+        private string? SolveAndCheck()
+        {
+            Array.Copy(_rightSide, _solution, _rows.Length);
+            ApplyInverse(_solution);
+            if (!IsWellConditioned())
+                return SingularMessage;
+            foreach (var value in _solution)
+                if (!double.IsFinite(value))
+                    return "Решение линейной системы содержит NaN или бесконечность.";
+            var error = BackwardError();
+            return !double.IsFinite(error) || error > MaxBackwardError
+                ? "Недопустимая обратная ошибка решения линейной системы."
+                : null;
+        }
+
+        private void ApplyInverse(double[] x)
+        {
+            if (_pivoting is null)
+                _factors.Solve(x);
+            else
+                _pivoting.Solve(x);
+        }
+
+        private void ApplyInverseTranspose(double[] x)
+        {
+            if (_pivoting is null)
+                _factors.SolveTranspose(x);
+            else
+                _pivoting.SolveTranspose(x);
         }
 
         /// <summary>
-        /// Отвергает блок, если κ₁(B) = ‖B‖₁·‖B⁻¹‖₁ для B = D⁻¹A больше 10¹²; D — суммы модулей строк A, поэтому
+        /// Ложь, если κ₁(B) = ‖B‖₁·‖B⁻¹‖₁ для B = D⁻¹A больше 10¹²; D — суммы модулей строк A, поэтому
         /// ‖B‖∞ = 1, а плохо масштабированные, но хорошо обусловленные строки (разные единицы проводимости дуг) не
         /// отвергаются. ‖B⁻¹‖₁ оценивается снизу методом Хагера–Хайэма (Higham 1988, алгоритм 4.1 с
         /// дополнительным вектором): B⁻¹v = A⁻¹(Dv), B⁻ᵀv = D·A⁻ᵀv. Не больше пяти пар решений с готовыми факторами.
         /// </summary>
-        private void CheckCondition(double[] values)
+        private bool IsWellConditioned()
         {
-            var n = _rows.Length;
-            for (var i = 0; i < n; i++)
+            var (pointers, columns, values, rowSums, columnSums) = (_rowPointers, _columns, _values, _rowSums, _z);
+            Array.Clear(columnSums);
+            for (var i = 0; i < rowSums.Length; i++)
             {
                 double sum = 0;
-                for (var k = _rowPointers[i]; k < _rowPointers[i + 1]; k++)
-                    sum += Math.Abs(values[_rowSources[k]]);
+                for (var k = pointers[i]; k < pointers[i + 1]; k++)
+                    sum += Math.Abs(values[k]);
                 if (sum == 0)
-                    throw new InvalidOperationException(SingularMessage);
-                _rowScales[i] = sum;
+                    return false;
+                rowSums[i] = sum;
+                for (var k = pointers[i]; k < pointers[i + 1]; k++)
+                    columnSums[columns[k]] += Math.Abs(values[k]) / sum;
             }
 
-            // ‖B‖₁: column sums of |a_ij|/d_i.
-            var normB = 0.0;
-            Array.Clear(_z);
-            for (var i = 0; i < n; i++)
-                for (var k = _rowPointers[i]; k < _rowPointers[i + 1]; k++)
-                    _z[_columns[k]] += Math.Abs(values[_rowSources[k]]) / _rowScales[i];
-            foreach (var sum in _z)
-                normB = Math.Max(normB, sum);
-
-            var estimate = EstimateInverseNorm();
-            var condition = normB * estimate;
-            if (!double.IsFinite(condition) || condition > MaxConditionNumber)
-                throw new InvalidOperationException(SingularMessage);
+            var norm = 0.0;
+            foreach (var sum in columnSums)
+                norm = Math.Max(norm, sum);
+            var condition = norm * EstimateInverseNorm();
+            return double.IsFinite(condition) && condition <= MaxConditionNumber;
         }
 
         /// <summary>Нижняя оценка ‖B⁻¹‖₁, B = D⁻¹A, по факторам A.</summary>
         private double EstimateInverseNorm()
         {
-            var n = _rows.Length;
-            Array.Fill(_x, 1.0 / n);
+            var (x, y, z, rowSums) = (_x, _y, _z, _rowSums);
+            var n = x.Length;
+            Array.Fill(x, 1.0 / n);
             var estimate = 0.0;
             var previous = -1;
             for (var iteration = 0; iteration < 5; iteration++)
             {
-                ApplyInverse(_x, _y);
+                for (var i = 0; i < y.Length; i++)
+                    y[i] = rowSums[i] * x[i];
+                ApplyInverse(y);
                 var norm = 0.0;
-                foreach (var value in _y)
+                foreach (var value in y)
                     norm += Math.Abs(value);
                 if (iteration > 0 && norm <= estimate)
                     break;
                 estimate = norm;
 
-                for (var i = 0; i < n; i++)
-                    _z[i] = _y[i] >= 0 ? 1 : -1;
-                ApplyInverseTranspose(_z, _y);
-                var (best, product) = (0, 0.0);
-                for (var i = 0; i < n; i++)
+                for (var i = 0; i < y.Length; i++)
+                    z[i] = y[i] >= 0 ? 1 : -1;
+                ApplyInverseTranspose(z);
+                var (best, largest, product) = (0, -1.0, 0.0);
+                for (var i = 0; i < z.Length; i++)
                 {
-                    product += _y[i] * _x[i];
-                    if (Math.Abs(_y[i]) > Math.Abs(_y[best]))
-                        best = i;
+                    var value = z[i] * rowSums[i];
+                    product += value * x[i];
+                    if (Math.Abs(value) > largest)
+                        (best, largest) = (i, Math.Abs(value));
                 }
 
-                if (iteration > 0 && (Math.Abs(_y[best]) <= product || best == previous))
+                if (iteration > 0 && (largest <= product || best == previous))
                     break;
-                Array.Clear(_x);
-                _x[best] = 1;
+                Array.Clear(x);
+                x[best] = 1;
                 previous = best;
             }
 
             // Higham's extra vector guards against the estimator's known failure cases.
-            for (var i = 0; i < n; i++)
-                _x[i] = (i % 2 == 0 ? 1 : -1) * (1 + (n == 1 ? 0 : (double)i / (n - 1)));
-            ApplyInverse(_x, _y);
+            for (var i = 0; i < y.Length; i++)
+                y[i] = rowSums[i] * _extra[i];
+            ApplyInverse(y);
             var alternative = 0.0;
-            foreach (var value in _y)
+            foreach (var value in y)
                 alternative += Math.Abs(value);
             return Math.Max(estimate, 2 * alternative / (3 * n));
         }
 
-        /// <summary>y = B⁻¹v = A⁻¹(Dv).</summary>
-        private void ApplyInverse(double[] v, double[] y)
+        /// <summary>η = ‖Ax − b‖∞ / (‖A‖∞‖x‖∞ + ‖b‖∞) по строкам блока; суммы строк уже посчитаны.</summary>
+        private double BackwardError()
         {
-            for (var i = 0; i < v.Length; i++)
-                _w[i] = _rowScales[i] * v[i];
-            _factors!.Solve(_w, y);
-        }
-
-        /// <summary>y = B⁻ᵀv = (AᵀD⁻¹)⁻¹v = D·A⁻ᵀv.</summary>
-        private void ApplyInverseTranspose(double[] v, double[] y)
-        {
-            _factors!.SolveTranspose(v, y);
-            for (var i = 0; i < y.Length; i++)
-                y[i] *= _rowScales[i];
-        }
-
-        /// <summary>η = ‖Ax − b‖∞ / (‖A‖∞‖x‖∞ + ‖b‖∞) по строкам блока.</summary>
-        private void CheckBackwardError(double[] values)
-        {
+            var (pointers, columns, values, solution) = (_rowPointers, _columns, _values, _solution);
             double residual = 0, matrixNorm = 0, xNorm = 0, bNorm = 0;
-            for (var i = 0; i < _rows.Length; i++)
+            for (var i = 0; i < solution.Length; i++)
             {
-                xNorm = Math.Max(xNorm, Math.Abs(_solution[i]));
+                xNorm = Math.Max(xNorm, Math.Abs(solution[i]));
                 bNorm = Math.Max(bNorm, Math.Abs(_rightSide[i]));
-                double product = 0, rowSum = 0;
-                for (var k = _rowPointers[i]; k < _rowPointers[i + 1]; k++)
-                {
-                    var value = values[_rowSources[k]];
-                    product += value * _solution[_columns[k]];
-                    rowSum += Math.Abs(value);
-                }
-
+                matrixNorm = Math.Max(matrixNorm, _rowSums[i]);
+                double product = 0;
+                for (var k = pointers[i]; k < pointers[i + 1]; k++)
+                    product += values[k] * solution[columns[k]];
                 residual = Math.Max(residual, Math.Abs(product - _rightSide[i]));
-                matrixNorm = Math.Max(matrixNorm, rowSum);
             }
 
             var scale = matrixNorm * xNorm + bNorm;
-            var error = scale == 0 ? 0 : residual / scale;
-            if (!double.IsFinite(error) || error > MaxBackwardError)
-                throw new InvalidOperationException("Недопустимая обратная ошибка решения линейной системы.");
+            return scale == 0 ? 0 : residual / scale;
         }
     }
 }

@@ -3,9 +3,10 @@ namespace HydroNet.Numerics;
 /// <summary>Sparse LU with row exchanges for the rare blocks that <see cref="SymmetricPatternLu"/> leaves.</summary>
 /// <remarks>
 /// Columns are eliminated left to right, each by the earlier columns it reaches (the left-looking scheme of Gilbert,
-/// Peierls 1988). Written from the paper, not from existing code. Reached pivots are taken from a heap in elimination order instead of the depth-first search of
-/// the paper. The diagonal stays the pivot while it is at least <c>tolerance</c> of the largest entry of its column
-/// (threshold pivoting: Duff, Erisman, Reid), which keeps the fill of the elimination order. Allocates every time.
+/// Peierls 1988). Reached pivots are taken from a heap in elimination order instead of the depth-first search of the
+/// paper. The diagonal stays the pivot while it is at least <c>tolerance</c> of the largest entry of its column
+/// (threshold pivoting: Duff, Erisman, Reid 2017), which keeps the fill of the elimination order. Written from these
+/// descriptions, not from existing code. Every factorization allocates.
 /// </remarks>
 internal sealed class PivotingLu
 {
