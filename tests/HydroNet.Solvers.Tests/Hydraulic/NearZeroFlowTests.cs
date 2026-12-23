@@ -20,30 +20,43 @@ public class NearZeroFlowTests
     // Symptoms 1 and 4 of the bench: a standby unit behind an open valve ends in a short wave pipe, so a dynamic step
     // keeps it in the nodal system. A slow transient on the line makes the valve carry 1e-8..1e-3 kg/s, where the
     // tangent of its law is orders stiffer than the wave impedance of the pipe behind it.
-    [TestCase(1e-3)]
-    [TestCase(1e-4)]
-    [TestCase(1e-5)]
-    public void DynamicPendantValveBeforeShortWavePipeSurvivesSlowTransient(double rate)
+    // With three or more valves in series the middle ones border only valves as stiff as themselves: the first pass of
+    // the stiffness limit leaves them alone and the chain stays singular, so the limit is carried inward pass by pass.
+    [TestCase(1, 1e-3)]
+    [TestCase(1, 1e-4)]
+    [TestCase(1, 1e-5)]
+    [TestCase(3, 1e-3)]
+    [TestCase(3, 1e-4)]
+    [TestCase(3, 1e-5)]
+    [TestCase(5, 1e-4)]
+    public void DynamicPendantValvesBeforeShortWavePipeSurviveSlowTransient(int count, double rate)
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
         graph.AddNode(new JunctionModel(2));
         var consumer = ConsumerModel.FromMassFlowRate(3, 300);
         graph.AddNode(consumer);
-        graph.AddNode(new JunctionModel(4));
-        graph.AddNode(new JunctionModel(5));
         graph.AddArc(WavePipe(10, Horizontal(10_000, 1000)), 1, 2);
         graph.AddArc(WavePipe(11, Horizontal(10_000, 1000)), 2, 3);
-        var valve = new ValveModel(12, Diameter, ValveXi);
-        graph.AddArc(valve, 2, 4);
-        var spool = WavePipe(13, Horizontal(8, 8));
-        graph.AddArc(spool, 4, 5);
+        var valves = new ValveModel[count];
+        var node = 2L;
+        for (var index = 0; index < count; index++)
+        {
+            graph.AddNode(new JunctionModel(4 + index));
+            valves[index] = new ValveModel(12 + index, Diameter, ValveXi);
+            graph.AddArc(valves[index], node, node = 4 + index);
+        }
+
+        graph.AddNode(new JunctionModel(node + 1));
+        var spool = WavePipe(100, Horizontal(8, 8));
+        graph.AddArc(spool, node, node + 1);
         Bind(graph);
         var options = new HydraulicOptions { MaxIterations = 200 };
         var hydraulic = new HydraulicSolver();
         hydraulic.Solve(graph, options);
         var solver = new DynamicSolver(hydraulic);
         solver.Initialize(graph, new WaveOptions { MaxSegmentLength = 500 });
+        hydraulic.Diagnostics.Enabled = true;
 
         for (var step = 0; step < 60; step++)
         {
@@ -51,20 +64,65 @@ public class NearZeroFlowTests
             solver.Step(1, options);
             Assert.Multiple(() =>
             {
-                Assert.That(valve.OutletFlow.MassFlowRate,
+                Assert.That(valves[^1].OutletFlow.MassFlowRate,
                     Is.EqualTo(spool.InletFlow.MassFlowRate).Within(options.FlowRateAccuracy), $"step {step}");
-                // CheckResiduals measures only steady states, so the dynamic step is checked by the law of the valve
-                // and the balance of the junction it hangs on.
-                Assert.That(Math.Abs(valve.SolveHydraulic().Factor), Is.LessThanOrEqualTo(options.PressureAccuracy),
-                    $"step {step}");
+                // CheckResiduals measures only steady states, so the dynamic step is checked by the laws of the valves
+                // and the balance of the junction they hang on.
+                foreach (var valve in valves)
+                    Assert.That(Math.Abs(valve.SolveHydraulic().Factor), Is.LessThanOrEqualTo(options.PressureAccuracy),
+                        $"step {step}, valve {valve.Id}");
                 Assert.That(JunctionImbalance(graph, 2), Is.Zero.Within(1e-6), $"step {step}");
             });
         }
 
-        Assert.That(solver.Time, Is.EqualTo(60));
+        Assert.Multiple(() =>
+        {
+            Assert.That(solver.Time, Is.EqualTo(60));
+            Assert.That(hydraulic.Diagnostics.LimitedArcs, Is.Positive);
+        });
         // The steady state at the final demand still converges and passes the residual check.
         hydraulic.Solve(graph, options);
         Assert.That(hydraulic.CheckResiduals(graph, options), Is.True);
+    }
+
+    // The stiffness limit acts only near zero flow. At an ordinary flow the tangent conductance of an open line valve
+    // between two wave pipes is still 1e4..3e4 times the wave impedance of a pipe end, and an ungated limit made every
+    // step of a slow transient take a second Newton correction. Unlimited, the first correction of each step balances
+    // it, and the second, confirming one is below the tolerance: at most two corrections per step (2.8 with the limit).
+    [TestCase(50.0)]
+    [TestCase(100.0)]
+    public void OrdinaryFlowThroughValveBetweenWavePipesIsNotLimited(double flow)
+    {
+        const int steps = 60;
+        var graph = new Graph();
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
+        graph.AddNode(new JunctionModel(2));
+        graph.AddNode(new JunctionModel(3));
+        var consumer = ConsumerModel.FromMassFlowRate(4, flow);
+        graph.AddNode(consumer);
+        graph.AddArc(WavePipe(10, Horizontal(10_000, 1000)), 1, 2);
+        graph.AddArc(new ValveModel(11, Diameter, ValveXi), 2, 3);
+        graph.AddArc(WavePipe(12, Horizontal(10_000, 1000)), 3, 4);
+        Bind(graph);
+        var options = new HydraulicOptions { MaxIterations = 200 };
+        var hydraulic = new HydraulicSolver();
+        hydraulic.Solve(graph, options);
+        var solver = new DynamicSolver(hydraulic);
+        solver.Initialize(graph, new WaveOptions { MaxSegmentLength = 1000 });
+        hydraulic.Diagnostics.Enabled = true;
+
+        for (var step = 0; step < steps; step++)
+        {
+            consumer.SetBoundary(flow * (1 - 0.1 * Math.Min(step, 30) / 30));
+            solver.Step(1, options);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hydraulic.Diagnostics.LimitedArcs, Is.Zero);
+            Assert.That(hydraulic.Diagnostics.Iterations,
+                Is.LessThanOrEqualTo(2 * steps * Math.Round(1 / solver.TimeStep)));
+        });
     }
 
     // Symptom 2 of the bench: a cold start with zero flows and equal pressures. The valves of a station have no residual
