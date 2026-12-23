@@ -100,6 +100,8 @@ The model uses sharp fronts, a fixed grid during stepping, and one frozen wave s
 
 `Flow.State` creates a new state on every read and evaluates its properties again: keep it in a local variable when you need several of them. Hydraulic iterations use `Flow.DensityAt` and `Flow.PropertiesAt`, which allocate nothing for a single oil with the standard model. A custom `IFluidPropertiesModel` works without changes, but creates a state per evaluation until it implements `EvaluateDensity` and `EvaluateProperties`.
 
+`WaveOptions.MaxDegreeOfParallelism` limits the wave pipe preparation, the batch updates and, during a step, the factorization of independent blocks in the linear solver. With 0, the default, large networks factorize blocks in parallel automatically. With 1 the whole step runs on the calling thread and is slower on large networks.
+
 The library does not configure the garbage collector. For large networks the host application may turn off background collection, which reduces the number of short pauses at the cost of longer full collections:
 
 ```xml
@@ -191,6 +193,8 @@ solver.Step(1);
 ### Производительность
 
 `Flow.State` при каждом обращении создаёт новое состояние и заново вычисляет свойства: если нужно несколько свойств, сохраните состояние в локальной переменной. Гидравлические итерации используют `Flow.DensityAt` и `Flow.PropertiesAt`: для одной нефти со штатной моделью они не выделяют память. Пользовательская `IFluidPropertiesModel` работает без изменений, но создаёт состояние при каждом вычислении, пока не реализует `EvaluateDensity` и `EvaluateProperties`.
+
+`WaveOptions.MaxDegreeOfParallelism` ограничивает подготовку волновых труб, обновление партий и факторизацию независимых блоков линейным решателем на шаге. При 0 (по умолчанию) в больших сетях блоки факторизуются параллельно автоматически. При 1 весь шаг выполняется в вызывающем потоке, и большие сети считаются медленнее.
 
 Библиотека не настраивает сборщик мусора. Для больших сетей приложение может отключить фоновую сборку: коротких пауз станет меньше, но полные сборки будут длиннее:
 
