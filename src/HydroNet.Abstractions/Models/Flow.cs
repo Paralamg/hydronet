@@ -6,46 +6,27 @@ namespace HydroNet.Abstractions.Models;
 /// <param name="Pressure">Абсолютное давление, Па. Ноль допустим до инициализации.</param>
 /// <param name="MassFlowRate">Массовый расход, кг/с. Положителен при подаче в сеть или от начала дуги к концу.</param>
 /// <param name="Temperature">Температура, К. Ноль означает отсутствие данных до заполнения.</param>
-/// <param name="Mixture">Массовый состав среды. До заполнения может отсутствовать.</param>
+/// <param name="Mixture">Неизменяемый массовый состав среды. До заполнения может отсутствовать.</param>
 /// <remarks>
-/// При передаче другому владельцу используйте <see cref="Copy"/> или <see cref="Bind"/>.
-/// Равенство учитывает только данные, без привязки и кеша.
+/// Неизменяемое значение: копирование и <see langword="with"/> сохраняют привязку <see cref="Bind"/> и не выделяют
+/// память. Равенство учитывает только данные, без привязки.
 /// </remarks>
 public readonly record struct Flow(double Pressure, double MassFlowRate, double Temperature = 0, IFluidMixture? Mixture = null)
 {
-    private readonly Context? _context;
-
-    /// <summary>Абсолютное давление, Па.</summary>
-    public double Pressure
-    {
-        get;
-        init { field = value; _context = _context?.Copy(); }
-    } = Pressure;
-
-    /// <summary>Температура, К.</summary>
-    public double Temperature
-    {
-        get;
-        init { field = value; _context = _context?.Copy(); }
-    } = Temperature;
-
-    /// <summary>Неизменяемый массовый состав.</summary>
-    public IFluidMixture? Mixture
-    {
-        get;
-        init { field = value; _context = _context?.Copy(); }
-    } = Mixture;
-
     private Flow(Flow data, IFluidPropertiesModel model)
-        : this(data.Pressure, data.MassFlowRate, data.Temperature, data.Mixture) => _context = new Context(model);
+        : this(data.Pressure, data.MassFlowRate, data.Temperature, data.Mixture) => PropertiesModel = model;
 
-    /// <summary>Свойства среды при собственном давлении. Для первого доступа требуется <see cref="Bind"/>.</summary>
+    /// <summary>Свойства среды при собственном давлении. Требуется <see cref="Bind"/>.</summary>
+    /// <remarks>
+    /// Каждое обращение создаёт новое состояние и вычисляет его свойства заново. Если нужно несколько свойств,
+    /// сохраните состояние в переменной.
+    /// </remarks>
     public IFluidState State => StateAt(Pressure);
 
-    /// <summary>Модель для проверки каталога смесей без вычисления свойств. До <see cref="Bind"/> отсутствует.</summary>
-    public IFluidPropertiesModel? PropertiesModel => _context?.Model;
+    /// <summary>Модель среды, заданная <see cref="Bind"/>, или <see langword="null"/> до привязки.</summary>
+    public IFluidPropertiesModel? PropertiesModel { get; }
 
-    /// <summary>Создаёт независимую привязку к модели свойств без вычисления самих свойств.</summary>
+    /// <summary>Создаёт значение с привязкой к модели свойств без вычисления самих свойств.</summary>
     /// <param name="model">Модель среды сети.</param>
     public Flow Bind(IFluidPropertiesModel model)
     {
@@ -53,21 +34,37 @@ public readonly record struct Flow(double Pressure, double MassFlowRate, double 
         return new Flow(this, model);
     }
 
-    /// <summary>Копирует данные и привязку без кеша свойств за O(1), в том числе для снимка и отката.</summary>
-    public Flow Copy() => _context is null ? this : new Flow(this, _context.Model);
+    /// <summary>Возвращает то же значение с той же привязкой; равносильно присваиванию.</summary>
+    public Flow Copy() => this;
 
     /// <summary>Свойства при том же составе и температуре для заданного давления.</summary>
     /// <param name="pressure">Абсолютное давление, Па.</param>
-    /// <remarks>При отличии давления от <see cref="Pressure"/> создаёт отдельное состояние секции.</remarks>
+    /// <remarks>Каждый вызов создаёт новое состояние.</remarks>
+    /// <exception cref="InvalidOperationException">Нет состава или привязки <see cref="Bind"/>.</exception>
     public IFluidState StateAt(double pressure)
     {
-        if (_context is null || Mixture is null)
-            throw new InvalidOperationException("Для расчёта свойств требуются состав и привязка к модели среды.");
+        var (model, mixture) = RequireBound();
+        return model.CreateState(mixture, pressure, Temperature);
+    }
 
-        if (pressure != Pressure)
-            return _context.Model.CreateState(Mixture, pressure, Temperature);
+    /// <summary>Плотность при том же составе и температуре для заданного давления, без вычисления вязкости.</summary>
+    /// <param name="pressure">Абсолютное давление, Па.</param>
+    /// <remarks>Выделение памяти зависит от <see cref="IFluidPropertiesModel.EvaluateDensity"/> модели.</remarks>
+    /// <exception cref="InvalidOperationException">Нет состава или привязки <see cref="Bind"/>.</exception>
+    public FluidDensity DensityAt(double pressure)
+    {
+        var (model, mixture) = RequireBound();
+        return model.EvaluateDensity(mixture, pressure, Temperature);
+    }
 
-        return _context.State ??= _context.Model.CreateState(Mixture, pressure, Temperature);
+    /// <summary>Плотность и вязкость при том же составе и температуре для заданного давления.</summary>
+    /// <param name="pressure">Абсолютное давление, Па.</param>
+    /// <remarks>Выделение памяти зависит от <see cref="IFluidPropertiesModel.EvaluateProperties"/> модели.</remarks>
+    /// <exception cref="InvalidOperationException">Нет состава или привязки <see cref="Bind"/>.</exception>
+    public FluidProperties PropertiesAt(double pressure)
+    {
+        var (model, mixture) = RequireBound();
+        return model.EvaluateProperties(mixture, pressure, Temperature);
     }
 
     /// <inheritdoc/>
@@ -80,10 +77,8 @@ public readonly record struct Flow(double Pressure, double MassFlowRate, double 
     /// <inheritdoc/>
     public override string ToString() => $"p = {Pressure} Па, G = {MassFlowRate} кг/с, T = {Temperature} К";
 
-    private sealed class Context(IFluidPropertiesModel model)
-    {
-        public IFluidPropertiesModel Model => model;
-        public IFluidState? State { get; set; }
-        public Context Copy() => new(model);
-    }
+    private (IFluidPropertiesModel Model, IFluidMixture Mixture) RequireBound() =>
+        PropertiesModel is { } model && Mixture is { } mixture
+            ? (model, mixture)
+            : throw new InvalidOperationException("Для расчёта свойств требуются состав и привязка к модели среды.");
 }

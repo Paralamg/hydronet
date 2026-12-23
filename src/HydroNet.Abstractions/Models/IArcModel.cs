@@ -6,7 +6,7 @@ namespace HydroNet.Abstractions.Models;
 /// <summary>Расчётная модель ориентированной дуги сети.</summary>
 /// <remarks>
 /// На обоих концах массовый расход в кг/с положителен от начала к концу.
-/// При реверсе концы сохраняют геометрический порядок. У каждого конца свой кеш <see cref="Flow.State"/>.
+/// При реверсе концы сохраняют геометрический порядок.
 /// </remarks>
 public interface IArcModel : IComputationalModel, ITransportSolver
 {

@@ -71,9 +71,9 @@ public sealed class EnthalpyMixing : ITemperatureMixingModel
     {
         Guard.IsNotNull(mix);
         double a = 0, b = 0;
-        foreach (var (id, fraction) in mix.Fractions)
+        foreach (var (oil, fraction) in mix.Components)
         {
-            var (ai, bi) = _heatCapacity.Coefficients(mix.Passports[id]);
+            var (ai, bi) = _heatCapacity.Coefficients(oil);
             a += fraction * ai;
             b += fraction * bi;
         }

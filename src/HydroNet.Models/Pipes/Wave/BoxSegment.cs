@@ -27,23 +27,23 @@ internal sealed class BoxSegment
     private const double Theta = 0.5;
 
     private readonly double _length, _area, _waveSpeed, _diameter, _roughness, _heightDifference, _multiplier;
-    private readonly IFluidState _state;
+    private readonly FluidProperties _fluid;
 
     /// <param name="length">Длина сегмента L, м.</param>
     /// <param name="area">Площадь сечения A, м².</param>
     /// <param name="waveSpeed">Скорость волны c, м/с.</param>
-    /// <param name="frozenState">Замороженное состояние среды сегмента.</param>
+    /// <param name="frozenFluid">Замороженные свойства среды сегмента.</param>
     /// <param name="diameter">Внутренний диаметр, м.</param>
     /// <param name="roughness">Эквивалентная шероховатость, м.</param>
     /// <param name="heightDifference">Высота конца минус высота начала, м.</param>
     /// <param name="resistanceMultiplier">Множитель гидравлического сопротивления.</param>
-    public BoxSegment(double length, double area, double waveSpeed, IFluidState frozenState, double diameter,
+    public BoxSegment(double length, double area, double waveSpeed, in FluidProperties frozenFluid, double diameter,
         double roughness, double heightDifference, double resistanceMultiplier)
     {
         _length = length;
         _area = area;
         _waveSpeed = waveSpeed;
-        _state = frozenState;
+        _fluid = frozenFluid;
         _diameter = diameter;
         _roughness = roughness;
         _heightDifference = heightDifference;
@@ -55,12 +55,12 @@ internal sealed class BoxSegment
 
     /// <summary>Стационарный закон сегмента с замороженными свойствами: равновесие схемы при dp = −f(G).</summary>
     public ArcParameters SteadyLaw(double dp, double flow) =>
-        MassFlowLaws.FrozenPipe(dp, flow, _state, _diameter, _length, _roughness, _heightDifference, _multiplier);
+        MassFlowLaws.FrozenPipe(dp, flow, in _fluid, _diameter, _length, _roughness, _heightDifference, _multiplier);
 
     /// <summary>Невязка закона трубы сегмента при нулевом перепаде и её производная по расходу.</summary>
     public (double Value, double Slope) Source(double flow)
     {
-        var law = MassFlowLaws.Pipe(0, flow, _state, _diameter, _length, _roughness, _heightDifference, _multiplier);
+        var law = MassFlowLaws.Pipe(0, flow, in _fluid, _diameter, _length, _roughness, _heightDifference, _multiplier);
         return (law.Factor, law.FlowRateDerivative);
     }
 

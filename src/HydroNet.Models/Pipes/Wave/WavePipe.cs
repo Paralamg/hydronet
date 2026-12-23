@@ -37,7 +37,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
     private BoxSegment? _box;
     private double[] _coordinates = [];
     private double[] _heights = [];
-    private IFluidState[] _cellStates = [];
+    private FluidProperties[] _cellFluids = [];
     private double[] _staticSources = [];
     private FrozenPipeFriction[] _cellFriction = [];
     // Sources of the MOC cells and their flow slopes at the accepted flows of the cell's start and end points,
@@ -97,7 +97,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
     public double CurrentWaveSpeed()
     {
         RequireBuilt();
-        return WaveSpeed.Compute(CreateState(_pressures.Average()), _diameter, _pipe.Wall);
+        return WaveSpeed.Compute(FluidAt(_pressures.Average()).Density, _diameter, _pipe.Wall);
     }
 
     private void RequireBuilt()
@@ -119,7 +119,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
     /// <summary>Стационарный закон сегмента сетки с замороженными свойствами: ячейка МХ или сегмент Прейсмана.</summary>
     internal ArcParameters SteadySegmentLaw(int segment, double dp, double flow) =>
         segment < _cells
-            ? MassFlowLaws.FrozenPipe(dp, flow, _cellStates[segment], _diameter, _cellLength, _roughness,
+            ? MassFlowLaws.FrozenPipe(dp, flow, in _cellFluids[segment], _diameter, _cellLength, _roughness,
                 _heights[segment + 1] - _heights[segment], _resistanceMultiplier)
             : _box!.SteadyLaw(dp, flow);
 
@@ -185,7 +185,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         if (_queue is null && PreviousGrid is { } previous)
             return previous.WaveSpeed;
         var pressures = _pipe.ProfilePressures;
-        return WaveSpeed.Compute(CreateState(pressures.Average()), _diameter, _pipe.Wall);
+        return WaveSpeed.Compute(FluidAt(pressures.Average()).Density, _diameter, _pipe.Wall);
     }
 
     /// <inheritdoc/>
@@ -216,22 +216,22 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         if (!TryCopyBatchCells(timeStep, coordinates))
         {
             PrepareBatchCells(coordinates, pressures);
-            var states = new IFluidState[cells];
+            var properties = new FluidProperties[cells];
             for (var k = 0; k < cells; k++)
-                states[k] = CreateState(0.5 * (pressures[k] + pressures[k + 1]), _frozenFluids?[k]);
+                properties[k] = FluidAt(0.5 * (pressures[k] + pressures[k + 1]), _frozenFluids?[k]);
             BoxSegment? box = null;
             if (hasBox)
             {
                 var first = points - 2;
-                box = new BoxSegment(boxLength, _area, waveSpeed, CreateState(0.5 * (pressures[first] + pressures[first + 1]), _frozenFluids?[first]),
+                box = new BoxSegment(boxLength, _area, waveSpeed, FluidAt(0.5 * (pressures[first] + pressures[first + 1]), _frozenFluids?[first]),
                     _diameter, _roughness, heights[first + 1] - heights[first], _resistanceMultiplier);
             }
             _box = box;
             _cellLength = layout.CellLength;
-            _cellStates = states;
+            _cellFluids = properties;
             _cellFriction = new FrozenPipeFriction[cells];
             for (var k = 0; k < cells; k++)
-                _cellFriction[k] = new FrozenPipeFriction(states[k], _diameter, _cellLength, _roughness,
+                _cellFriction[k] = new FrozenPipeFriction(properties[k], _diameter, _cellLength, _roughness,
                     heights[k + 1] - heights[k], _resistanceMultiplier);
             _staticSources = new double[cells];
             for (var k = 0; k < cells; k++)
@@ -271,7 +271,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         _pipe.WaveSource = this;
     }
 
-    private IFluidState CreateState(double pressure, WaveFluid? fluid = null)
+    private FluidProperties FluidAt(double pressure, WaveFluid? fluid = null)
     {
         if (fluid is null && _queue is not null)
             fluid = _queue.SingleFluid ?? BatchMixing.Blend(BatchModel, _queue.Items);
@@ -279,11 +279,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         var mixture = fluid?.Mixture ?? _pipe.InletFlow.Mixture;
         if (model is null || mixture is null)
             throw new InvalidOperationException("Для заморозки свойств требуются состав и привязка к модели среды на входе трубы.");
-        var state = model.CreateState(mixture, pressure, fluid?.Temperature ?? _pipe.InletFlow.Temperature);
-        // Force evaluation before parallel hydraulic preparation.
-        _ = state.KinematicViscosity;
-        _ = state.Density;
-        return state;
+        return model.EvaluateProperties(mixture, pressure, fluid?.Temperature ?? _pipe.InletFlow.Temperature);
     }
 
     private void RequireFrozen()
@@ -605,7 +601,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
             while (left < x[i + 1])
             {
                 var right = Math.Min(x[i + 1], _boundaries![part]);
-                var piece = (right - left) * _area * CreateState(pressure, _initial[part].Fluid).Density;
+                var piece = (right - left) * _area * FluidAt(pressure, _initial[part].Fluid).Density.Value;
                 mass += piece;
                 masses[part] += piece;
                 left = right;
@@ -632,7 +628,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         _uniform = source._uniform;
         _densities = [.. source._densities];
         _frozenFluids = [.. source._frozenFluids!];
-        _cellStates = [.. source._cellStates];
+        _cellFluids = [.. source._cellFluids];
         _cellFriction = [.. source._cellFriction];
         _staticSources = [.. source._staticSources];
         _cellLength = source._cellLength;
@@ -652,7 +648,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
             _densities = new double[coordinates.Length - 1];
             var average = BatchMixing.Blend(BatchModel, _queue.Items);
             for (var i = 0; i < _densities.Length; i++)
-                _densities[i] = CreateState((pressures[i] + pressures[i + 1]) / 2, average).Density;
+                _densities[i] = FluidAt((pressures[i] + pressures[i + 1]) / 2, average).Density.Value;
         }
         _projection.Update(_densities, _queue, BatchModel);
         if (_initial is null)
@@ -671,7 +667,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
             for (var i = 0; i < _densities.Length; i++)
             {
                 var pressure = (pressures[i] + pressures[i + 1]) / 2;
-                var density = CreateState(pressure, _projection!.Cells[i]).Density;
+                var density = FluidAt(pressure, _projection!.Cells[i]).Density.Value;
                 change = Math.Max(change, Math.Abs(density - _densities[i]) / _densities[i]);
                 _densities[i] = density;
             }
@@ -688,7 +684,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         if (_projection == _savedProjection)
             _projection = new BatchProjection(_coordinates, _area);
         for (var i = 0; i < _densities.Length; i++)
-            _densities[i] = CreateState((_pressures[i] + _pressures[i + 1]) / 2, _frozenFluids![i]).Density;
+            _densities[i] = FluidAt((_pressures[i] + _pressures[i + 1]) / 2, _frozenFluids![i]).Density.Value;
         _projection!.Update(_densities, _queue!, BatchModel);
     }
 
@@ -724,21 +720,21 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
             if (_frozenFluids == _savedFluids)
             {
                 _frozenFluids = [.. _frozenFluids!];
-                _cellStates = [.. _cellStates];
+                _cellFluids = [.. _cellFluids];
                 _cellFriction = [.. _cellFriction];
                 _staticSources = [.. _staticSources];
             }
             changed = true;
             _frozenFluids[i] = fluid;
-            var state = CreateState((_pressures[i] + _pressures[i + 1]) / 2, fluid);
+            var properties = FluidAt((_pressures[i] + _pressures[i + 1]) / 2, fluid);
             var rise = _heights[i + 1] - _heights[i];
             if (i == _cells)
-                _box = new BoxSegment(_coordinates[i + 1] - _coordinates[i], _area, _waveSpeed, state,
+                _box = new BoxSegment(_coordinates[i + 1] - _coordinates[i], _area, _waveSpeed, properties,
                     _diameter, _roughness, rise, _resistanceMultiplier);
             else
             {
-                _cellStates[i] = state;
-                _cellFriction[i] = new FrozenPipeFriction(state, _diameter, _cellLength, _roughness, rise, _resistanceMultiplier);
+                _cellFluids[i] = properties;
+                _cellFriction[i] = new FrozenPipeFriction(properties, _diameter, _cellLength, _roughness, rise, _resistanceMultiplier);
                 _staticSources[i] = Source(i, 0).Value;
             }
         }
@@ -752,7 +748,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
     private BatchQueue? _savedQueue;
     private BatchProjection? _savedProjection;
     private WaveFluid[]? _savedFluids;
-    private IFluidState[] _savedStates = [];
+    private FluidProperties[] _savedFluidProperties = [];
     private FrozenPipeFriction[] _savedFriction = [];
     private double[] _savedStaticSources = [];
     private BoxSegment? _savedBox;
@@ -767,7 +763,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         _savedQueue = _queue?.Copy();
         _savedProjection = _projection;
         _savedFluids = _frozenFluids;
-        _savedStates = _cellStates;
+        _savedFluidProperties = _cellFluids;
         _savedFriction = _cellFriction;
         _savedStaticSources = _staticSources;
         _savedBox = _box;
@@ -780,7 +776,7 @@ internal sealed class WavePipe : IRangedWaveArc, IWaveBatchArc
         _queue = _savedQueue?.Copy();
         _projection = _savedProjection;
         _frozenFluids = _savedFluids;
-        _cellStates = _savedStates;
+        _cellFluids = _savedFluidProperties;
         _cellFriction = _savedFriction;
         _staticSources = _savedStaticSources;
         _box = _savedBox;

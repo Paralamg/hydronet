@@ -8,7 +8,7 @@ namespace HydroNet.Models.Laws;
 /// <summary>Невязки стационарных законов дуг в Па и их аналитические производные.</summary>
 /// <remarks>
 /// dp — давление начала минус давление конца, Па. Массовый расход g в кг/с положителен
-/// от начала к концу. Свойства <see cref="IFluidState"/> заданы при среднем абсолютном
+/// от начала к концу. Свойства среды заданы при среднем абсолютном
 /// давлении концов. Производная по расходу измеряется в Па·с/кг.
 /// </remarks>
 internal static class MassFlowLaws
@@ -18,21 +18,21 @@ internal static class MassFlowLaws
 
     /// <summary>
     /// Труба с замороженными свойствами <paramref name="oil"/>: невязка как у
-    /// <see cref="Pipe(double, double, IFluidState, double, double, double, double, double)"/>, производные по давлениям
+    /// <see cref="Pipe(double, double, in FluidProperties, double, double, double, double, double)"/>, производные по давлениям
     /// концов 1 и −1, потому что свойства от давления не зависят.
     /// </summary>
-    internal static ArcParameters FrozenPipe(double dp, double g, IFluidState oil, double d, double length,
+    internal static ArcParameters FrozenPipe(double dp, double g, in FluidProperties oil, double d, double length,
         double roughness, double dz, double multiplier)
     {
-        var law = Pipe(dp, g, oil, d, length, roughness, dz, multiplier);
+        var law = Pipe(dp, g, in oil, d, length, roughness, dz, multiplier);
         return new ArcParameters(law.Factor, 1, -1, law.FlowRateDerivative);
     }
 
     /// <summary>Труба с размерами в м и перепадом высоты dz от начала к концу, м.</summary>
-    internal static ArcParameters Pipe(double dp, double g, IFluidState oil, double d, double length,
+    internal static ArcParameters Pipe(double dp, double g, in FluidProperties oil, double d, double length,
         double roughness, double dz, double multiplier)
     {
-        var density = oil.Density;
+        var density = oil.Density.Value;
         var viscosity = oil.KinematicViscosity;
         var area = PipeArea(d);
         var (velocity, reynolds) = PipeKinematics(g, density, viscosity, d, area);
@@ -43,7 +43,7 @@ internal static class MassFlowLaws
             // Hagen–Poiseuille: linear in G, so the slope stays finite at rest. At a given mass flow the loss is
             // proportional to the kinematic viscosity and does not depend on the density.
             var slope = LaminarSlope(scale, viscosity, d, area);
-            var pressureDerivative = -hydrostatic * oil.DensityPressureDerivative / density
+            var pressureDerivative = -hydrostatic * oil.Density.PressureDerivative / density
                                      - slope * g * oil.KinematicViscosityPressureDerivative / viscosity;
             return Equation(dp - hydrostatic - slope * g, pressureDerivative, -slope);
         }
@@ -54,7 +54,7 @@ internal static class MassFlowLaws
 
         // При заданном G величина ρu|u| пропорциональна 1/ρ, а Re — 1/(ρν).
         var densityTerm = (dynamicPressure * (lambda + reTerm) - hydrostatic)
-                          * oil.DensityPressureDerivative / density;
+                          * oil.Density.PressureDerivative / density;
         var viscosityTerm = dynamicPressure * reTerm * oil.KinematicViscosityPressureDerivative / viscosity;
         return Equation(residual, densityTerm + viscosityTerm, flowDerivative);
     }
@@ -104,16 +104,16 @@ internal static class MassFlowLaws
     /// Потери √k·G·√(k·G² + 2e), k = ξ/(2ρA²): нечётны, строго растут и превышают k·G² не больше чем на
     /// <see cref="SmoothingPressure"/>.
     /// </remarks>
-    internal static ArcParameters Valve(double dp, double g, IFluidState oil, double d, double loss)
+    internal static ArcParameters Valve(double dp, double g, in FluidDensity oil, double d, double loss)
     {
-        var density = oil.Density;
+        var density = oil.Value;
         var area = Math.PI * d * d / 4;
         // u = √k·G, so that the loss is u·√(u² + 2e).
         var rootCoefficient = Math.Sqrt(loss / (2 * density)) / area;
         var u = rootCoefficient * g;
         var root = Math.Sqrt(u * u + 2 * SmoothingPressure);
         var slope = (u * u + SmoothingPressure) / root;
-        var pressureDerivative = u * slope * oil.DensityPressureDerivative / density;
+        var pressureDerivative = u * slope * oil.PressureDerivative / density;
         return Equation(dp - u * root, pressureDerivative, -2 * rootCoefficient * slope);
     }
 
@@ -125,16 +125,16 @@ internal static class MassFlowLaws
     /// Характеристика нечётна относительно напора при нулевом расходе, поэтому падающая при q &gt; 0 падает и при
     /// q &lt; 0. При q &gt; 0 она отличается от полинома не больше чем на <see cref="SmoothingPressure"/>.
     /// </remarks>
-    internal static ArcParameters Pump(double dp, double g, IFluidState oil, double speed,
+    internal static ArcParameters Pump(double dp, double g, in FluidDensity oil, double speed,
         IReadOnlyList<double> coefficients)
     {
-        var density = oil.Density;
+        var density = oil.Value;
         var flow = g / density / speed * SecondsPerHour;
         var scale = Gravity * speed * speed;
         var (head, derivative) = PumpHead(flow, SmoothingPressure / (density * scale), coefficients);
 
         // The dependence of the smoothing width on the density is dropped: it adds about 1e-11 to a derivative of 1.
-        var pressureDerivative = scale * (head - flow * derivative) * oil.DensityPressureDerivative;
+        var pressureDerivative = scale * (head - flow * derivative) * oil.PressureDerivative;
         var flowDerivative = Gravity * speed * SecondsPerHour * derivative;
         return Equation(dp + density * scale * head, pressureDerivative, flowDerivative);
     }

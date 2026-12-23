@@ -14,7 +14,8 @@ namespace HydroNet.Numerics;
 /// и решаются делением первыми, за O(1) каждый и без отдельных объектов; больший блок — разреженным LU (CSparse.NET, упорядочение минимальной степени по A + Aᵀ, частичный выбор ведущего
 /// элемента). Упорядочение и символьный анализ блока выполняются при первом решении и затем переиспользуются
 /// (<see cref="SparseLU.Refactorize"/>). Блоки независимы; параллельно решаются, только если факторизуемых
-/// блоков много (не меньше 64 блоков и 4096 строк в блоках больше одного уравнения). Решение
+/// блоков много (не меньше 64 блоков и 4096 строк в блоках больше одного уравнения) и это допускает
+/// <see cref="MaxDegreeOfParallelism"/>. Решение
 /// каждого блока проверяется на конечность и относительную обратную ошибку η = ‖Ax − b‖∞ / (‖A‖∞‖x‖∞ + ‖b‖∞)
 /// не больше 10⁻¹², как в <see cref="LuFactors"/>. Почти вырожденный блок отвергается: блок из одного уравнения —
 /// если |a| не больше 10⁻¹² суммы модулей вкладов в a (взаимное уничтожение вкладов при сборке, когда эти суммы
@@ -120,6 +121,21 @@ public sealed class SparseBlockSolver
     /// <summary>Порядок наибольшего блока.</summary>
     public int LargestBlock { get; }
 
+    /// <summary>
+    /// Верхняя граница числа потоков факторизации блоков. Ноль (по умолчанию) означает автоматический выбор,
+    /// единица — решение в вызывающем потоке. Решение от значения не зависит.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Значение отрицательно.</exception>
+    public int MaxDegreeOfParallelism
+    {
+        get;
+        set
+        {
+            Guard.IsGreaterThanOrEqualTo(value, 0);
+            field = value;
+        }
+    }
+
     /// <summary>Решает A·x = b для значений A в порядке шаблона CSR.</summary>
     /// <param name="values">Значения элементов шаблона, длина nnz.</param>
     /// <param name="rightSide">Правая часть b, длина n.</param>
@@ -170,16 +186,23 @@ public sealed class SparseBlockSolver
                 throw new InvalidOperationException("Правая часть содержит NaN или бесконечность.");
 
         SolveScalars(values, rightSide, solution, magnitudes);
-        if (!_parallel)
+        if (!_parallel || MaxDegreeOfParallelism == 1)
         {
             foreach (var block in _blocks)
                 block.Solve(values, rightSide, solution);
             return;
         }
 
+        SolveParallel(values, rightSide, solution);
+    }
+
+    // Kept apart from Solve: the closure is allocated on entry.
+    private void SolveParallel(double[] values, double[] rightSide, double[] solution)
+    {
         try
         {
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, _blocks.Length),
+                new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism == 0 ? -1 : MaxDegreeOfParallelism },
                 range =>
                 {
                     for (var b = range.Item1; b < range.Item2; b++)

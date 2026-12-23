@@ -164,7 +164,7 @@ public sealed class PipeModel : ArcModel, IPipeArc
     {
         Guard.IsInRange(segment, 0, SegmentCount);
         return MassFlowLaws.Pipe(inletPressure - outletPressure, massFlowRate,
-            StateAt(inletPressure, outletPressure), _diameter, _segmentLength, _roughness,
+            PropertiesAt(inletPressure, outletPressure), _diameter, _segmentLength, _roughness,
             _heights[segment + 1] - _heights[segment], _resistanceMultiplier);
     }
 

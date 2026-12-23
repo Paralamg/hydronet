@@ -24,17 +24,17 @@ internal readonly struct FrozenPipeFriction
     private readonly PipeHydraulicResistance.Prepared _resistance;
 
     /// <summary>Сегмент длиной <paramref name="length"/>, м, с перепадом высоты <paramref name="dz"/>, м.</summary>
-    /// <param name="state">Замороженное состояние среды сегмента.</param>
+    /// <param name="oil">Замороженные свойства среды сегмента.</param>
     /// <param name="d">Внутренний диаметр, м.</param>
     /// <param name="length">Длина сегмента, м.</param>
     /// <param name="roughness">Эквивалентная шероховатость, м.</param>
     /// <param name="dz">Перепад высоты от начала к концу, м.</param>
     /// <param name="multiplier">Множитель сопротивления.</param>
-    public FrozenPipeFriction(IFluidState state, double d, double length, double roughness, double dz,
+    public FrozenPipeFriction(in FluidProperties oil, double d, double length, double roughness, double dz,
         double multiplier)
     {
-        _density = state.Density;
-        _viscosity = state.KinematicViscosity;
+        _density = oil.Density.Value;
+        _viscosity = oil.KinematicViscosity;
         _diameter = d;
         _area = MassFlowLaws.PipeArea(d);
         _scale = MassFlowLaws.PipeScale(d, length, multiplier);

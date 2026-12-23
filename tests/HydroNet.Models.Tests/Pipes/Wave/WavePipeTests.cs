@@ -82,25 +82,39 @@ public class WavePipeTests
     }
 
     [Test]
+    public void SpeedCheckAllocatesNothingForPureOil()
+    {
+        var (_, pipe) = Steady(Horizontal(1000, 100), 50, Oil, Wall);
+        var wave = pipe.NewWave();
+        wave.Build(0.5);
+        wave.CurrentWaveSpeed();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+            wave.CurrentWaveSpeed();
+        Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+    }
+
+    [Test]
     public void WaveSpeedFormula()
     {
         var model = new OilPropertiesModel([Oil]);
-        var state = model.CreateState(new OilMixture([(Oil, 1)]), ReferencePressure, Temperature);
+        var density = model.EvaluateDensity(new OilMixture([(Oil, 1)]), ReferencePressure, Temperature);
 
         // At the reference pressure ρ = 850 and β_ρ = 1/K exactly.
         var betaWall = 0.5 * (1 - 0.28 * 0.28) / (2e11 * 0.008);
         var expected = 1 / Math.Sqrt(850 * (1 / 1.5e9 + betaWall));
 
-        Assert.That(WaveSpeed.Compute(state, Diameter, Wall), Is.EqualTo(expected).Within(1e-9).Percent);
+        Assert.That(WaveSpeed.Compute(density, Diameter, Wall), Is.EqualTo(expected).Within(1e-9).Percent);
         Assert.That(expected, Is.EqualTo(1110).Within(5));
-        Assert.That(WaveSpeed.Compute(state, Diameter, null),
+        Assert.That(WaveSpeed.Compute(density, Diameter, null),
             Is.EqualTo(Math.Sqrt(1.5e9 / 850)).Within(1e-9).Percent);
     }
 
     [Test]
     public void WaveRequiresWallOrCompressibility()
     {
-        var rigid = new OilPropertiesModel([RigidOil]).CreateState(new OilMixture([(RigidOil, 1)]), 1e6, Temperature);
+        var rigid = new OilPropertiesModel([RigidOil]).EvaluateDensity(new OilMixture([(RigidOil, 1)]), 1e6, Temperature);
         Assert.Throws<InvalidOperationException>(() => WaveSpeed.Compute(rigid, Diameter, null));
         Assert.That(WaveSpeed.Compute(rigid, Diameter, Wall), Is.GreaterThan(0));
 

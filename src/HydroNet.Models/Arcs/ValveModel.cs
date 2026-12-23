@@ -58,7 +58,7 @@ public sealed class ValveModel : ArcModel, IHydraulicSolver, IClosableArc
         if (IsClosed)
             throw new InvalidOperationException($"Задвижка {Id} закрыта: уравнения перепада давления нет.");
 
-        return MassFlowLaws.Valve(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate, MeanState,
-            _diameter, _resistanceCoefficient);
+        return MassFlowLaws.Valve(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate,
+            DensityAt(InletFlow.Pressure, OutletFlow.Pressure), _diameter, _resistanceCoefficient);
     }
 }

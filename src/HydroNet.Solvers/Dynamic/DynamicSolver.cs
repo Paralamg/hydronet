@@ -71,6 +71,7 @@ public sealed class DynamicSolver
     private ComputationalNetwork.State? _state;
     private object[] _saved = [];
     private double _waveSpeedTolerance;
+    private int _maxDegree;
     private int _nodeCount;
     private int _arcCount;
 
@@ -162,6 +163,7 @@ public sealed class DynamicSolver
         _restorables = setup.Restorables;
         (_snapshot, _state, _saved) = (null, null, new object[_restorables.Length]);
         _waveSpeedTolerance = options.WaveSpeedTolerance;
+        _maxDegree = options.MaxDegreeOfParallelism;
         WaveSpeedWarnings = [];
         _nodeCount = graph.Nodes.Count;
         _arcCount = graph.Arcs.Count;
@@ -263,7 +265,7 @@ public sealed class DynamicSolver
                 token.ThrowIfCancellationRequested();
                 _transport?.Capture();
                 _preparation!.BeginStep(inner, token);
-                _hydraulic.Solve(network, options, token, dynamicStep: true);
+                _hydraulic.Solve(network, options, token, dynamicStep: true, maxDegree: _maxDegree);
                 foreach (var port in _ports)
                     port.CompleteStep();
                 network.WriteResults();

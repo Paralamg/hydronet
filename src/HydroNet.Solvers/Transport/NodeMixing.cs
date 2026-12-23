@@ -78,14 +78,16 @@ internal sealed class NodeMixing(IFluidPropertiesModel model)
         var components = new Dictionary<long, CompensatedSum>();
         var energy = new CompensatedSum();
         var inflow = new CompensatedSum();
-        var outletH = node.State.SpecificEnthalpy;
+        var outlet = node.State;
+        var outletH = outlet.SpecificEnthalpy;
         var maxH = Math.Max(1, Math.Abs(outletH));
         foreach (var (rate, state, mixture) in inputs)
         {
             inflow.Add(rate);
             AddComponents(components, rate, mixture);
-            energy.Add(rate * state.SpecificEnthalpy);
-            maxH = Math.Max(maxH, Math.Abs(state.SpecificEnthalpy));
+            var enthalpy = state.SpecificEnthalpy;
+            energy.Add(rate * enthalpy);
+            maxH = Math.Max(maxH, Math.Abs(enthalpy));
         }
 
         double massScale = Math.Max(inflow.Value, outflow);
@@ -100,7 +102,7 @@ internal sealed class NodeMixing(IFluidPropertiesModel model)
 
         energy.Add(-outflow * outletH);
         // Вблизи опорной температуры округление при восстановлении T даёт ошибку h порядка ε·T·c.
-        double scale = Math.Max(maxH, node.Temperature * node.State.HeatCapacity);
+        double scale = Math.Max(maxH, node.Temperature * outlet.HeatCapacity);
         double energyTolerance = tolerance * maxH + Roundoff * massScale * scale;
         if (!double.IsFinite(energyTolerance) || !(Math.Abs(energy.Value) <= energyTolerance))
             throw new InvalidOperationException($"Невязка баланса энергии в узле {nodeId} равна {energy.Value:G17} Вт.");

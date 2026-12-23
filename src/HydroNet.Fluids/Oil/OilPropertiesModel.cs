@@ -80,10 +80,10 @@ public sealed class OilPropertiesModel : IFluidPropertiesModel
         if (mixture is not OilMixture oil)
             throw new ArgumentException("Ожидалась смесь партий нефти.", nameof(mixture));
 
-        foreach (var (id, passport) in oil.Passports)
+        foreach (var (passport, _) in oil.Components)
         {
-            if (Lookup(id) != passport)
-                throw new ArgumentException($"Паспорт партии {id} расходится с каталогом.", nameof(mixture));
+            if (Lookup(passport.Id) != passport)
+                throw new ArgumentException($"Паспорт партии {passport.Id} расходится с каталогом.", nameof(mixture));
         }
     }
 
@@ -98,10 +98,51 @@ public sealed class OilPropertiesModel : IFluidPropertiesModel
     /// <inheritdoc />
     public IFluidState CreateState(IFluidMixture mixture, double p, double t)
     {
+        ValidateConditions(mixture, p, t);
+        return new OilState((OilMixture)mixture, p, t, _mixing, _heat, _temperature);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Для чистой нефти со смешением <see cref="OilMixing"/> память не выделяется.</remarks>
+    public FluidDensity EvaluateDensity(IFluidMixture mixture, double p, double t)
+    {
+        if (_mixing is OilMixing mixing && Pure(mixture) is { } oil)
+        {
+            ValidateConditions(mixture, p, t);
+            var (density, dp) = mixing.EvaluateDensity(oil, p, t);
+            return new FluidDensity(density, dp);
+        }
+
+        var state = CreateState(mixture, p, t);
+        return new FluidDensity(state.Density, state.DensityPressureDerivative);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Для чистой нефти со смешением <see cref="OilMixing"/> память не выделяется.</remarks>
+    public FluidProperties EvaluateProperties(IFluidMixture mixture, double p, double t)
+    {
+        if (_mixing is OilMixing mixing && Pure(mixture) is { } oil)
+        {
+            ValidateConditions(mixture, p, t);
+            var (density, densityDp) = mixing.EvaluateDensity(oil, p, t);
+            var (viscosity, viscosityDp) = mixing.EvaluateViscosity(oil, p, t);
+            return new FluidProperties(new FluidDensity(density, densityDp), viscosity, viscosityDp);
+        }
+
+        var state = CreateState(mixture, p, t);
+        return new FluidProperties(new FluidDensity(state.Density, state.DensityPressureDerivative),
+            state.KinematicViscosity, state.KinematicViscosityPressureDerivative);
+    }
+
+    // A single component with a rounded weight goes through the mixing formula, as OilMixing does.
+    private static OilPassport? Pure(IFluidMixture mixture) =>
+        mixture is OilMixture { Components: [{ Weight: 1 } single] } ? single.Oil : null;
+
+    private void ValidateConditions(IFluidMixture mixture, double p, double t)
+    {
         Validate(mixture);
         Guard.IsTrue(double.IsFinite(p) && p > 0, nameof(p));
         Guard.IsTrue(double.IsFinite(t) && t > 0, nameof(t));
-        return new OilState((OilMixture)mixture, p, t, _mixing, _heat, _temperature);
     }
 
     /// <inheritdoc />

@@ -62,10 +62,11 @@ public class MassFlowTests
         pipe.OutletFlow = differentTemperature
             ? pipe.OutletFlow with { Temperature = 301 }
             : pipe.OutletFlow with { Mixture = new OilMixture([(Other, 1)]) };
-        var before = pipe.InletFlow.State;
+        var before = pipe.InletFlow;
 
         Assert.That(() => new HydraulicSolver().Solve(graph), Throws.ArgumentException.With.Message.Contains("713"));
-        Assert.That(pipe.InletFlow.State, Is.SameAs(before));
+        Assert.That(pipe.InletFlow, Is.EqualTo(before));
+        Assert.That(pipe.InletFlow.PropertiesModel, Is.SameAs(before.PropertiesModel));
     }
 
     [TestCase(false)]
@@ -76,24 +77,23 @@ public class MassFlowTests
         var conflict = Oil with { Density = 900 };
         var outlet = pipe.OutletFlow with { Mixture = new OilMixture([(conflict, 1)]) };
         pipe.OutletFlow = separateCatalog ? outlet.Bind(new OilPropertiesModel([conflict])) : outlet;
-        var before = pipe.InletFlow.State;
+        var before = pipe.InletFlow;
 
         Assert.That(() => new HydraulicSolver().Solve(graph), Throws.ArgumentException.With.Message.Contains("713"));
-        Assert.That(pipe.InletFlow.State, Is.SameAs(before));
+        Assert.That(pipe.InletFlow, Is.EqualTo(before));
+        Assert.That(pipe.InletFlow.PropertiesModel, Is.SameAs(before.PropertiesModel));
     }
 
     [Test]
-    public void FailureRestoresBoundFlowsWithEmptyCaches()
+    public void FailureRestoresBoundFlows()
     {
         var outlet = ConsumerModel.FromMassFlowRate(2, 1e5);
         var (graph, pipe) = Connect(outlet);
         var before = (outlet.CalcFlow, pipe.InletFlow, pipe.OutletFlow);
-        var state = pipe.InletFlow.State;
 
         Assert.Throws<InvalidOperationException>(() => new HydraulicSolver().Solve(graph));
 
         Assert.That((outlet.CalcFlow, pipe.InletFlow, pipe.OutletFlow), Is.EqualTo(before));
-        Assert.That(pipe.InletFlow.State, Is.Not.SameAs(state));
         Assert.That(pipe.InletFlow.State.Density, Is.EqualTo(850).Within(1e-9));
     }
 
@@ -115,7 +115,7 @@ public class MassFlowTests
         Assert.That(compressible.StateAt(2 * Pin).Density, Is.EqualTo(850.85).Within(1e-9));
         Assert.That(compressible.State.Density, Is.EqualTo(850).Within(1e-9));
         Assert.That(warmer.State.SpecificEnthalpy - state.SpecificEnthalpy, Is.EqualTo(2000).Within(1e-9));
-        Assert.That(bound.State, Is.SameAs(state));
+        Assert.That(bound.State.Density, Is.EqualTo(state.Density));
     }
 
     [Test]

@@ -8,7 +8,7 @@ using HydroNet.Solvers.Network;
 namespace HydroNet.Solvers.Dynamic;
 
 /// <summary>
-/// Значения и привязки расчётных состояний графа без кешей свойств среды, а также стационарные профили
+/// Значения и привязки расчётных состояний графа, а также стационарные профили
 /// описаний труб <see cref="IPipeArc"/> и дуг <see cref="ISegmentedArc"/> (или их отсутствие).
 /// </summary>
 /// <remarks>
@@ -28,13 +28,13 @@ internal sealed class GraphSnapshot
         _includeWaveSources = includeWaveSources;
         _nodes = new Flow[graph.Nodes.Count];
         for (int i = 0; i < _nodes.Length; i++)
-            _nodes[i] = NodeModel(graph, i).CalcFlow.Copy();
+            _nodes[i] = NodeModel(graph, i).CalcFlow;
 
         _arcs = new (Flow, Flow)[graph.Arcs.Count];
         for (int i = 0; i < _arcs.Length; i++)
         {
             var model = ArcModel(graph, i);
-            _arcs[i] = (model.InletFlow.Copy(), model.OutletFlow.Copy());
+            _arcs[i] = (model.InletFlow, model.OutletFlow);
         }
 
         _restoreProfiles = new Action?[graph.Arcs.Count];
@@ -56,8 +56,7 @@ internal sealed class GraphSnapshot
     /// <see cref="Capture"/>. Профили снимаются у тех же дуг, что тогда.
     /// </summary>
     /// <remarks>
-    /// Состояния хранятся как значения с общей привязкой к модели среды; <see cref="Restore"/> отдаёт моделям копии
-    /// без кеша свойств, как и после <see cref="Capture"/>. Время O(N + M + S), память — только на профили.
+    /// Состояния хранятся как значения с привязкой к модели среды. Время O(N + M + S), память — только на профили.
     /// </remarks>
     public void Recapture(Graph graph)
     {
@@ -100,12 +99,12 @@ internal sealed class GraphSnapshot
     public void Restore(Graph graph)
     {
         for (int i = 0; i < _nodes.Length; i++)
-            graph.Nodes[i].Model!.CalcFlow = _nodes[i].Copy();
+            graph.Nodes[i].Model!.CalcFlow = _nodes[i];
         for (int i = 0; i < _arcs.Length; i++)
         {
             var model = graph.Arcs[i].Model!;
-            model.InletFlow = _arcs[i].Inlet.Copy();
-            model.OutletFlow = _arcs[i].Outlet.Copy();
+            model.InletFlow = _arcs[i].Inlet;
+            model.OutletFlow = _arcs[i].Outlet;
             _restoreProfiles[i]?.Invoke();
         }
     }

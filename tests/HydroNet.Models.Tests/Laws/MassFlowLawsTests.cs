@@ -41,12 +41,12 @@ public class MassFlowLawsTests
         const double pin = 1.2e6, pout = 0.8e6;
         ArcParameters Evaluate(double p1, double p2, double mass)
         {
-            var oil = Properties.CreateState(Mix, (p1 + p2) / 2, 293.15);
+            var oil = Properties.EvaluateProperties(Mix, (p1 + p2) / 2, 293.15);
             return law switch
             {
                 "Pipe" => MassFlowLaws.Pipe(p1 - p2, mass, oil, 0.1, 20_000, 0.0001, 12, 1.15),
-                "Valve" => MassFlowLaws.Valve(p1 - p2, mass, oil, 0.1, 100),
-                "Pump" => MassFlowLaws.Pump(p1 - p2, mass, oil, 0.8, [120, -0.5, -0.003]),
+                "Valve" => MassFlowLaws.Valve(p1 - p2, mass, oil.Density, 0.1, 100),
+                "Pump" => MassFlowLaws.Pump(p1 - p2, mass, oil.Density, 0.8, [120, -0.5, -0.003]),
                 _ => throw new ArgumentOutOfRangeException(nameof(law))
             };
         }
@@ -65,7 +65,7 @@ public class MassFlowLawsTests
     [Test]
     public void LaminarFrictionDependsOnViscosityAndNotOnDensityAtFixedMassFlow()
     {
-        var oil = Properties.CreateState(Mix, 1e6, 293.15);
+        var oil = Properties.EvaluateProperties(Mix, 1e6, 293.15);
         var pipe = MassFlowLaws.Pipe(0, 2.25, oil, 0.1, 20_000, 0.0001, 0, 1.15);
         // Закон Пуазёйля при заданном G. Разные модули упругости дают ν′/ν = 2,5·10⁻¹⁰ Па⁻¹.
         var slope = -128 * 33.75e-6 * 20_000 * 1.15 / (Math.PI * Math.Pow(0.1, 4));
@@ -84,7 +84,7 @@ public class MassFlowLawsTests
     [TestCase(2.25)]
     public void PipeIsPoiseuilleDownToZeroFlow(double g)
     {
-        var oil = Properties.CreateState(Mix, 1e6, 293.15);
+        var oil = Properties.EvaluateProperties(Mix, 1e6, 293.15);
         var pipe = MassFlowLaws.Pipe(0, g, oil, 0.1, 20_000, 0.0001, 0, 1.15);
         var slope = -128 * 33.75e-6 * 20_000 * 1.15 / (Math.PI * Math.Pow(0.1, 4));
         Assert.That(pipe.Factor, Is.EqualTo(slope * g).Within(1e-8));
@@ -94,10 +94,10 @@ public class MassFlowLawsTests
     [Test]
     public void PressureChangesUseWorkingFlowAndScaledPumpHead()
     {
-        var oil = Properties.CreateState(Mix, 1e6, 293.15);
+        var oil = Properties.EvaluateProperties(Mix, 1e6, 293.15);
         var mass = 850 * Math.PI * 0.1 * 0.1 / 4 * 2; // u = 2 м/с
-        var valve = MassFlowLaws.Valve(1000, -mass, oil, 0.1, 3);
-        var pump = MassFlowLaws.Pump(1000, 6.8, oil, 0.8, [120, -0.5]); // Q/s = 36 м³/ч
+        var valve = MassFlowLaws.Valve(1000, -mass, oil.Density, 0.1, 3);
+        var pump = MassFlowLaws.Pump(1000, 6.8, oil.Density, 0.8, [120, -0.5]); // Q/s = 36 м³/ч
         Assert.That(valve.Factor, Is.EqualTo(6100).Within(SmoothedLaws.Smoothing + 1e-9));
         Assert.That(pump.Factor, Is.EqualTo(1000 + 850 * 9.81 * 0.64 * 102).Within(1e-9));
     }
@@ -118,19 +118,19 @@ public class MassFlowLawsTests
             previous = loss;
         }
 
-        static double ValveLoss(double g) => -MassFlowLaws.Valve(0, g, ReferenceOil, 0.1, 3).Factor;
+        static double ValveLoss(double g) => -MassFlowLaws.Valve(0, g, ReferenceOil.Density, 0.1, 3).Factor;
     }
 
     [Test]
     public void ValveSlopeAtZeroFlowIsFinite()
     {
         var k = SmoothedLaws.ValveCoefficient(3, 0.1, 850);
-        var valve = MassFlowLaws.Valve(0, 0, ReferenceOil, 0.1, 3);
+        var valve = MassFlowLaws.Valve(0, 0, ReferenceOil.Density, 0.1, 3);
         Assert.That(valve.Factor, Is.Zero);
         Assert.That(valve.FlowRateDerivative, Is.EqualTo(-Math.Sqrt(2 * k * SmoothedLaws.Smoothing)).Within(1e-12));
     }
 
-    private static IFluidState ReferenceOil => Properties.CreateState(Mix, 1e6, 293.15);
+    private static FluidProperties ReferenceOil => Properties.EvaluateProperties(Mix, 1e6, 293.15);
 
     // Re ≈ 440·|G| here: zero, below the cut-off |Re| = 1, laminar, Dunlop transition and Isaev turbulence, both ways.
     [TestCase(0.0)]
@@ -145,7 +145,7 @@ public class MassFlowLawsTests
     [TestCase(450.0)]
     public void FrozenFrictionEqualsPipeLawBitwise(double g)
     {
-        var oil = Properties.CreateState(Mix, 1e6, 293.15);
+        var oil = Properties.EvaluateProperties(Mix, 1e6, 293.15);
         var friction = new FrozenPipeFriction(oil, 0.1, 250, 0.0001, 12, 1.15);
         var (residual, slope) = friction.At(g);
         var law = MassFlowLaws.Pipe(0, g, oil, 0.1, 250, 0.0001, 12, 1.15);

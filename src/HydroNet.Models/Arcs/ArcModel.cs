@@ -19,10 +19,10 @@ public abstract class ArcModel : IArcModel
     public long Id { get; }
 
     /// <inheritdoc/>
-    public Flow InletFlow { get; set => field = value.Copy(); }
+    public Flow InletFlow { get; set; }
 
     /// <inheritdoc/>
-    public Flow OutletFlow { get; set => field = value.Copy(); }
+    public Flow OutletFlow { get; set; }
 
     /// <inheritdoc/>
     public virtual bool PreservesFluid => true;
@@ -47,6 +47,29 @@ public abstract class ArcModel : IArcModel
 
     /// <summary>Свойства среды входа при среднем абсолютном давлении концов дуги.</summary>
     protected IFluidState MeanState => StateAt(InletFlow.Pressure, OutletFlow.Pressure);
+
+    /// <summary>Плотность <see cref="StateAt"/> без объекта состояния и без вычисления вязкости.</summary>
+    /// <param name="inletPressure">Абсолютное давление первой точки, Па.</param>
+    /// <param name="outletPressure">Абсолютное давление второй точки, Па.</param>
+    protected FluidDensity DensityAt(double inletPressure, double outletPressure)
+    {
+        var pressure = inletPressure * 0.5 + outletPressure * 0.5;
+        return pressure < MinPropertyPressure
+            ? InletFlow.DensityAt(MinPropertyPressure) with { PressureDerivative = 0 }
+            : InletFlow.DensityAt(pressure);
+    }
+
+    /// <summary>Плотность и вязкость <see cref="StateAt"/> без объекта состояния.</summary>
+    /// <param name="inletPressure">Абсолютное давление первой точки, Па.</param>
+    /// <param name="outletPressure">Абсолютное давление второй точки, Па.</param>
+    protected FluidProperties PropertiesAt(double inletPressure, double outletPressure)
+    {
+        var pressure = inletPressure * 0.5 + outletPressure * 0.5;
+        return pressure < MinPropertyPressure
+            ? new FluidProperties(DensityAt(inletPressure, outletPressure),
+                InletFlow.PropertiesAt(MinPropertyPressure).KinematicViscosity, 0)
+            : InletFlow.PropertiesAt(pressure);
+    }
 
     // Created only for iterates below the property floor. The derivatives must match the frozen properties: at a loss
     // comparable with the bulk modulus the leftover ones keep Newton from converging.

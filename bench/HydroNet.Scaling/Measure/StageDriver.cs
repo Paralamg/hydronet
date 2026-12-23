@@ -25,6 +25,7 @@ public sealed class StageDriver
     private readonly ITwoPortArc[] _ports;
     private readonly WaveTransport? _transport;
     private readonly bool _hasWaves;
+    private readonly int _maxDegree;
     private readonly Graph _graph;
     private readonly WaveTwoPort[] _waves;
     private readonly IRestorableArc[] _restorables;
@@ -42,6 +43,7 @@ public sealed class StageDriver
     {
         ArgumentNullException.ThrowIfNull(options);
         _hydraulic = hydraulic;
+        _maxDegree = options.MaxDegreeOfParallelism;
         var setup = DynamicSetup.Build(graph, options, hydraulic,
             maxWaveSpeed => WaveTimeStep.Choose(maxWaveSpeed, options.MaxSegmentLength).TimeStep);
         _network = setup.Network;
@@ -125,7 +127,7 @@ public sealed class StageDriver
             var b = Stopwatch.GetTimestamp();
             _preparation.BeginStep(inner, token);
             var c = Stopwatch.GetTimestamp();
-            _hydraulic.Solve(_network, options, token, dynamicStep: true);
+            _hydraulic.Solve(_network, options, token, dynamicStep: true, maxDegree: _maxDegree);
             var d = Stopwatch.GetTimestamp();
             foreach (var port in _ports)
                 port.CompleteStep();

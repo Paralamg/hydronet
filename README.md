@@ -96,6 +96,20 @@ Both end mass flow rates are positive from the start of the arc to its end, in k
 
 The model uses sharp fronts, a fixed grid during stepping, and one frozen wave speed per pipe. This stage omits dispersion, heat exchange, arrival forecasts, and check valves.
 
+### Performance
+
+`Flow.State` creates a new state on every read and evaluates its properties again: keep it in a local variable when you need several of them. Hydraulic iterations use `Flow.DensityAt` and `Flow.PropertiesAt`, which allocate nothing for a single oil with the standard model. A custom `IFluidPropertiesModel` works without changes, but creates a state per evaluation until it implements `EvaluateDensity` and `EvaluateProperties`.
+
+`WaveOptions.MaxDegreeOfParallelism` limits the wave pipe preparation, the batch updates and, during a step, the factorization of independent blocks in the linear solver. With 0, the default, large networks factorize blocks in parallel automatically. With 1 the whole step runs on the calling thread and is slower on large networks.
+
+The library does not configure the garbage collector. For large networks the host application may turn off background collection, which reduces the number of short pauses at the cost of longer full collections:
+
+```xml
+<PropertyGroup>
+  <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+</PropertyGroup>
+```
+
 ### Scaling bench
 
 `bench/HydroNet.Scaling` measures how solver time grows with network size. It generates two families: a conditional Druzhba system (four truncation levels, 50 pumping stations at the top level) and a synthetic network with branches and rings (scale `s`, doubling the size). Every point runs in its own process, three repeats, within 15 minutes per point and 3 hours per run.
@@ -175,6 +189,20 @@ solver.Step(1);
 Оба массовых расхода на концах дуги положительны от начала к концу, в кг/с. Расход поставщика положителен при подаче в сеть. Если нефть выходила через конец трубы, её состав за последний внутренний шаг записан в `OutletFlow`, если через начало — в `InletFlow`. Этот состав может объединять несколько партий и отличаться от состава нефти, оставшейся в крайней ячейке. Снимок `GetBatchProfile(7)` показывает текущее содержимое трубы с координатами границ в метрах от начала. Стоимость построения снимка пропорциональна числу ячеек и партий. `HydraulicMass` показывает гидравлический запас в кг, `RelativeMassError` — относительное расхождение запасов, `WaveSpeedWarnings` — предупреждения об отклонении скорости волны.
 
 Модель использует резкий фронт, неизменную при пошаговом расчёте сетку и одну замороженную скорость волны на трубу. Дисперсия, теплообмен, прогноз прихода фронта и обратные клапаны выходят за рамки этапа.
+
+### Производительность
+
+`Flow.State` при каждом обращении создаёт новое состояние и заново вычисляет свойства: если нужно несколько свойств, сохраните состояние в локальной переменной. Гидравлические итерации используют `Flow.DensityAt` и `Flow.PropertiesAt`: для одной нефти со штатной моделью они не выделяют память. Пользовательская `IFluidPropertiesModel` работает без изменений, но создаёт состояние при каждом вычислении, пока не реализует `EvaluateDensity` и `EvaluateProperties`.
+
+`WaveOptions.MaxDegreeOfParallelism` ограничивает подготовку волновых труб, обновление партий и факторизацию независимых блоков линейным решателем на шаге. При 0 (по умолчанию) в больших сетях блоки факторизуются параллельно автоматически. При 1 весь шаг выполняется в вызывающем потоке, и большие сети считаются медленнее.
+
+Библиотека не настраивает сборщик мусора. Для больших сетей приложение может отключить фоновую сборку: коротких пауз станет меньше, но полные сборки будут длиннее:
+
+```xml
+<PropertyGroup>
+  <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+</PropertyGroup>
+```
 
 ### Стенд масштабирования
 

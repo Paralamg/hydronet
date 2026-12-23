@@ -11,13 +11,13 @@ public class BoxSegmentTests
     private static readonly OilPassport Oil = new(1, 1, 850, 1e6, 1.5e9,
         new ViscosityData.Constant(1e-5), 2000, 260, 100);
     private static readonly OilPropertiesModel Properties = new([Oil]);
-    private static readonly IFluidState State = Properties.CreateState(new OilMixture([(Oil, 1)]), 3e6, 293.15);
+    private static readonly FluidProperties Fluid = Properties.EvaluateProperties(new OilMixture([(Oil, 1)]), 3e6, 293.15);
 
     private const double Diameter = 0.5, WaveSpeed = 1100;
     private static readonly double Area = Math.PI * Diameter * Diameter / 4;
 
     private static BoxSegment Segment(double length, double heightDifference = 0) =>
-        new(length, Area, WaveSpeed, State, Diameter, 1e-4, heightDifference, 1);
+        new(length, Area, WaveSpeed, Fluid, Diameter, 1e-4, heightDifference, 1);
 
     private static double Apply(BoxRow row, double p1, double m1, double p2, double m2) =>
         row.InletPressure * p1 + row.InletFlow * m1 + row.OutletPressure * p2 + row.OutletFlow * m2 - row.Rhs;
@@ -28,7 +28,7 @@ public class BoxSegmentTests
     public void SteadyLayerSatisfiesBothRows(double flow, double heightDifference)
     {
         const double length = 300, p1 = 3e6;
-        var law = MassFlowLaws.Pipe(0, flow, State, Diameter, length, 1e-4, heightDifference, 1);
+        var law = MassFlowLaws.Pipe(0, flow, Fluid, Diameter, length, 1e-4, heightDifference, 1);
         var p2 = p1 + law.Factor;
         var segment = Segment(length, heightDifference);
 
