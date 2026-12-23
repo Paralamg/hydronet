@@ -137,6 +137,12 @@ public sealed class HydraulicSolver
     private int[] _largestArc = [];
 
     /// <summary>
+    /// Множители обратных производных арок с законом текущей итерации из (0, 1] (<see cref="LimitStiffness"/>);
+    /// 1 — ограничение жёсткости арку не затронуло.
+    /// </summary>
+    private double[] _stiffnessScales = [];
+
+    /// <summary>
     /// Решает стационарную гидравлическую задачу методом глобального градиента и записывает результат в модели графа.
     /// </summary>
     /// <param name="graph">Граф с расчётными моделями узлов и дуг.</param>
@@ -530,8 +536,8 @@ public sealed class HydraulicSolver
     /// <remarks>
     /// Обратная производная 1/F_G выбирается так же, как прежде в обратном якобиане: дуга между заданными
     /// давлениями с нулевой невязкой поправки не получает, а около нулевого расхода используется секущая
-    /// <see cref="LawBranch.ZeroFlowSlope"/>. Затем вклад каждой арки с законом в строки её свободных узлов
-    /// ограничивается <see cref="MaxStiffnessRatio"/> относительно остальных арок узла. Затраты O(M) на итерацию.
+    /// <see cref="LawBranch.ZeroFlowSlope"/>. Затем жёсткость арок с почти нулевым расходом ограничивается
+    /// (<see cref="LimitStiffness"/>). Затраты O(M) на итерацию.
     /// </remarks>
     private void LinearizeLaws(HydraulicOptions options)
     {
@@ -540,39 +546,144 @@ public sealed class HydraulicSolver
             if (Arcs[index] is LawBranch arc)
                 inverse[index] = InverseFlowDerivative(index, arc, _laws[index], options);
 
-        CollectStiffness();
+        LimitStiffness();
         for (var index = 0; index < ArcsCount; index++)
-        {
-            if (Arcs[index] is not LawBranch arc)
-                continue;
-
-            var law = _laws[index];
-            _ports[index] = LinearizeLaw(_inletFlows[index], law, inverse[index] * StiffnessScale(arc, index, law));
-        }
+            if (Arcs[index] is LawBranch)
+                _ports[index] = LinearizeLaw(_inletFlows[index], _laws[index], inverse[index] * _stiffnessScales[index]);
     }
 
     /// <summary>
-    /// Наибольшее отношение диагонального вклада арки с законом в строку свободного узла к сумме вкладов остальных
-    /// арок этого узла в линеаризации Ньютона.
+    /// Наибольшее отношение диагонального вклада арки с законом и почти нулевым расходом в строку свободного узла к
+    /// сумме вкладов остальных арок этого узла в линеаризации Ньютона (<see cref="LimitStiffness"/>).
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Производная квадратичного закона (задвижка, насос) по расходу около нуля почти нулевая, и проводимость
-    /// 1/|F_G| такой арки неограниченно растёт. Если узел арки связан с остальной сетью слабее (конец волновой трубы,
-    /// длинная труба), строки её узлов становятся почти линейно зависимыми и <see cref="SparseBlockSolver"/>
-    /// отвергает матрицу. Ограничение уменьшает только наклон линеаризации, а не невязку закона: решение по-прежнему
-    /// удовлетворяет точному закону, поправка расхода арки лишь недорелаксирована, и в цепочке с более мягким
-    /// соседом её ошибка убывает за итерацию примерно в <see cref="MaxStiffnessRatio"/> раз. При обычных расходах
-    /// ограничение не действует.
+    /// 1/|F_G| такой арки неограниченно растёт: при расходах 1e-7…1e-4 кг/с она в 1e10–1e12 раз больше, чем у конца
+    /// волновой трубы или длинной трубы рядом. Строки узлов такой арки становятся почти линейно зависимыми, и
+    /// <see cref="SparseBlockSolver"/> отвергает матрицу (оценка числа обусловленности больше 1e12). Отношение 1e4
+    /// оставляет на множитель обусловленности остальной сети восемь порядков до этого предела.
+    /// </para>
+    /// <para>
+    /// Подбор: холодный стационар Synthetic с нулевой затравкой и задвижками на перемычках (40 зёрен, масштабы 1 и 2)
+    /// без ограничения отказывает в 5/40 и 8/40 зёрен: задвижки перемычек на промежуточных итерациях несут
+    /// 0,05…0,9 кг/с и жёстче соседних труб в 1e5–1e6 раз (цепочка труба—задвижка—труба). При границе 1e6 и 1e7
+    /// отказов столько же, при 1e5, 1e4 и 1e3 — ни одного; 1e4 взято с запасом в порядок.
+    /// </para>
+    /// <para>
+    /// Ограничение уменьшает только наклон линеаризации, а не невязку закона: решение по-прежнему удовлетворяет
+    /// точному закону, поправка расхода арки лишь недорелаксирована, и в цепочке с более мягким соседом её ошибка
+    /// убывает за итерацию примерно в <see cref="MaxStiffnessRatio"/> раз. Поэтому оно действует только около
+    /// нулевого расхода (<see cref="NearZeroFlowFraction"/>): у открытой задвижки рядом с концом волновой трубы
+    /// при обычном расходе отношение тоже бывает 1e4 и больше (1e4 при 650 кг/с у задвижки 1,2 м, растёт обратно
+    /// расходу), и ограничение там удваивало число итераций шага.
+    /// </para>
     /// </remarks>
     internal const double MaxStiffnessRatio = 1e4;
 
     /// <summary>
-    /// Собирает по свободным узлам наибольший диагональный вклад арки, её индекс и сумму остальных вкладов в
-    /// текущей итерации; у арок с законом — по <see cref="_inverseDerivatives"/> до ограничения.
+    /// Доля наибольшего модуля расхода арок текущей итерации, до которой расход арки с законом считается почти
+    /// нулевым для <see cref="LimitStiffness"/>.
     /// </summary>
     /// <remarks>
-    /// Сумма остальных вкладов копится без наибольшего, поэтому не теряет разрядов, если наибольший вклад на много
-    /// порядков больше. Петли не учитываются. Затраты O(M) без выделения памяти.
+    /// Масштаб берётся от сети, а не от <see cref="HydraulicOptions.FlowRateAccuracy"/>: задвижки перемычек
+    /// Synthetic, которым нужно ограничение, несут на промежуточных итерациях холодного старта до 0,05…0,9 кг/с —
+    /// на шесть-восемь порядков больше допуска, но в 1e-4…1e-3 от магистральных расходов. Порог от допуска
+    /// проходит прогон 40 зёрен только с 1 кг/с (1e8 допусков), что уже обычный малый расход. По доле: 1e-5 даёт
+    /// те же отказы, что и без ограничения, 1e-4…1e-1 — ни одного; 1e-3 взято с запасом в порядок. Обычный режим
+    /// ограничение не затрагивает: в нём расходы задвижек сравнимы с магистральными, и итерации и поля совпадают
+    /// с расчётом без ограничения побитно.
+    /// </remarks>
+    internal const double NearZeroFlowFraction = 1e-3;
+
+    /// <summary>Наибольшее число проходов <see cref="LimitStiffness"/> за итерацию.</summary>
+    private const int MaxStiffnessPasses = 8;
+
+    /// <summary>
+    /// Вычисляет множители <see cref="_stiffnessScales"/>: вклад арки с законом и почти нулевым расходом в строку
+    /// свободного узла, где он наибольший, не больше <see cref="MaxStiffnessRatio"/>, умноженного на сумму вкладов
+    /// остальных арок этого узла.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Арка считается с почти нулевым расходом, если |G| ≤ <see cref="NearZeroFlowFraction"/>·max|G| по аркам
+    /// текущей итерации (если все расходы нулевые, почти нулевые все арки). Если таких арок нет, проходов нет и
+    /// все множители равны 1, так что обычный режим считается так же, как без ограничения.
+    /// </para>
+    /// <para>
+    /// Первый проход сравнивает вклады до ограничения. В цепочке из трёх и более жёстких арок средняя арка граничит
+    /// только с такими же жёсткими, её отношение к соседям около 1, и первый проход её не трогает, хотя цепочка в
+    /// целом на много порядков жёстче мягких соседей и матрица вырождена. Поэтому проходы повторяются с уже ограниченными вкладами, и
+    /// ограниченная арка входит в сумму остальных вкладов узла не своим вкладом, а им, делённым на
+    /// <see cref="MaxStiffnessRatio"/>, — мягкой опорой, к которой её ограничили. Так граница с концов кластера
+    /// передаётся внутрь на одну арку за проход, а не растёт в 1e4 раз на каждую. Проходы кончаются, когда ни один
+    /// множитель не уменьшился, но не больше <see cref="MaxStiffnessPasses"/>: в более длинной цепочке середина
+    /// остаётся неограниченной. Затраты O(M) на проход без выделения памяти.
+    /// </para>
+    /// </remarks>
+    private void LimitStiffness()
+    {
+        var scales = _stiffnessScales;
+        Array.Fill(scales, 1.0);
+        var largestFlow = 0.0;
+        for (var index = 0; index < ArcsCount; index++)
+            largestFlow = Math.Max(largestFlow, Math.Abs(_inletFlows[index]));
+
+        var nearZero = NearZeroFlowFraction * largestFlow;
+        var candidates = false;
+        for (var index = 0; index < ArcsCount && !candidates; index++)
+            candidates = Arcs[index] is LawBranch && Math.Abs(_inletFlows[index]) <= nearZero;
+        if (!candidates)
+            return;
+
+        for (var pass = 0; pass < MaxStiffnessPasses; pass++)
+        {
+            CollectStiffness();
+            var limited = false;
+            for (var index = 0; index < ArcsCount; index++)
+            {
+                var arc = Arcs[index];
+                if (arc is not LawBranch || arc.Start == arc.End || Math.Abs(_inletFlows[index]) > nearZero)
+                    continue;
+
+                var law = _laws[index];
+                var inverse = Math.Abs(_inverseDerivatives[index]) * scales[index];
+                var scale = Math.Min(Scale(arc.Start, inverse * Math.Abs(law.InletPressureDerivative), index),
+                    Scale(arc.End, inverse * Math.Abs(law.OutletPressureDerivative), index));
+                if (scale < 1)
+                {
+                    if (Diagnostics.Enabled && scales[index] == 1)
+                        Diagnostics.LimitedArcs++;
+                    scales[index] *= scale;
+                    limited = true;
+                }
+            }
+
+            if (!limited)
+                return;
+        }
+
+        // Only the largest contribution of a node can exceed the rest; a node with nothing else is not limited.
+        double Scale(int node, double own, int index)
+        {
+            if (_knownFlowRows[node] < 0 || own == 0 || _largestArc[node] != index)
+                return 1;
+
+            var rest = _restStiffness[node];
+            return rest > 0 && own > MaxStiffnessRatio * rest ? MaxStiffnessRatio * rest / own : 1;
+        }
+    }
+
+    /// <summary>
+    /// Собирает по свободным узлам наибольший диагональный вклад арки, её индекс и сумму остальных вкладов в
+    /// текущей итерации; у арок с законом — по <see cref="_inverseDerivatives"/> с множителями
+    /// <see cref="_stiffnessScales"/>.
+    /// </summary>
+    /// <remarks>
+    /// Ограниченная арка (множитель меньше 1) входит в сумму остальных вкладов своим вкладом, делённым на
+    /// <see cref="MaxStiffnessRatio"/> (<see cref="LimitStiffness"/>). Сумма остальных вкладов копится без
+    /// наибольшего, поэтому не теряет разрядов, если наибольший вклад на много порядков больше. Петли не
+    /// учитываются. Затраты O(M) без выделения памяти.
     /// </remarks>
     private void CollectStiffness()
     {
@@ -586,7 +697,7 @@ public sealed class HydraulicSolver
 
             if (arc is LawBranch)
             {
-                var (law, inverse) = (_laws[index], Math.Abs(_inverseDerivatives[index]));
+                var (law, inverse) = (_laws[index], Math.Abs(_inverseDerivatives[index]) * _stiffnessScales[index]);
                 AddStiffness(arc.Start, index, inverse * Math.Abs(law.InletPressureDerivative));
                 AddStiffness(arc.End, index, inverse * Math.Abs(law.OutletPressureDerivative));
             }
@@ -605,39 +716,19 @@ public sealed class HydraulicSolver
 
         if (value > _largestStiffness[node])
         {
-            _restStiffness[node] += _largestStiffness[node];
+            if (_largestStiffness[node] > 0)
+                _restStiffness[node] += RestContribution(_largestArc[node], _largestStiffness[node]);
             (_largestStiffness[node], _largestArc[node]) = (value, arc);
         }
         else
         {
-            _restStiffness[node] += value;
+            _restStiffness[node] += RestContribution(arc, value);
         }
     }
 
-    /// <summary>
-    /// Множитель обратной производной арки с законом, при котором её вклад в строку каждого свободного конца не
-    /// больше <see cref="MaxStiffnessRatio"/>, умноженного на сумму вкладов остальных арок этого конца.
-    /// </summary>
-    /// <returns>Число из (0, 1]; 1, если ограничение не действует.</returns>
-    private double StiffnessScale(LawBranch arc, int index, ArcParameters law)
-    {
-        if (arc.Start == arc.End)
-            return 1;
-
-        var inverse = Math.Abs(_inverseDerivatives[index]);
-        return Math.Min(Scale(arc.Start, inverse * Math.Abs(law.InletPressureDerivative)),
-            Scale(arc.End, inverse * Math.Abs(law.OutletPressureDerivative)));
-
-        // Only the largest contribution of a node can exceed the rest; a node with nothing else is not limited.
-        double Scale(int node, double own)
-        {
-            if (_knownFlowRows[node] < 0 || own == 0 || _largestArc[node] != index)
-                return 1;
-
-            var rest = _restStiffness[node];
-            return rest > 0 ? Math.Min(1, MaxStiffnessRatio * rest / own) : 1;
-        }
-    }
+    // A limited arc stands in the sum of the rest for the soft support it was limited to.
+    private double RestContribution(int arc, double value) =>
+        _stiffnessScales[arc] < 1 ? value / MaxStiffnessRatio : value;
 
     /// <summary>Адаптер закона дуги: ĝ = G − F/F_G и Y = −[F_нач, F_кон]/F_G для обоих концов.</summary>
     /// <param name="flow">Текущий расход дуги G, кг/с.</param>
@@ -1019,6 +1110,7 @@ public sealed class HydraulicSolver
         _laws = new ArcParameters[ArcsCount];
         _ports = new PortLinearization[ArcsCount];
         _inverseDerivatives = new double[ArcsCount];
+        _stiffnessScales = new double[ArcsCount];
     }
 
     /// <summary>
