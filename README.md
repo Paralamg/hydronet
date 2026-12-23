@@ -96,6 +96,16 @@ Both end mass flow rates are positive from the start of the arc to its end, in k
 
 The model uses sharp fronts, a fixed grid during stepping, and one frozen wave speed per pipe. This stage omits dispersion, heat exchange, arrival forecasts, and check valves.
 
+### Scaling bench
+
+`bench/HydroNet.Scaling` measures how solver time grows with network size. It generates two families: a conditional Druzhba system (four truncation levels, 50 pumping stations at the top level) and a synthetic network with branches and rings (scale `s`, doubling the size). Every point runs in its own process, three repeats, within 15 minutes per point and 3 hours per run.
+
+```bash
+dotnet run -c Release --project bench/HydroNet.Scaling -- all --out <dir>
+```
+
+Series: `druzhba`, `synthetic`, `grid` (cell refinement), `batches` (with oil batches) and `threads`. Results go to `raw.csv`, `summary.csv` and `report.md` with log-log slopes per stage; `report --out <dir>` rebuilds the report from existing CSV, `check <druzhba|synthetic> <level|scale>` builds one network and solves it in steady state.
+
 ## Русский
 
 HydroNet — разрабатываемый на C# решатель для стационарных и нестационарных расчётов трубопроводных сетей. Давления в узлах и расходы определяются модифицированным методом глобального градиента (МГГ).
@@ -165,3 +175,13 @@ solver.Step(1);
 Оба массовых расхода на концах дуги положительны от начала к концу, в кг/с. Расход поставщика положителен при подаче в сеть. Если нефть выходила через конец трубы, её состав за последний внутренний шаг записан в `OutletFlow`, если через начало — в `InletFlow`. Этот состав может объединять несколько партий и отличаться от состава нефти, оставшейся в крайней ячейке. Снимок `GetBatchProfile(7)` показывает текущее содержимое трубы с координатами границ в метрах от начала. Стоимость построения снимка пропорциональна числу ячеек и партий. `HydraulicMass` показывает гидравлический запас в кг, `RelativeMassError` — относительное расхождение запасов, `WaveSpeedWarnings` — предупреждения об отклонении скорости волны.
 
 Модель использует резкий фронт, неизменную при пошаговом расчёте сетку и одну замороженную скорость волны на трубу. Дисперсия, теплообмен, прогноз прихода фронта и обратные клапаны выходят за рамки этапа.
+
+### Стенд масштабирования
+
+`bench/HydroNet.Scaling` измеряет, как время расчёта растёт с размером сети. Он строит два семейства: условную «Дружбу» (четыре уровня обрезки, 50 НПС на верхнем) и синтетическую сеть с ветвлениями и кольцами (масштаб `s`, удвоение размера). Каждая точка считается в отдельном процессе, три повтора, не дольше 15 минут на точку и 3 часов на прогон.
+
+```bash
+dotnet run -c Release --project bench/HydroNet.Scaling -- all --out <каталог>
+```
+
+Ряды: `druzhba`, `synthetic`, `grid` (мельчение ячеек), `batches` (с партиями нефти) и `threads`. Результаты пишутся в `raw.csv`, `summary.csv` и `report.md` с наклонами в логарифмических осях по стадиям; `report --out <каталог>` пересобирает отчёт из готовых CSV, `check <druzhba|synthetic> <уровень|масштаб>` строит одну сеть и решает стационар.
