@@ -26,6 +26,9 @@ public class MassFlowLawsTests
     [TestCase("Pipe", -6.75)]
     [TestCase("Pipe", 22.5)]
     [TestCase("Pipe", -22.5)]
+    [TestCase("Valve", 0.0)]
+    [TestCase("Valve", 1e-3)]
+    [TestCase("Valve", -1e-3)]
     [TestCase("Valve", 22.5)]
     [TestCase("Valve", -22.5)]
     [TestCase("Pump", 22.5)]
@@ -92,23 +95,39 @@ public class MassFlowLawsTests
         var mass = 850 * Math.PI * 0.1 * 0.1 / 4 * 2; // u = 2 м/с
         var valve = MassFlowLaws.Valve(1000, -mass, oil, 0.1, 3);
         var pump = MassFlowLaws.Pump(1000, 6.8, oil, 0.8, [120, -0.5]); // Q/s = 36 м³/ч
-        Assert.That(valve.Factor, Is.EqualTo(6100).Within(1e-9));
+        Assert.That(valve.Factor, Is.EqualTo(6100).Within(SmoothedLaws.Smoothing + 1e-9));
         Assert.That(pump.Factor, Is.EqualTo(1000 + 850 * 9.81 * 0.64 * 102).Within(1e-9));
     }
 
     [Test]
-    public void ZeroFlowHasExactZeroTangentsAndPositiveLossSecants()
+    public void ValveLawIsOddMonotoneAndWithinSmoothingPressure()
     {
-        var oil = Properties.CreateState(Mix, 1e6, 293.15);
-        ArcParameters Valve(double g) => MassFlowLaws.Valve(0, g, oil, 0.1, 3);
+        var k = SmoothedLaws.ValveCoefficient(3, 0.1, 850);
+        var previous = 0.0;
+        for (var power = -36; power <= 16; power++)
+        {
+            var g = Math.Pow(10, power / 4.0);
+            var loss = ValveLoss(g);
+            Assert.That(ValveLoss(-g), Is.EqualTo(-loss));
+            Assert.That(loss, Is.GreaterThan(previous));
+            Assert.That(loss - k * g * g,
+                Is.InRange(-1e-12 * k * g * g, SmoothedLaws.Smoothing + 1e-12 * k * g * g), $"G = {g}");
+            previous = loss;
+        }
 
-        Assert.That(Valve(0).FlowRateDerivative, Is.Zero);
-        Assert.That(Valve(0).Factor, Is.Zero);
-        const double step = 0.001;
-        var lossSlope = (Valve(0).Factor - Valve(step).Factor) / step;
-        Assert.That(lossSlope, Is.Positive);
-        Assert.That(Valve(step).FlowRateDerivative, Is.EqualTo(-2 * lossSlope).Within(1e-7));
+        static double ValveLoss(double g) => -MassFlowLaws.Valve(0, g, ReferenceOil, 0.1, 3).Factor;
     }
+
+    [Test]
+    public void ValveSlopeAtZeroFlowIsFinite()
+    {
+        var k = SmoothedLaws.ValveCoefficient(3, 0.1, 850);
+        var valve = MassFlowLaws.Valve(0, 0, ReferenceOil, 0.1, 3);
+        Assert.That(valve.Factor, Is.Zero);
+        Assert.That(valve.FlowRateDerivative, Is.EqualTo(-Math.Sqrt(2 * k * SmoothedLaws.Smoothing)).Within(1e-12));
+    }
+
+    private static IFluidState ReferenceOil => Properties.CreateState(Mix, 1e6, 293.15);
 
     // Re ≈ 440·|G| here: zero, below the cut-off |Re| = 1, laminar, Dunlop transition and Isaev turbulence, both ways.
     [TestCase(0.0)]

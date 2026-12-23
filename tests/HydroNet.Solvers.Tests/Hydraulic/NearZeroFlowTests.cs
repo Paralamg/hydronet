@@ -202,12 +202,9 @@ public class NearZeroFlowTests
         Assert.That(solver.CheckResiduals(graph, options), Is.True);
     }
 
-    // The stiffness limit changes only the Newton slope, never the law: a small real flow is still resolved exactly.
-    // The first valve is 1e6 times less resistive than the second, so its tangent conductance at the common flow exceeds
-    // the limit relative to the second one by two orders, and a drop of 2^-20 Pa (exact in double at 5 MPa) still drives
-    // the analytic flow.
+    // Two valves whose resistances differ by six orders share a drop far below the smoothing pressure of their laws.
     [Test]
-    public void StiffnessLimitKeepsSmallFlowExact()
+    public void SmallFlowThroughUnequalValvesFollowsSmoothedLaw()
     {
         const double lowXi = 1e-4, highXi = 100;
         var drop = Math.ScaleB(1.0, -20);
@@ -224,8 +221,14 @@ public class NearZeroFlowTests
         solver.Solve(graph, Tight);
 
         var density = Properties.CreateState(Mix, Pin, Temperature).Density;
-        var expected = density * Area * Math.Sqrt(2 * drop / (density * (lowXi + highXi)));
-        Assert.That(low.InletFlow.MassFlowRate, Is.EqualTo(expected).Within(1e-9 * expected));
+        var flow = low.InletFlow.MassFlowRate;
+        Assert.That(Loss(lowXi) + Loss(highXi), Is.EqualTo(drop).Within(1e-6 * drop));
+
+        double Loss(double xi)
+        {
+            var k = xi / (2 * density * Area * Area);
+            return Math.Sqrt(k) * flow * Math.Sqrt(k * flow * flow + 2 * 0.01);
+        }
     }
 
     /// <summary>Mass inflow minus outflow of the arc ends at node <paramref name="id"/>, kg/s.</summary>

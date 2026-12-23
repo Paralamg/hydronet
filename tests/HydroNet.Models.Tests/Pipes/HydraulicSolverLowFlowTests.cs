@@ -2,6 +2,7 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
 using HydroNet.Models.Pipes;
+using HydroNet.Models.Tests.Laws;
 using HydroNet.Network;
 using HydroNet.Solvers.Hydraulic;
 using NUnit.Framework;
@@ -15,7 +16,7 @@ public class HydraulicSolverLowFlowTests
     private const double SupplyPressure = 500_000;
 
     [Test]
-    public void SmallPressureDropAcrossTwoValvesStillDrivesMeasurableFlow()
+    public void SmallPressureDropFollowsSmoothedLaw()
     {
         var first = new ValveModel(4, 1, 0.03);
         var second = new ValveModel(5, 1, 0.03);
@@ -28,8 +29,8 @@ public class HydraulicSolverLowFlowTests
         Oil.Fill(graph);
         new HydraulicSolver().Solve(graph);
 
-        var expected = Math.PI / 4 * Math.Sqrt(drop / (850 * 0.03));
-        Assert.That(first.InletFlow.MassFlowRate, Is.EqualTo(850 * expected).Within(1e-8));
+        var expected = SmoothedLaws.ValveFlow(drop / 2, SmoothedLaws.ValveCoefficient(0.03, 1, 850));
+        Assert.That(first.InletFlow.MassFlowRate, Is.EqualTo(expected).Within(1e-6 * expected));
     }
 
     [TestCase(10_000)]
@@ -88,8 +89,8 @@ public class HydraulicSolverLowFlowTests
         new HydraulicSolver().Solve(graph);
 
         var actualDrop = SupplyPressure - outlet.Flow.Pressure;
-        var expected = Math.CopySign(Math.PI / 4 * Math.Sqrt(2 * Math.Abs(actualDrop) / (850 * 0.03)), drop);
-        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(850 * expected).Within(1e-8));
+        var expected = SmoothedLaws.ValveFlow(actualDrop, SmoothedLaws.ValveCoefficient(0.03, 1, 850));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(expected).Within(1e-8));
     }
 
     [TestCase(0, 0.1, 483464.3828295705)]
@@ -107,7 +108,7 @@ public class HydraulicSolverLowFlowTests
         Oil.Fill(graph);
         new HydraulicSolver().Solve(graph);
 
-        Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(expectedPressure).Within(1e-6));
+        Assert.That(outlet.CalcFlow.Pressure, Is.EqualTo(expectedPressure).Within(SmoothedLaws.Smoothing + 1e-6));
         Assert.That(valve.OutletFlow.MassFlowRate, Is.EqualTo(850 * demand).Within(1e-8));
     }
 
@@ -147,7 +148,8 @@ public class HydraulicSolverLowFlowTests
         new HydraulicSolver().Solve(graph);
 
         Assert.That(pipe.InletFlow.MassFlowRate, Is.Zero.Within(1e-9));
-        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(850 * 0.07776600617463815).Within(1e-8));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(
+            SmoothedLaws.ValveFlow(10_000, SmoothedLaws.ValveCoefficient(150, 0.5, 850))).Within(1e-8));
     }
 
     private static Graph Connect(IArcModel arc, INodeModel outlet, TestOil? oil = null)

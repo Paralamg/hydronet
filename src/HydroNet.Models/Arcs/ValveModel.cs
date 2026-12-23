@@ -6,9 +6,8 @@ using HydroNet.Models.Laws;
 namespace HydroNet.Models.Arcs;
 
 /// <summary>Стационарная модель задвижки с постоянным местным сопротивлением и режимом полного закрытия.</summary>
-public sealed class ValveModel : ArcModel, IHydraulicSolver, IZeroFlowLinearization, IClosableArc
+public sealed class ValveModel : ArcModel, IHydraulicSolver, IClosableArc
 {
-    private readonly double _area;
     private readonly double _diameter;
     private double _resistanceCoefficient;
 
@@ -22,7 +21,6 @@ public sealed class ValveModel : ArcModel, IHydraulicSolver, IZeroFlowLinearizat
         Guard.IsTrue(double.IsFinite(diameter) && diameter > 0, nameof(diameter));
         Guard.IsTrue(double.IsFinite(resistanceCoefficient) && resistanceCoefficient > 0, nameof(resistanceCoefficient));
 
-        _area = Math.PI * diameter * diameter / 4.0;
         _diameter = diameter;
         _resistanceCoefficient = resistanceCoefficient;
     }
@@ -46,14 +44,11 @@ public sealed class ValveModel : ArcModel, IHydraulicSolver, IZeroFlowLinearizat
     /// </remarks>
     public bool IsClosed { get; set; }
 
-    // Для потерь K·v|v| секущая проходит через начало и точку |v| = √(Δp/K).
-    double IZeroFlowLinearization.GetZeroFlowSlope(double pressureScale) =>
-        -Math.Sqrt(_resistanceCoefficient / (2 * MeanState.Density)) * Math.Sqrt(pressureScale) / _area;
-
     /// <summary>Вычисляет невязку перепада давления и её частные производные.</summary>
     /// <remarks>
-    /// Потери давления равны ξρv|v|/2. Расход берётся из <see cref="ArcModel.InletFlow"/>.
-    /// При нулевом расходе производная невязки по расходу равна нулю.
+    /// Потери давления равны ξρv|v|/2 и сглажены около нулевого расхода: превышение над этой формулой не больше
+    /// 0,01 Па, а производная невязки по расходу отрицательна при любом расходе. При перепаде меньше 0,01 Па расход
+    /// поэтому заметно меньше квадратичного. Расход берётся из <see cref="ArcModel.InletFlow"/>.
     /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// Задвижка закрыта (<see cref="IsClosed"/>): уравнения перепада давления у неё нет.

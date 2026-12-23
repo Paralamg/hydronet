@@ -92,15 +92,29 @@ internal static class MassFlowLaws
         return (residual, dynamicPressure, reTerm, flowDerivative);
     }
 
+    /// <summary>
+    /// Наибольшее отличие e сглаженных законов задвижки и насоса от квадратичных, Па на элемент.
+    /// </summary>
+    // A quadratic law has no slope at rest, so its Newton conductance 1/|F_G| is unbounded near zero flow and makes the
+    // nodal matrix singular next to soft arcs. 0.3 .. 1e-3 Pa keep the scaling bench regular, 1e-5 Pa does not.
+    internal const double SmoothingPressure = 0.01;
+
     /// <summary>Задвижка с диаметром прохода d в м и безразмерным коэффициентом сопротивления loss.</summary>
+    /// <remarks>
+    /// Потери √k·G·√(k·G² + 2e), k = ξ/(2ρA²): нечётны, строго растут и превышают k·G² не больше чем на
+    /// <see cref="SmoothingPressure"/>.
+    /// </remarks>
     internal static ArcParameters Valve(double dp, double g, IFluidState oil, double d, double loss)
     {
         var density = oil.Density;
         var area = Math.PI * d * d / 4;
-        var velocity = g / (density * area);
-        var pressureLoss = loss * density * velocity * Math.Abs(velocity) / 2;
-        var pressureDerivative = pressureLoss * oil.DensityPressureDerivative / density;
-        return Equation(dp - pressureLoss, pressureDerivative, -loss * Math.Abs(velocity) / area);
+        // u = √k·G, so that the loss is u·√(u² + 2e).
+        var rootCoefficient = Math.Sqrt(loss / (2 * density)) / area;
+        var u = rootCoefficient * g;
+        var root = Math.Sqrt(u * u + 2 * SmoothingPressure);
+        var slope = (u * u + SmoothingPressure) / root;
+        var pressureDerivative = u * slope * oil.DensityPressureDerivative / density;
+        return Equation(dp - u * root, pressureDerivative, -2 * rootCoefficient * slope);
     }
 
     /// <summary>
