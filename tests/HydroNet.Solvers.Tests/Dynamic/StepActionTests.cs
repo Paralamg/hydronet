@@ -19,6 +19,13 @@ public class StepActionTests
     private static readonly HydraulicOptions Failing = new() { PressureAccuracy = 1e-6, MaxIterations = 1 };
     private static readonly OilPassport Heavy = Oil with { Id = 2, Density = 900 };
 
+    /// <summary>Applies normally, but its inverse action throws.</summary>
+    private sealed record BrokenUndoAction(long ArcId, bool Throws = false) : ArcAction<PumpModel>(ArcId)
+    {
+        protected override IArcAction Apply(PumpModel model) =>
+            Throws ? throw new NotSupportedException("broken undo") : this with { Throws = true };
+    }
+
     /// <summary>
     /// Producer — wave pipe — valve with a parallel hook arc — wave pipe — pressure consumer; a pump feeds a separate
     /// consumer from the node before the valve. One step is already made.
@@ -127,6 +134,23 @@ public class StepActionTests
         Assert.That(line.State, Is.EqualTo(before));
         AssertSameSteps(line, control, 3);
         Assert.That(line.Valve.InletFlow.MassFlowRate, Is.Positive);
+    }
+
+    [Test]
+    public void BrokenUndoDoesNotStopStepRollback()
+    {
+        var (line, control) = (new Line(), new Line());
+        var before = line.State;
+
+        var error = Assert.Throws<AggregateException>(() => line.Solver.Step(1, [new SetOpeningAction(ValveId, 0),
+            new BrokenUndoAction(PumpId), new SetPressureAction(SourceId, Pin + 1e5)], Failing))!;
+
+        Assert.That(error.InnerExceptions.Select(e => e.GetType()),
+            Is.EqualTo(new[] { typeof(InvalidOperationException), typeof(NotSupportedException) }));
+        Assert.That(line.Valve.Opening, Is.EqualTo(1));
+        Assert.That(line.Source.Flow.Pressure, Is.EqualTo(Pin));
+        Assert.That(line.State, Is.EqualTo(before));
+        AssertSameSteps(line, control, 1);
     }
 
     [Test]

@@ -43,13 +43,22 @@ public static class GraphExtensions
     /// <remarks>
     /// <see cref="IArcAction"/> ищет дугу, <see cref="INodeAction"/> — узел с идентификатором
     /// <see cref="IModelAction.TargetId"/>. При ошибке уже применённые действия отменяются, затем исключение
-    /// передаётся дальше. Расчётное состояние не меняется. Затраты O(K) для K действий.
+    /// передаётся дальше. Ошибка одного обратного действия не останавливает отмену остальных. Расчётное состояние
+    /// не меняется. Затраты O(K) для K действий.
     /// </remarks>
     /// <exception cref="ArgumentNullException">Граф или список равен <see langword="null"/>.</exception>
     /// <exception cref="KeyNotFoundException">В графе нет узла или дуги с идентификатором действия.</exception>
     /// <exception cref="ArgumentException">
     /// Действие равно <see langword="null"/> или неизвестного вида, у объекта нет модели, модель другого типа
     /// или значение недопустимо.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// Действие вернуло <see langword="null"/> вместо обратного. Остальные действия отменены, а изменение, внесённое
+    /// этим действием, отменить нельзя.
+    /// </exception>
+    /// <exception cref="AggregateException">
+    /// При отмене часть обратных действий завершилась ошибкой, и их объекты могли остаться изменёнными. Первым идёт
+    /// исходное исключение, за ним — ошибки отмены.
     /// </exception>
     public static IReadOnlyList<IModelAction> Apply(this Graph graph, IReadOnlyList<IModelAction> actions)
     {
@@ -60,12 +69,13 @@ public static class GraphExtensions
         try
         {
             foreach (var action in actions)
-                undo.Add(ApplyOne(graph, action));
+                undo.Add(ApplyOne(graph, action) ?? throw new InvalidOperationException(
+                    $"Действие {action.GetType().Name} над объектом {action.TargetId} не вернуло обратное действие."));
         }
-        catch
+        catch (Exception error)
         {
-            for (var i = undo.Count - 1; i >= 0; i--)
-                ApplyOne(graph, undo[i]);
+            undo.Reverse();
+            graph.Rollback(undo, error);
             throw;
         }
 
@@ -73,7 +83,31 @@ public static class GraphExtensions
         return undo;
     }
 
-    private static IModelAction ApplyOne(Graph graph, IModelAction action)
+    /// <summary>Отменяет действия после ошибки: выполняет все обратные действия, даже если часть из них отказала.</summary>
+    /// <param name="graph">Граф с моделями объектов.</param>
+    /// <param name="undo">Обратные действия в порядке применения, как их возвращает <see cref="Apply"/>.</param>
+    /// <param name="cause">Ошибка, из-за которой выполняется отмена.</param>
+    /// <exception cref="AggregateException">Часть обратных действий отказала; первым идёт <paramref name="cause"/>.</exception>
+    internal static void Rollback(this Graph graph, IReadOnlyList<IModelAction> undo, Exception cause)
+    {
+        List<Exception>? errors = null;
+        foreach (var action in undo)
+        {
+            try
+            {
+                ApplyOne(graph, action);
+            }
+            catch (Exception error)
+            {
+                (errors ??= [cause]).Add(error);
+            }
+        }
+
+        if (errors is not null)
+            throw new AggregateException("Управляющие действия отменены не полностью.", errors);
+    }
+
+    private static IModelAction? ApplyOne(Graph graph, IModelAction action)
     {
         switch (action)
         {

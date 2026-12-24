@@ -14,6 +14,19 @@ public class GraphActionTests
 
     private sealed record UnknownAction(long TargetId) : IModelAction;
 
+    /// <summary>Violates the contract: returns no inverse action.</summary>
+    private sealed record NoInverseAction(long ArcId) : ArcAction<PumpModel>(ArcId)
+    {
+        protected override IArcAction Apply(PumpModel model) => null!;
+    }
+
+    /// <summary>Applies normally, but its inverse action throws.</summary>
+    private sealed record BrokenUndoAction(long ArcId, bool Throws = false) : ArcAction<PumpModel>(ArcId)
+    {
+        protected override IArcAction Apply(PumpModel model) =>
+            Throws ? throw new NotSupportedException("broken undo") : this with { Throws = true };
+    }
+
     private readonly Graph _graph = new();
     private readonly ProducerModel _producer = ProducerModel.FromPressure(1, 5e5, Oil.Mixture, 300);
     private readonly ConsumerModel _consumer = ConsumerModel.FromMassFlowRate(2, 5);
@@ -72,6 +85,29 @@ public class GraphActionTests
     {
         Assert.Throws(error, () => _graph.Apply([new SetOpeningAction(1, 0.4), new SetPressureAction(1, 6e5), failing!]));
 
+        Assert.That(_valve.Opening, Is.EqualTo(1));
+        Assert.That(_producer.Flow.Pressure, Is.EqualTo(5e5));
+    }
+
+    [Test]
+    public void MissingInverseUndoesPreviousOnes()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => _graph.Apply(
+            [new SetOpeningAction(1, 0.4), new SetPressureAction(1, 6e5), new NoInverseAction(2)]))!;
+
+        Assert.That(error.Message, Does.Contain(nameof(NoInverseAction)).And.Contain("2"));
+        Assert.That(_valve.Opening, Is.EqualTo(1));
+        Assert.That(_producer.Flow.Pressure, Is.EqualTo(5e5));
+    }
+
+    [Test]
+    public void BrokenUndoDoesNotStopRollback()
+    {
+        var error = Assert.Throws<AggregateException>(() => _graph.Apply([new SetPressureAction(1, 6e5),
+            new BrokenUndoAction(2), new SetOpeningAction(1, 0.4), new SetOpeningAction(99, 0.5)]))!;
+
+        Assert.That(error.InnerExceptions.Select(e => e.GetType()),
+            Is.EqualTo(new[] { typeof(KeyNotFoundException), typeof(NotSupportedException) }));
         Assert.That(_valve.Opening, Is.EqualTo(1));
         Assert.That(_producer.Flow.Pressure, Is.EqualTo(5e5));
     }

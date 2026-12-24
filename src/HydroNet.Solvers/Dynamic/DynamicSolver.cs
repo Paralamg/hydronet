@@ -244,7 +244,13 @@ public sealed class DynamicSolver
     /// <exception cref="ArgumentException">
     /// Действие неприменимо к своему объекту или его значение недопустимо, а также причины шага без действий.
     /// </exception>
-    /// <exception cref="InvalidOperationException">Причины шага без действий.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Действие не вернуло обратное, а также причины шага без действий.
+    /// </exception>
+    /// <exception cref="AggregateException">
+    /// Шаг не выполнен или отменён, и часть обратных действий завершилась ошибкой: расчётное состояние возвращено,
+    /// а управление — не полностью. Первым идёт исходное исключение.
+    /// </exception>
     /// <exception cref="OperationCanceledException">Шаг отменён через <paramref name="token"/>.</exception>
     public void Step(double timeStep, IReadOnlyList<IModelAction> actions, HydraulicOptions? options = null,
         CancellationToken token = default)
@@ -313,7 +319,7 @@ public sealed class DynamicSolver
             warnings = CollectWarnings();
             token.ThrowIfCancellationRequested();
         }
-        catch
+        catch (Exception error)
         {
             foreach (var wave in _waves)
                 wave.Wave.RestoreLayer();
@@ -322,7 +328,7 @@ public sealed class DynamicSolver
             network.RestoreState(state);
             graph.Restore(_graph!);
             if (undo is not null)
-                _graph!.Apply(undo);
+                _graph!.Rollback(undo, error);
             throw;
         }
 
