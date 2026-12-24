@@ -247,9 +247,10 @@ public sealed class HydraulicSolver
             Diagnostics.Solves++;
 
         network.SaveCheckValves();
+        CheckValveSwitching? switching = null;
         try
         {
-            BeginPass(network, options, dynamicStep, maxDegree);
+            BeginPass(network, options, dynamicStep, maxDegree, ref switching);
         }
         catch
         {
@@ -264,7 +265,6 @@ public sealed class HydraulicSolver
 
         try
         {
-            CheckValveSwitching? switching = null;
             while (true)
             {
                 SolveHydraulic(options, token);
@@ -284,7 +284,7 @@ public sealed class HydraulicSolver
                 }
 
                 (switching ??= new CheckValveSwitching(network)).Switch(violators);
-                BeginPass(network, options, dynamicStep, maxDegree);
+                BeginPass(network, options, dynamicStep, maxDegree, ref switching);
             }
 
             var reactions = GetReactions();
@@ -306,13 +306,37 @@ public sealed class HydraulicSolver
     /// <summary>
     /// Готовит структуру для текущего режима закрытия и начальное приближение из принятого состояния представления.
     /// </summary>
-    private void BeginPass(ComputationalNetwork network, HydraulicOptions options, bool dynamicStep, int maxDegree)
+    /// <remarks>
+    /// Если часть сети осталась без опоры давления или её заданные расходы несовместимы, сначала проверяются другие
+    /// положения обратных клапанов (<see cref="CheckValveSwitching.TryRecover"/>).
+    /// </remarks>
+    private void BeginPass(ComputationalNetwork network, HydraulicOptions options, bool dynamicStep, int maxDegree,
+        ref CheckValveSwitching? switching)
     {
-        Prepare(network, dynamicStep);
-        if (_linearSolver is not null)
-            _linearSolver.MaxDegreeOfParallelism = maxDegree;
-        CloneConditionsFromNetwork();
-        _components?.ValidateSupplies(network, options.FlowRateAccuracy);
+        while (true)
+        {
+            var cloning = false;
+            try
+            {
+                Prepare(network, dynamicStep);
+                if (_linearSolver is not null)
+                    _linearSolver.MaxDegreeOfParallelism = maxDegree;
+                cloning = true;
+                CloneConditionsFromNetwork();
+                cloning = false;
+                _components?.ValidateSupplies(network, options.FlowRateAccuracy);
+                return;
+            }
+            catch (ArgumentException error) when (!cloning && network.CheckValves.Count > 0)
+            {
+                switching ??= new CheckValveSwitching(network);
+                if (switching.TryRecover())
+                    continue;
+                if (switching.ClosedValves() is not { Length: > 0 } closed)
+                    throw;
+                throw new ArgumentException($"{error.Message} При расчёте закрыты обратные клапаны {closed}.", error);
+            }
+        }
     }
 
     /// <summary>Строит структуру узловой системы, если она не соответствует представлению и его режиму.</summary>
