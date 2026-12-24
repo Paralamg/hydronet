@@ -113,7 +113,7 @@ solver.Step(1, [new SetOpeningAction(7, 0.4), new SetFrequencyAction(12, 0.95)])
 | `SetFrequencyAction` | `PumpModel` | relative speed > 0 |
 | `SetPressureAction` | producer or consumer | absolute pressure, Pa |
 | `SetMassFlowRateAction` | producer or consumer | supply or withdrawal ≥ 0, kg/s |
-| `SetSupplyAction` | `ProducerModel` | mixture and temperature, K |
+| `SetSupplyAction` | `ProducerModel` | mixture and temperature, K; no effect on dynamic steps when `EnableBatchTracking` is off |
 
 Actions apply in order before the first internal step and stay in effect afterwards. If the step fails or is cancelled, the solver restores both the accepted state and the settings changed by the list; pass the list again to retry. Values assigned to the models directly are not rolled back. Boundary actions do not change the boundary type.
 
@@ -238,7 +238,7 @@ solver.Step(1, [new SetOpeningAction(7, 0.4), new SetFrequencyAction(12, 0.95)])
 | `SetFrequencyAction` | `PumpModel` | относительная частота > 0 |
 | `SetPressureAction` | поставщик или потребитель | абсолютное давление, Па |
 | `SetMassFlowRateAction` | поставщик или потребитель | подача или отбор ≥ 0, кг/с |
-| `SetSupplyAction` | `ProducerModel` | состав и температура, К |
+| `SetSupplyAction` | `ProducerModel` | состав и температура, К; при отключённом `EnableBatchTracking` не влияет на нестационарные шаги |
 
 Действия применяются по порядку до первого внутреннего шага и остаются в силе после него. При отказе или отмене шага решатель возвращает и принятое состояние, и настройки, изменённые списком; для повтора передайте список снова. Значения, присвоенные моделям напрямую, не откатываются. Тип границы действия не меняют.
 

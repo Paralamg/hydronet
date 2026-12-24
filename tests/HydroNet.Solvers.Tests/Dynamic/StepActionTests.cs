@@ -242,6 +242,18 @@ public class StepActionTests
     }
 
     [Test]
+    public void SupplyChangeIsIgnoredWithoutBatchTracking()
+    {
+        var (line, control) = (new Line(), new Line());
+
+        line.Solver.Step(1, [new SetSupplyAction(SourceId, new OilMixture([(Heavy, 1)]), Temperature + 5)], Tight);
+        control.Solver.Step(1, Tight);
+
+        Assert.That(line.State, Is.EqualTo(control.State));
+        AssertSameSteps(line, control, 3);
+    }
+
+    [Test]
     public void NullActionsAreRejected() =>
         Assert.Throws<ArgumentNullException>(() => new Line().Solver.Step(1, (IReadOnlyList<IModelAction>)null!));
 
