@@ -1,4 +1,5 @@
 using CommunityToolkit.Diagnostics;
+using HydroNet.Abstractions.Models;
 
 namespace HydroNet.Network;
 
@@ -31,5 +32,66 @@ public static class GraphExtensions
         }
 
         return matrix;
+    }
+
+    /// <summary>Применяет список управляющих действий целиком или не применяет совсем.</summary>
+    /// <param name="graph">Граф с моделями объектов.</param>
+    /// <param name="actions">Действия в порядке применения; для одной величины остаётся последнее.</param>
+    /// <returns>
+    /// Обратные действия в обратном порядке: их применение тем же методом восстанавливает прежнее управление.
+    /// </returns>
+    /// <remarks>
+    /// <see cref="IArcAction"/> ищет дугу, <see cref="INodeAction"/> — узел с идентификатором
+    /// <see cref="IModelAction.TargetId"/>. При ошибке уже применённые действия отменяются, затем исключение
+    /// передаётся дальше. Расчётное состояние не меняется. Затраты O(K) для K действий.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Граф или список равен <see langword="null"/>.</exception>
+    /// <exception cref="KeyNotFoundException">В графе нет узла или дуги с идентификатором действия.</exception>
+    /// <exception cref="ArgumentException">
+    /// Действие равно <see langword="null"/> или неизвестного вида, у объекта нет модели, модель другого типа
+    /// или значение недопустимо.
+    /// </exception>
+    public static IReadOnlyList<IModelAction> Apply(this Graph graph, IReadOnlyList<IModelAction> actions)
+    {
+        Guard.IsNotNull(graph);
+        Guard.IsNotNull(actions);
+
+        var undo = new List<IModelAction>(actions.Count);
+        try
+        {
+            foreach (var action in actions)
+                undo.Add(ApplyOne(graph, action));
+        }
+        catch
+        {
+            for (var i = undo.Count - 1; i >= 0; i--)
+                ApplyOne(graph, undo[i]);
+            throw;
+        }
+
+        undo.Reverse();
+        return undo;
+    }
+
+    private static IModelAction ApplyOne(Graph graph, IModelAction action)
+    {
+        switch (action)
+        {
+            case IArcAction arcAction:
+                if (!graph.TryGetArc(action.TargetId, out var arc))
+                    throw new KeyNotFoundException($"В графе нет дуги {action.TargetId} для действия {action.GetType().Name}.");
+                return arcAction.Apply(arc.Model ??
+                    throw new ArgumentException($"У дуги {arc.Id} нет модели для действия {action.GetType().Name}."));
+            case INodeAction nodeAction:
+                if (!graph.TryGetNode(action.TargetId, out var node))
+                    throw new KeyNotFoundException($"В графе нет узла {action.TargetId} для действия {action.GetType().Name}.");
+                return nodeAction.Apply(node.Model ??
+                    throw new ArgumentException($"У узла {node.Id} нет модели для действия {action.GetType().Name}."));
+            case null:
+                throw new ArgumentException("Список действий содержит null.");
+            default:
+                throw new ArgumentException(
+                    $"Действие {action.GetType().Name} не относится ни к дуге, ни к узлу.");
+        }
     }
 }
