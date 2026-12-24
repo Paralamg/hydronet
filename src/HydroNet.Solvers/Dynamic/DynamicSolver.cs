@@ -1,5 +1,6 @@
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Hydraulics;
+using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Pipes;
 using HydroNet.Abstractions.Waves;
 using HydroNet.Network;
@@ -22,8 +23,10 @@ namespace HydroNet.Solvers.Dynamic;
 /// другие элементы <see cref="ITwoPortArc"/> входят своей линеаризацией концов, стационарная расчётная труба
 /// <see cref="ISegmentedArc"/> — своими сегментами, остальные дуги — своим стационарным законом. Расчётное
 /// представление строится один раз в <see cref="Initialize"/>; между шагами можно менять заданные значения
-/// узлов, сопротивление клапана, закрытие задвижки (<see cref="IClosableArc.IsClosed"/>) и частоту насоса, но не
-/// тип границы и не топологию. При наличии <see cref="IWaveBatchArc"/> каждый внутренний шаг переносит партии,
+/// узлов, местные сопротивления, открытие задвижек (закрытие решатель видит через
+/// <see cref="IClosableArc.IsClosed"/>) и частоту насоса, но не тип границы и не топологию. Их можно присвоить моделям
+/// напрямую или передать списком действий в
+/// <see cref="Step(double, IReadOnlyList{IModelAction}, HydraulicOptions?, CancellationToken)"/>. При наличии <see cref="IWaveBatchArc"/> каждый внутренний шаг переносит партии,
 /// смешивает потоки в узлах и обновляет состав и температуру на активных концах дуг. Перенос неоднородной
 /// среды через дугу без модели партий требует равных средних массовых расходов на её концах за внутренний шаг.
 /// Давления абсолютные, Па. Массовый расход, кг/с, положителен от начала дуги к концу.
@@ -32,7 +35,7 @@ namespace HydroNet.Solvers.Dynamic;
 /// Стационарный расчёт графа после <see cref="Initialize"/> (<see cref="StaticSolver.Solve"/> или
 /// <see cref="HydraulicSolver.Solve(Graph, HydraulicOptions?, CancellationToken)"/>) записывает описанию трубы новый
 /// стационарный профиль, и волновая расчётная труба этого решателя перестаёт быть источником профиля: это новое
-/// начальное состояние, и <see cref="Step"/> бросает <see cref="InvalidOperationException"/> до повторного
+/// начальное состояние, и <see cref="Step(double, HydraulicOptions?, CancellationToken)"/> бросает <see cref="InvalidOperationException"/> до повторного
 /// <see cref="Initialize"/>. При отказе стационарного расчёта прежний источник профиля восстанавливается,
 /// если стационарная расчётная труба реализует <see cref="IRestorableArc"/>.
 /// </para>
@@ -83,7 +86,7 @@ public sealed class DynamicSolver
         _hydraulic = hydraulic;
     }
 
-    /// <summary>Время принятого состояния, с. Растёт только после успешного <see cref="Step"/>.</summary>
+    /// <summary>Время принятого состояния, с. Растёт только после успешного <see cref="Step(double, HydraulicOptions?, CancellationToken)"/>.</summary>
     public double Time { get; private set; }
 
     /// <summary>
@@ -108,7 +111,7 @@ public sealed class DynamicSolver
     /// <remarks>
     /// Порядок: скорость волны c каждой волновой трубы по профилю её описания; Δt = 1/k с по c_max и
     /// <see cref="WaveOptions.MaxSegmentLength"/>; сетки, замороженные свойства и перенос профиля на сетки;
-    /// расчётное представление; активация труб. Запоминает число узлов и дуг графа: <see cref="Step"/> после их
+    /// расчётное представление; активация труб. Запоминает число узлов и дуг графа: <see cref="Step(double, HydraulicOptions?, CancellationToken)"/> после их
     /// изменения отклоняется до повторной инициализации. При исключении решатель остаётся неинициализированным, а
     /// описания труб — прежними. При включённом переносе на прежней сетке сохраняются проекция партий и замороженные
     /// свойства. При смене сетки плотности согласуются с составом при фиксированных массах партий и давлениях
@@ -202,7 +205,8 @@ public sealed class DynamicSolver
     /// действуют со следующего внутреннего шага. После последнего <see cref="Time"/> += T и пересчитывается
     /// <see cref="WaveSpeedWarnings"/>. Шаг атомарен: при исключении или отмене на любом внутреннем шаге принятые
     /// слои волновых труб, состояния двухполюсников (<see cref="IRestorableArc"/>), состояние сети, узлы и дуги графа
-    /// и <see cref="Time"/> возвращаются к началу шага; режим закрытия задвижек остаётся заданным пользователем.
+    /// и <see cref="Time"/> возвращаются к началу шага; значения, присвоенные моделям напрямую, в том числе открытие
+    /// задвижек, остаются заданными пользователем.
     /// Затраты — m раз подготовка O(S), итерации МГГ и перенос партий плюс снимок состояния O(N + M + S + B),
     /// где B — число партий во всех трубах. При неоднородном заполнении добавляются проекция O(S + B)
     /// при фиксированном числе компонентов и решение узлового смешения с учётом циклов.
@@ -219,7 +223,44 @@ public sealed class DynamicSolver
     /// неинициализированным после стационарного расчёта того же графа (см. примечания к классу).
     /// </exception>
     /// <exception cref="OperationCanceledException">Шаг отменён через <paramref name="token"/>.</exception>
-    public void Step(double timeStep = 1, HydraulicOptions? options = null, CancellationToken token = default)
+    public void Step(double timeStep = 1, HydraulicOptions? options = null, CancellationToken token = default) =>
+        StepCore(timeStep, null, options, token);
+
+    /// <summary>Применяет управляющие действия и продвигает принятое состояние ровно на шаг пользователя.</summary>
+    /// <param name="timeStep">Шаг пользователя T, с; требования те же, что у шага без действий.</param>
+    /// <param name="actions">Действия в порядке применения; для одной величины остаётся последнее.</param>
+    /// <param name="options">Допуски МГГ. Если не заданы, используются <see cref="HydraulicOptions"/> по умолчанию.</param>
+    /// <param name="token">Токен отмены шага.</param>
+    /// <remarks>
+    /// Действия применяются один раз в начале шага (<see cref="GraphExtensions.Apply"/>), действуют на всех его
+    /// внутренних шагах и остаются в силе после него. При любом исключении или отмене вместе с расчётным состоянием
+    /// возвращается и управление, изменённое этим списком; для повтора список нужно передать снова. Значения,
+    /// присвоенные моделям напрямую до вызова, не откатываются. Остальное — как у
+    /// <see cref="Step(double, HydraulicOptions?, CancellationToken)"/>; действия добавляют O(K) для K действий.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Список действий равен <see langword="null"/>.</exception>
+    /// <exception cref="KeyNotFoundException">В графе нет узла или дуги с идентификатором действия.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Недопустимый шаг, как у шага без действий.</exception>
+    /// <exception cref="ArgumentException">
+    /// Действие неприменимо к своему объекту или его значение недопустимо, а также причины шага без действий.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// Действие не вернуло обратное, а также причины шага без действий.
+    /// </exception>
+    /// <exception cref="AggregateException">
+    /// Шаг не выполнен или отменён, и часть обратных действий завершилась ошибкой: расчётное состояние возвращено,
+    /// а управление — не полностью. Первым идёт исходное исключение.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">Шаг отменён через <paramref name="token"/>.</exception>
+    public void Step(double timeStep, IReadOnlyList<IModelAction> actions, HydraulicOptions? options = null,
+        CancellationToken token = default)
+    {
+        Guard.IsNotNull(actions);
+        StepCore(timeStep, actions, options, token);
+    }
+
+    private void StepCore(double timeStep, IReadOnlyList<IModelAction>? actions, HydraulicOptions? options,
+        CancellationToken token)
     {
         RequireInitialized();
         var network = _network!;
@@ -255,8 +296,11 @@ public sealed class DynamicSolver
         for (var i = 0; i < _restorables.Length; i++)
             saved[i] = _restorables[i].SaveAcceptedState();
         WaveSpeedWarning[] warnings;
+        IReadOnlyList<IModelAction>? undo = null;
         try
         {
+            if (actions is not null)
+                undo = _graph!.Apply(actions);
             network.RefreshBoundaries();
             network.RefreshClosures();
             _transport?.BeginUserStep();
@@ -275,7 +319,7 @@ public sealed class DynamicSolver
             warnings = CollectWarnings();
             token.ThrowIfCancellationRequested();
         }
-        catch
+        catch (Exception error)
         {
             foreach (var wave in _waves)
                 wave.Wave.RestoreLayer();
@@ -283,6 +327,8 @@ public sealed class DynamicSolver
                 _restorables[i].RestoreAcceptedState(saved[i]);
             network.RestoreState(state);
             graph.Restore(_graph!);
+            if (undo is not null)
+                _graph!.Rollback(undo, error);
             throw;
         }
 

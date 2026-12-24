@@ -163,7 +163,7 @@ public sealed class HydraulicSolver
     /// Описание трубы <see cref="IPipeArc"/> считается стационарной расчётной трубой. Если профиль описания —
     /// принятый слой волновой расчётной трубы (<see cref="IPipeArc.HasWaveProfile"/>), стационарный расчёт
     /// записывает описанию новый профиль, и волновая труба перестаёт быть замороженной: это новое
-    /// начальное состояние, и <see cref="DynamicSolver.Step"/> бросает
+    /// начальное состояние, и <see cref="DynamicSolver.Step(double, HydraulicOptions?, CancellationToken)"/> бросает
     /// <see cref="InvalidOperationException"/> до повторного <see cref="DynamicSolver.Initialize"/>.
     /// Граф не меняет топологию. Один экземпляр решателя предназначен для последовательных вызовов.
     /// </remarks>
@@ -194,7 +194,7 @@ public sealed class HydraulicSolver
     /// всего графа выполняет <see cref="DynamicSolver"/>.
     /// </param>
     /// <param name="dynamicStep">
-    /// Расчёт шага по времени (<see cref="DynamicSolver.Step"/>): компонента с волновой трубой решается без опоры, а
+    /// Расчёт шага по времени (<see cref="DynamicSolver.Step(double, HydraulicOptions?, CancellationToken)"/>): компонента с волновой трубой решается без опоры, а
     /// группе без заданного давления и волновых труб, отсечённой закрытой аркой, назначается временная опора
     /// (см. примечания).
     /// </param>
@@ -320,7 +320,7 @@ public sealed class HydraulicSolver
     /// точек с концами трубы и баланс во внутренних точках, O(S) для S сегментов. Расход концов должен
     /// совпадать с расходом первого сегмента. Многосегментная труба без профиля не проходит проверку.
     /// Метод проверяет только стационарное состояние: на графе после нестационарных шагов
-    /// (<see cref="DynamicSolver.Step"/>) он возвращает <see langword="false"/>, так как расходы концов волновой
+    /// (<see cref="DynamicSolver.Step(double, HydraulicOptions?, CancellationToken)"/>) он возвращает <see langword="false"/>, так как расходы концов волновой
     /// трубы различаются, а профиль не стационарен.
     /// </remarks>
     /// <exception cref="ArgumentException">

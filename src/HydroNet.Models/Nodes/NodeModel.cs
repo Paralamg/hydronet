@@ -53,6 +53,22 @@ public abstract class NodeModel : INodeModel
         }
     }
 
+    /// <summary>Меняет заданную граничную величину указанного типа и возвращает прежнюю.</summary>
+    /// <param name="type">Ожидаемый тип границы.</param>
+    /// <param name="value">Абсолютное давление, Па, или неотрицательная величина расхода, кг/с.</param>
+    /// <returns>Прежнее значение в тех же единицах и с тем же смыслом знака.</returns>
+    /// <exception cref="ArgumentException">У узла нет управляемой границы, её тип другой или значение недопустимо.</exception>
+    internal virtual double ExchangeBoundary(NodeBorderType type, double value) =>
+        throw new ArgumentException($"У узла {Id} ({GetType().Name}) нет управляемой границы.");
+
+    /// <summary>Проверяет тип границы и возвращает заданную величину: давление, Па, или модуль расхода, кг/с.</summary>
+    private protected double BoundaryValue(NodeBorderType type)
+    {
+        if (BorderType != type)
+            throw new ArgumentException($"У узла {Id} задана граница {BorderType}, а действие меняет {type}.");
+        return type == NodeBorderType.Pressure ? Flow.Pressure : Math.Abs(Flow.MassFlowRate);
+    }
+
     /// <summary>Проверяет, что абсолютное давление конечно и положительно.</summary>
     protected static void GuardPressure(double pressure, string name) =>
         Guard.IsTrue(double.IsFinite(pressure) && pressure > 0, name);

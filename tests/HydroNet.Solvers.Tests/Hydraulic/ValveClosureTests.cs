@@ -35,8 +35,7 @@ public class ValveClosureTests
         var initial = valve.InletFlow.MassFlowRate;
         Assert.That(initial, forward ? Is.Positive : Is.Negative);
 
-        valve.IsClosed = true;
-        valve.ResistanceCoefficient = 400;
+        valve.Opening = 0;
 
         Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(initial));
         Assert.That(valve.OutletFlow.MassFlowRate, Is.EqualTo(initial));
@@ -52,11 +51,13 @@ public class ValveClosureTests
         Assert.That(graph.Nodes[1].Model!.CalcFlow.MassFlowRate, Is.Zero);
         Assert.That(solver.CheckResiduals(graph, Tight), Is.True);
 
-        valve.IsClosed = false;
+        valve.Opening = 0.25;
         solver.Solve(graph, Tight);
 
-        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(initial / 2).Within(1e-8));
-        Assert.That(valve.OutletFlow.MassFlowRate, Is.EqualTo(initial / 2).Within(1e-8));
+        // The drop is the same, so the flow falls as the root of the resistance.
+        var throttled = initial * Math.Sqrt(100 / valve.ResistanceCoefficient);
+        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(throttled).Within(1e-8));
+        Assert.That(valve.OutletFlow.MassFlowRate, Is.EqualTo(throttled).Within(1e-8));
         Assert.That(solver.CheckResiduals(graph, Tight), Is.True);
     }
 
@@ -109,7 +110,7 @@ public class ValveClosureTests
         graph.AddNode(ProducerModel.FromPressure(1, High, Oil, 300));
         graph.AddNode(new JunctionModel(5));
         graph.AddNode(new JunctionModel(2));
-        var valve = new ValveModel(3, 0.2, 100) { IsClosed = true };
+        var valve = new ValveModel(3, 0.2, 100) { Opening = 0 };
         graph.AddArc(valve, 1, 5);
         graph.AddArc(new ValveModel(4, 0.2, 100), 5, 2);
         Fill(graph);
@@ -136,7 +137,7 @@ public class ValveClosureTests
         solver.InitializeOnGeometryGrid(graph);
         var previous = node.CalcFlow.Pressure;
 
-        valve.IsClosed = true;
+        valve.Opening = 0;
         source.SetBoundary(Low);
         for (var step = 0; step < 2; step++)
         {
@@ -150,7 +151,7 @@ public class ValveClosureTests
             Assert.That(valve.OutletFlow.Pressure, Is.EqualTo(previous));
         }
 
-        valve.IsClosed = false;
+        valve.Opening = 1;
         solver.Step(1, Tight);
         Assert.That(node.CalcFlow.Pressure, Is.Not.EqualTo(previous)); // reconnected
         Assert.That(node.CalcFlow.Pressure, Is.EqualTo(Low).Within(1e-3));
@@ -181,7 +182,7 @@ public class ValveClosureTests
         var previous10 = node10.CalcFlow.Pressure;
         var previous20 = supply.CalcFlow.Pressure;
 
-        valve.IsClosed = true;
+        valve.Opening = 0;
         pump.RelativeFrequency = 0.9;
         solver.Step(1, Tight);
 
@@ -207,7 +208,7 @@ public class ValveClosureTests
 
         supply.SetBoundary(10);
         source.SetBoundary(Low);
-        valve.IsClosed = false;
+        valve.Opening = 1;
         solver.Step(1, Tight);
         Assert.That(node10.CalcFlow.Pressure, Is.Not.EqualTo(previous10)); // reconnected
         Assert.That(supply.CalcFlow.Pressure, Is.EqualTo(Low).Within(1e-3));
@@ -227,7 +228,7 @@ public class ValveClosureTests
         solver.InitializeOnGeometryGrid(graph);
         clean.InitializeOnGeometryGrid(control);
 
-        valve.IsClosed = controlValve.IsClosed = true;
+        valve.Opening = controlValve.Opening = 0;
         solver.Step(1, Tight);
         clean.Step(1, Tight);
         Assert.That(DynamicSolverTests.Bits(graph, solver), Is.EqualTo(DynamicSolverTests.Bits(control, clean)));
@@ -267,7 +268,7 @@ public class ValveClosureTests
         Assert.That(flows.Item1, Is.EqualTo(-1).Within(1e-9));
         Assert.That(flows.Item2, Is.EqualTo(1).Within(1e-9));
 
-        (first.IsClosed, second.IsClosed) = (true, true);
+        (first.Opening, second.Opening) = (0, 0);
         Assert.That(() => solver.Step(1, Tight), Throws.ArgumentException.With.Message.Contains("кг/с"));
 
         Assert.That(solver.Time, Is.EqualTo(1));
@@ -302,8 +303,8 @@ public class ValveClosureTests
         graph.AddNode(new JunctionModel(1));
         graph.AddNode(new JunctionModel(2));
         graph.AddNode(new JunctionModel(5));
-        graph.AddArc(new ValveModel(3, 0.2, 100) { IsClosed = true }, 1, 2);
-        graph.AddArc(new ValveModel(4, 0.2, 100) { IsClosed = true }, 2, 5);
+        graph.AddArc(new ValveModel(3, 0.2, 100) { Opening = 0 }, 1, 2);
+        graph.AddArc(new ValveModel(4, 0.2, 100) { Opening = 0 }, 2, 5);
         Fill(graph);
         var solver = new DynamicSolver(new HydraulicSolver());
         solver.InitializeOnGeometryGrid(graph);
@@ -328,8 +329,8 @@ public class ValveClosureTests
         new HydraulicSolver().Solve(graph, Tight);
         var solver = new DynamicSolver(new HydraulicSolver());
         solver.InitializeOnGeometryGrid(graph);
-        ((ValveModel)graph.Arcs[0].Model!).IsClosed = true;
-        last.IsClosed = true;
+        ((ValveModel)graph.Arcs[0].Model!).Opening = 0;
+        last.Opening = 0;
 
         solver.Step(1, Tight);
 
@@ -371,7 +372,7 @@ public class ValveClosureTests
         graph.AddNode(new JunctionModel(1));
         graph.AddNode(new JunctionModel(2));
         graph.AddArc(new ValveModel(3, 0.2, 100), 1, 2);
-        graph.AddArc(new ValveModel(4, 0.2, 100) { IsClosed = true }, start, end);
+        graph.AddArc(new ValveModel(4, 0.2, 100) { Opening = 0 }, start, end);
         Fill(graph);
         var solver = new DynamicSolver(new HydraulicSolver());
         solver.InitializeOnGeometryGrid(graph);
@@ -403,9 +404,9 @@ public class ValveClosureTests
     private static (Graph Graph, ValveModel First, ValveModel Second, ValveModel Loop) ParallelGraph()
     {
         var graph = PressureGraph();
-        var first = new ValveModel(3, 0.2, 100) { IsClosed = true };
+        var first = new ValveModel(3, 0.2, 100) { Opening = 0 };
         var second = new ValveModel(4, 0.2, 100);
-        var loop = new ValveModel(5, 0.2, 100) { IsClosed = true };
+        var loop = new ValveModel(5, 0.2, 100) { Opening = 0 };
         graph.AddArc(first, 1, 2);
         graph.AddArc(second, 1, 2);
         graph.AddArc(loop, 2, 2);

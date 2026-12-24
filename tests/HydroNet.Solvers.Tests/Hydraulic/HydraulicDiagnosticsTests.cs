@@ -99,7 +99,7 @@ public class HydraulicDiagnosticsTests
         var (lu, structure, builds, linear) = (diagnostics.LuTicks, diagnostics.StructureTicks,
             diagnostics.StructureBuilds, diagnostics.LinearSolves);
         // A changed resistance makes the converged state unbalanced again.
-        ((ValveModel)graph.Arcs.First().Model!).ResistanceCoefficient = 40;
+        ((LocalResistanceModel)graph.Arcs.First().Model!).ResistanceCoefficient = 40;
 
         solver.Solve(network, Tight, CancellationToken.None);
 
@@ -145,7 +145,7 @@ public class HydraulicDiagnosticsTests
         graph.AddNode(new JunctionModel(3));
         graph.AddNode(ConsumerModel.FromMassFlowRate(4, 100));
         for (var i = 1; i <= 3; i++)
-            graph.AddArc(new ValveModel(10 + i, Diameter, 10), i, i + 1);
+            graph.AddArc(new LocalResistanceModel(10 + i, Diameter, 10), i, i + 1);
         Bind(graph);
         return graph;
     }

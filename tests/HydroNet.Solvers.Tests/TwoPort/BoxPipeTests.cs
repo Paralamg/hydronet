@@ -208,7 +208,7 @@ public class BoxPipeTests
         graph.AddNode(ConsumerModel.FromMassFlowRate(2, 0));
         graph.AddNode(ConsumerModel.FromPressure(3, Pin - 3e5));
         var box = Box(10, 5000, 10);
-        var valve = new ValveModel(20, Diameter, 100);
+        var valve = new LocalResistanceModel(20, Diameter, 100);
         graph.AddArc(box, 1, 2);
         graph.AddArc(valve, 2, 3);
         Bind(graph);
@@ -415,7 +415,7 @@ public class BoxPipeTests
         Assert.That(Bits(graph, solver), Is.EqualTo(before));
     }
 
-    internal static (Graph Graph, PipeModel Wave, BoxPipe Box, ValveModel Valve) MixedLine(int boxSegments)
+    internal static (Graph Graph, PipeModel Wave, BoxPipe Box, LocalResistanceModel Valve) MixedLine(int boxSegments)
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
@@ -424,7 +424,7 @@ public class BoxPipeTests
         graph.AddNode(ConsumerModel.FromPressure(4, Pin - 6e5));
         var wave = WavePipe(7, Horizontal(10_000, 1000));
         var box = Box(8, 600, boxSegments);
-        var valve = new ValveModel(20, Diameter, 100);
+        var valve = new LocalResistanceModel(20, Diameter, 100);
         graph.AddArc(wave, 1, 2);
         graph.AddArc(box, 2, 3);
         graph.AddArc(valve, 3, 4);

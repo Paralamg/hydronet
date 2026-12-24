@@ -22,6 +22,14 @@ public sealed class ProducerModel : NodeModel
     /// </param>
     public void SetBoundary(double value) => ChangeBoundary(value, 1);
 
+    /// <inheritdoc/>
+    internal override double ExchangeBoundary(NodeBorderType type, double value)
+    {
+        var previous = BoundaryValue(type);
+        SetBoundary(value);
+        return previous;
+    }
+
     /// <summary>Задаёт состав и температуру подачи для следующего расчёта или шага.</summary>
     /// <param name="mixture">Массовый состав подачи.</param>
     /// <param name="temperature">Положительная конечная абсолютная температура, К.</param>

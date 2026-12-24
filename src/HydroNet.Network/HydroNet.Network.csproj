@@ -11,4 +11,8 @@
         <ProjectReference Include="../HydroNet.Abstractions/HydroNet.Abstractions.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="HydroNet.Solvers" />
+    </ItemGroup>
+
 </Project>
