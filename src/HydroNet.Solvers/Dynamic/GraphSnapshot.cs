@@ -9,7 +9,8 @@ namespace HydroNet.Solvers.Dynamic;
 
 /// <summary>
 /// Значения и привязки расчётных состояний графа, а также стационарные профили
-/// описаний труб <see cref="IPipeArc"/> и дуг <see cref="ISegmentedArc"/> (или их отсутствие).
+/// описаний труб <see cref="IPipeArc"/> и дуг <see cref="ISegmentedArc"/> (или их отсутствие) и положение обратных
+/// клапанов <see cref="ICheckValveArc"/>.
 /// </summary>
 /// <remarks>
 /// При стационарной записи сохраняется также источник волнового профиля, если стационарная расчётная
@@ -22,6 +23,8 @@ internal sealed class GraphSnapshot
     private readonly Action?[] _restoreProfiles;
     private readonly bool _includeWaveSources;
     private readonly int[] _profileArcs;
+    private readonly int[] _checkValves;
+    private readonly bool[] _closed;
 
     private GraphSnapshot(Graph graph, bool includeWaveSources)
     {
@@ -46,6 +49,15 @@ internal sealed class GraphSnapshot
                 profiles.Add(i);
         }
         _profileArcs = [.. profiles];
+        _checkValves = [.. Enumerable.Range(0, _arcs.Length).Where(i => graph.Arcs[i].Model is ICheckValveArc)];
+        _closed = new bool[_checkValves.Length];
+        CaptureCheckValves(graph);
+    }
+
+    private void CaptureCheckValves(Graph graph)
+    {
+        for (int i = 0; i < _closed.Length; i++)
+            _closed[i] = ((ICheckValveArc)graph.Arcs[_checkValves[i]].Model!).IsClosed;
     }
 
     /// <summary>Снимает копию за время и память, линейные по числу узлов, дуг и точек профилей.</summary>
@@ -69,6 +81,7 @@ internal sealed class GraphSnapshot
         }
         foreach (var i in _profileArcs)
             _restoreProfiles[i] = CaptureRestore(graph.Arcs[i].Model!, _includeWaveSources);
+        CaptureCheckValves(graph);
     }
 
     private static INodeModel NodeModel(Graph graph, int index)
@@ -95,7 +108,7 @@ internal sealed class GraphSnapshot
         return active ? null : CaptureProfile(pipe);
     }
 
-    /// <summary>Возвращает исходные состояния узлов, концов дуг и профили при неизменной топологии.</summary>
+    /// <summary>Возвращает исходные состояния узлов, концов дуг, профили и положение обратных клапанов при неизменной топологии.</summary>
     public void Restore(Graph graph)
     {
         for (int i = 0; i < _nodes.Length; i++)
@@ -107,6 +120,8 @@ internal sealed class GraphSnapshot
             model.OutletFlow = _arcs[i].Outlet;
             _restoreProfiles[i]?.Invoke();
         }
+        for (int i = 0; i < _closed.Length; i++)
+            ((ICheckValveArc)graph.Arcs[_checkValves[i]].Model!).SetClosed(_closed[i]);
     }
 
     /// <summary>Сравнивает все состояния за один обход с учётом долей в обеих смесях.</summary>
