@@ -94,7 +94,7 @@ With the default oil model, the solver caches specific enthalpy at standard pres
 
 Both end mass flow rates are positive from the start of the arc to its end, in kg/s. Producer supply is positive into the network. At each discharging end, `OutletFlow` at the end or `InletFlow` at the start during reverse flow, the reported composition represents all oil discharged over the latest internal step. This can combine several batches and differ from the oil remaining in the adjacent cell. The batch profile describes the oil currently in the pipe, with coordinates in metres from the start. `GetBatchProfile` takes time proportional to the number of cells and batches.
 
-The model uses sharp fronts, a fixed grid during stepping, and one frozen wave speed per pipe. This stage omits dispersion, heat exchange, arrival forecasts, and check valves.
+The model uses sharp fronts, a fixed grid during stepping, and one frozen wave speed per pipe. It omits dispersion, heat exchange, and arrival forecasts.
 
 ### Control actions
 
@@ -110,7 +110,9 @@ solver.Step(1, [new SetOpeningAction(7, 0.4), new SetFrequencyAction(12, 0.95)])
 |---|---|---|
 | `SetOpeningAction` | `ValveModel` | opening h/d from 0 to 1; 0 and values below 1e-9 close the valve |
 | `SetResistanceAction` | `LocalResistanceModel` | loss coefficient ξ > 0 |
-| `SetFrequencyAction` | `PumpModel` | relative speed > 0 |
+| `SetFrequencyAction` | `PumpModel` | relative speed > 0, set at once; values below 0.01 stop the pump |
+| `StopPumpAction` | `PumpModel` | time to run down to zero speed, s; 0 stops at once |
+| `StartPumpAction` | `PumpModel` | time to reach the target speed, s, and the relative speed (1 by default) |
 | `SetPressureAction` | producer or consumer | absolute pressure, Pa |
 | `SetMassFlowRateAction` | producer or consumer | supply or withdrawal ≥ 0, kg/s |
 | `SetSupplyAction` | `ProducerModel` | mixture and temperature, K; no effect on dynamic steps when `EnableBatchTracking` is off |
@@ -126,6 +128,28 @@ var undo = graph.Apply(actions);
 For your own models, derive from `ArcAction<TModel>` or `NodeAction<TModel>`.
 
 The resistance of a gate valve follows from its opening: ξ = ξ₀ + (1/(ε·n) − 1)², where n is the open share of the pipe area, ε = 0.57 + 0.043/(1.1 − n) is the Altshul jet contraction, and ξ₀ is the resistance of the fully open valve (0.05 by default). Use `LocalResistanceModel` to set ξ directly.
+
+### Check valves and pump trips
+
+`CheckValveModel` passes oil only from its start to its end. Its arguments are the arc ID, the diameter in metres, and the loss coefficient ξ of the open valve. Place it in parallel with a pump, from suction to discharge, and the flow bypasses the unit after a trip:
+
+```csharp
+graph.AddArc(new CheckValveModel(30, 0.5, 3), 1, 2); // bypass of pump 12 between nodes 1 and 2
+
+solver.Step(1, [new StopPumpAction(12, 10)]);        // run down within 10 s
+solver.Step(60);
+solver.Step(1, [new StartPumpAction(12, 10)]);
+```
+
+After each solution the solver checks the valves, switches the wrong ones, and solves the same internal step again, so the accepted result contains no reverse flow. Steady solves work the same way. If the positions do not settle, the solve fails with the valve IDs, and the step rolls back.
+
+The pump speed changes linearly at every internal step. A new command starts from the current speed. A steady solve does not advance the ramp and uses the current speed.
+
+Simplifications:
+
+- A valve switches instantly. Disc inertia and damping are not modelled.
+- A stopped pump passes no oil in either direction. Without a bypass the flow breaks off at once when the pump stops, which overestimates the surge.
+- The moment of inertia of the unit is not modelled; you set the ramp time.
 
 ### Performance
 
@@ -219,7 +243,7 @@ solver.Step(1);
 
 Оба массовых расхода на концах дуги положительны от начала к концу, в кг/с. Расход поставщика положителен при подаче в сеть. Если нефть выходила через конец трубы, её состав за последний внутренний шаг записан в `OutletFlow`, если через начало — в `InletFlow`. Этот состав может объединять несколько партий и отличаться от состава нефти, оставшейся в крайней ячейке. Снимок `GetBatchProfile(7)` показывает текущее содержимое трубы с координатами границ в метрах от начала. Стоимость построения снимка пропорциональна числу ячеек и партий. `HydraulicMass` показывает гидравлический запас в кг, `RelativeMassError` — относительное расхождение запасов, `WaveSpeedWarnings` — предупреждения об отклонении скорости волны.
 
-Модель использует резкий фронт, неизменную при пошаговом расчёте сетку и одну замороженную скорость волны на трубу. Дисперсия, теплообмен, прогноз прихода фронта и обратные клапаны выходят за рамки этапа.
+Модель использует резкий фронт, неизменную при пошаговом расчёте сетку и одну замороженную скорость волны на трубу. Дисперсия, теплообмен и прогноз прихода фронта выходят за рамки этапа.
 
 ### Управляющие действия
 
@@ -235,7 +259,9 @@ solver.Step(1, [new SetOpeningAction(7, 0.4), new SetFrequencyAction(12, 0.95)])
 |---|---|---|
 | `SetOpeningAction` | `ValveModel` | открытие h/d от 0 до 1; при 0 и значениях меньше 1e-9 задвижка закрыта |
 | `SetResistanceAction` | `LocalResistanceModel` | коэффициент сопротивления ξ > 0 |
-| `SetFrequencyAction` | `PumpModel` | относительная частота > 0 |
+| `SetFrequencyAction` | `PumpModel` | относительная частота > 0, меняется сразу; при значениях меньше 0,01 насос остановлен |
+| `StopPumpAction` | `PumpModel` | время снижения частоты до нуля, с; 0 — сразу |
+| `StartPumpAction` | `PumpModel` | время выхода на заданную частоту, с, и относительная частота (по умолчанию 1) |
 | `SetPressureAction` | поставщик или потребитель | абсолютное давление, Па |
 | `SetMassFlowRateAction` | поставщик или потребитель | подача или отбор ≥ 0, кг/с |
 | `SetSupplyAction` | `ProducerModel` | состав и температура, К; при отключённом `EnableBatchTracking` не влияет на нестационарные шаги |
@@ -251,6 +277,28 @@ var undo = graph.Apply(actions);
 Для собственных моделей наследуйте `ArcAction<TModel>` или `NodeAction<TModel>`.
 
 Сопротивление задвижки определяется её открытием: ξ = ξ₀ + (1/(ε·n) − 1)², где n — открытая доля сечения трубы, ε = 0,57 + 0,043/(1,1 − n) — сжатие струи по Альтшулю, ξ₀ — сопротивление полностью открытой задвижки (по умолчанию 0,05). Чтобы задавать ξ напрямую, используйте `LocalResistanceModel`.
+
+### Обратные клапаны и отключение насоса
+
+`CheckValveModel` пропускает нефть только от своего начала к концу. Его аргументы: ID дуги, диаметр в метрах и коэффициент сопротивления ξ открытого клапана. Поставьте его параллельно насосу, от всасывания к нагнетанию, и после отключения агрегата поток пойдёт в обход:
+
+```csharp
+graph.AddArc(new CheckValveModel(30, 0.5, 3), 1, 2); // обвод насоса 12 между узлами 1 и 2
+
+solver.Step(1, [new StopPumpAction(12, 10)]);        // останов за 10 с
+solver.Step(60);
+solver.Step(1, [new StartPumpAction(12, 10)]);
+```
+
+После каждого решения решатель проверяет клапаны, переключает те, чьё положение неверно, и решает тот же внутренний шаг заново, поэтому в принятом результате нет обратного потока. Стационарный расчёт работает так же. Если положения не установились, расчёт завершается ошибкой с ID клапанов, а шаг откатывается.
+
+Частота насоса меняется линейно на каждом внутреннем шаге. Новая команда начинает с текущей частоты. Стационарный расчёт ход не продвигает и использует текущую частоту.
+
+Упрощения:
+
+- Клапан переключается мгновенно, инерция диска и демпфер не учитываются.
+- Остановленный насос не пропускает нефть ни в одну сторону. Без обвода поток при останове обрывается сразу, и скачок давления завышен.
+- Момент инерции агрегата не учитывается, время хода задаёте вы.
 
 ### Производительность
 

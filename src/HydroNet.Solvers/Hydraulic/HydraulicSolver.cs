@@ -13,6 +13,11 @@ using HydroNet.Solvers.Numerics;
 namespace HydroNet.Solvers.Hydraulic;
 
 /// <summary>Решает стационарную гидравлическую задачу методом глобального градиента.</summary>
+/// <remarks>
+/// Положение обратных клапанов <see cref="ICheckValveArc"/> находится вместе с решением: пока оно противоречит расходам
+/// и давлениям, клапаны переключаются и расчёт повторяется, не больше 10 + 2K раз для K клапанов. При отказе расчёта
+/// возвращается исходное положение.
+/// </remarks>
 public sealed class HydraulicSolver
 {
     /// <summary>
