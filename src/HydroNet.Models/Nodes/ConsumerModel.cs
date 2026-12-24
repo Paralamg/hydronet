@@ -20,6 +20,14 @@ public sealed class ConsumerModel : NodeModel
     /// </param>
     public void SetBoundary(double value) => ChangeBoundary(value, -1);
 
+    /// <inheritdoc/>
+    internal override double ExchangeBoundary(NodeBorderType type, double value)
+    {
+        var previous = BoundaryValue(type);
+        SetBoundary(value);
+        return previous;
+    }
+
     /// <summary>Создаёт потребителя с заданным давлением. Внешний расход определяется балансом сети.</summary>
     /// <param name="id">Идентификатор узла.</param>
     /// <param name="pressure">Положительное абсолютное давление, Па.</param>
