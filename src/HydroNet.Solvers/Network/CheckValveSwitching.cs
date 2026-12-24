@@ -1,19 +1,17 @@
+using HydroNet.Solvers.Numerics;
 
 namespace HydroNet.Solvers.Network;
 
 /// <summary>Переключения обратных клапанов одного гидравлического расчёта.</summary>
 /// <remarks>
 /// Обычно за проход переключаются все клапаны, положение которых противоречит решению. Если набор положений
-/// повторился или совместное закрытие отсекло часть сети, дальше за проход переключается один клапан с наименьшим Id
-/// дуги. Число проходов ограничено 10 + 2K для K клапанов. Создаётся при первом переключении, затраты O(K) на проход.
+/// повторился, дальше за проход переключается один клапан с наименьшим Id дуги. Число проходов ограничено 10 + 2K для K клапанов. Создаётся при первом переключении, затраты O(K) на проход.
 /// </remarks>
 internal sealed class CheckValveSwitching
 {
     private readonly ComputationalNetwork _network;
     private readonly int _limit;
     private readonly HashSet<string> _seen;
-    private readonly HashSet<int> _recovered = [];
-    private int[] _lastClosed = [];
     private bool _oneByOne;
     private int _passes;
 
@@ -33,39 +31,45 @@ internal sealed class CheckValveSwitching
     public void Switch(List<int> violators)
     {
         int[] switched = _oneByOne ? [violators.MinBy(ArcId)] : [.. violators];
-        var close = !IsClosed(switched[0]);
-        Apply(switched, close);
-        _lastClosed = close ? switched : [];
-        if (!_seen.Add(Positions()))
-            _oneByOne = true;
+        Apply(switched, close: !IsClosed(switched[0]));
     }
 
-    /// <summary>Меняет положения после отказа из-за части сети без опоры давления или с несовместимым балансом.</summary>
-    /// <returns><see langword="false"/>, если других положений для проверки нет.</returns>
+    /// <summary>Открывает клапаны, через которые часть сети без опоры давления или баланса может получить расход.</summary>
+    /// <param name="isolated">Индексы расчётных узлов этой части.</param>
+    /// <param name="tolerance">Допуск суммы внешних расходов части, кг/с.</param>
+    /// <returns><see langword="false"/>, если подходящих закрытых клапанов на границе части нет.</returns>
     /// <remarks>
-    /// Если последним проходом закрылось несколько клапанов, закрытым остаётся один: узел между двумя клапанами подряд
-    /// отсекает только их совместное закрытие. Иначе открываются остальные закрытые клапаны: через них часть сети
-    /// может получить расход. Для каждого последним закрытого клапана это делается один раз.
+    /// При нехватке нефти открываются клапаны внутрь части, при избытке — наружу. Если внешних расходов нет, подходит
+    /// любое направление: открытый клапан только задаёт давление. Лишние из открытых закроет следующая проверка.
+    /// Клапаны других частей не меняются. Затраты O(N + K) для N узлов сети.
     /// </remarks>
     /// <exception cref="InvalidOperationException">Положения не установились за допустимое число проходов.</exception>
-    public bool TryRecover()
+    public bool TryRecover(List<int> isolated, double tolerance)
     {
-        int[] opened;
-        if (_lastClosed.Length > 1)
+        var inside = new bool[_network.NodeCount];
+        var supply = new CompensatedSum();
+        foreach (var node in isolated)
         {
-            var kept = _lastClosed.MinBy(ArcId);
-            opened = [.. _lastClosed.Where(index => index != kept)];
-            _lastClosed = [kept];
-        }
-        else
-        {
-            opened = [.. Enumerable.Range(0, _network.CheckValves.Count).Where(IsClosed).Except(_lastClosed)];
-            if (opened.Length == 0 || !_recovered.Add(_lastClosed is [var last] ? last : -1))
-                return false;
+            inside[node] = true;
+            supply.Add(_network.ExternalFlow(node));
         }
 
-        _oneByOne = true;
-        Apply(opened, close: false);
+        var inward = new List<int>();
+        var outward = new List<int>();
+        for (var i = 0; i < _network.CheckValves.Count; i++)
+        {
+            var branch = _network.Branches[_network.CheckValves[i].Branch];
+            if (IsClosed(i) && inside[branch.Start] != inside[branch.End])
+                (inside[branch.End] ? inward : outward).Add(i);
+        }
+
+        var opened = supply.Value < -tolerance ? inward
+            : supply.Value > tolerance ? outward
+            : inward.Count > 0 ? inward : outward;
+        if (opened.Count == 0)
+            return false;
+
+        Apply([.. opened], close: false);
         return true;
     }
 
@@ -82,6 +86,8 @@ internal sealed class CheckValveSwitching
         foreach (var index in valves)
             _network.CheckValves[index].Arc.SetClosed(close);
         _network.RefreshClosures();
+        if (!_seen.Add(Positions()))
+            _oneByOne = true;
     }
 
     private bool IsClosed(int index) => _network.CheckValves[index].Arc.IsClosed;

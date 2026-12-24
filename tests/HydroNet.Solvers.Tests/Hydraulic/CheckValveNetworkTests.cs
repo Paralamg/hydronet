@@ -4,6 +4,7 @@ using HydroNet.Abstractions.Models;
 using HydroNet.Abstractions.Waves;
 using HydroNet.Models.Arcs;
 using HydroNet.Models.Nodes;
+using HydroNet.Models.Pipes;
 using HydroNet.Network;
 using HydroNet.Solvers.Dynamic;
 using HydroNet.Solvers.Hydraulic;
@@ -130,6 +131,50 @@ public class CheckValveNetworkTests
 
         Assert.That(valve.IsClosed, Is.False);
         Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(100).Within(1e-9));
+    }
+
+    // The reverse flow through each pair exceeds the demand, so both valves of every pair close together.
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(10)]
+    public void SmallDemandsBetweenValves(int count)
+    {
+        var graph = Graph(ProducerModel.FromPressure(1, Low, Mix, Temperature),
+            ProducerModel.FromPressure(2, High, Mix, Temperature));
+        var valves = new List<CheckValveModel>();
+        for (var i = 0; i < count; i++)
+        {
+            graph.AddNode(ConsumerModel.FromMassFlowRate(10 + i, 50));
+            valves.Add(Valve(graph, 100 + 2 * i, 1, 10 + i));
+            Assert.That(Valve(graph, 101 + 2 * i, 10 + i, 2).IsClosed, Is.False);
+        }
+
+        Solve(graph);
+
+        Assert.That(valves.Select(valve => valve.InletFlow.MassFlowRate), Is.All.EqualTo(50).Within(1e-8));
+    }
+
+    // While the valve is closed, the pressure behind it is negative and the unrelated dead end has no valid pressure.
+    [Test]
+    public void DeadEndDoesNotRejectIntermediateMode()
+    {
+        var demand = ConsumerModel.FromMassFlowRate(3, 10);
+        var graph = Graph(ProducerModel.FromPressure(1, 3e6, Mix, Temperature), new JunctionModel(2), demand,
+            ProducerModel.FromPressure(4, 3.2e6, Mix, Temperature), new JunctionModel(5));
+        graph.AddArc(new LocalResistanceModel(10, Diameter, 3), 1, 2);
+        var valve = new CheckValveModel(20, Diameter, 3);
+        graph.AddArc(valve, 2, 3);
+        graph.AddArc(new PipeModel(30, 100_000, Diameter, Roughness, 0), 4, 3);
+        graph.AddArc(new PipeModel(31, 1000, Diameter, Roughness, 30), 3, 5);
+        Bind(graph);
+        new HydraulicSolver().Solve(graph, Options);
+        Assert.That(valve.IsClosed, Is.True);
+
+        demand.SetBoundary(1000);
+        new HydraulicSolver().Solve(graph, Options);
+
+        Assert.That(valve.IsClosed, Is.False);
+        Assert.That(graph.Nodes[4].Model!.CalcFlow.Pressure, Is.Positive);
     }
 
     [Test]

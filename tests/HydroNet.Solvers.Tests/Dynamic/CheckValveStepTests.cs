@@ -77,6 +77,33 @@ public class CheckValveStepTests
         Assert.That(valve.InletFlow.MassFlowRate, Is.Positive);
     }
 
+    // All pipe ends have given pressures, so the repeated pass starts with zero residuals.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void NodeBalanceHoldsAfterSwitch(bool switches)
+    {
+        var graph = new Graph();
+        var middle = ConsumerModel.FromPressure(2, Pin - 2e5);
+        var last = ConsumerModel.FromPressure(3, Pin - 4e5);
+        graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
+        graph.AddNode(middle);
+        graph.AddNode(last);
+        var pipe = WavePipe(7, Horizontal(5000, 1000));
+        var valve = new CheckValveModel(20, Diameter, Resistance);
+        graph.AddArc(pipe, 1, 2);
+        graph.AddArc(valve, 2, 3);
+        var solver = Start(graph);
+
+        middle.SetBoundary(Pin - 3e5);
+        if (switches)
+            last.SetBoundary(Pin);
+        solver.Step(solver.TimeStep, new HydraulicOptions { PressureAccuracy = 1e-6, FlowRateAccuracy = 1e-10 });
+
+        Assert.That(valve.IsClosed, Is.EqualTo(switches));
+        Assert.That(pipe.OutletFlow.MassFlowRate - valve.InletFlow.MassFlowRate + middle.CalcFlow.MassFlowRate,
+            Is.Zero.Within(1e-9));
+    }
+
     private static (DynamicSolver Solver, ConsumerModel Sink) Line(ArcModel arc)
     {
         var graph = new Graph();
