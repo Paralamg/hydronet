@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
@@ -13,6 +14,11 @@ using HydroNet.Solvers.Numerics;
 namespace HydroNet.Solvers.Hydraulic;
 
 /// <summary>Решает стационарную гидравлическую задачу методом глобального градиента.</summary>
+/// <remarks>
+/// Положение обратных клапанов <see cref="ICheckValveArc"/> находится вместе с решением: пока оно противоречит расходам
+/// и давлениям, клапаны переключаются и расчёт повторяется, не больше 10 + 2K раз для K клапанов. При отказе расчёта
+/// возвращается исходное положение.
+/// </remarks>
 public sealed class HydraulicSolver
 {
     /// <summary>
@@ -67,6 +73,18 @@ public sealed class HydraulicSolver
 
     /// <summary>Индексы закрытых арок расчётного представления в порядке возрастания.</summary>
     private int[] _closedIndices = [];
+
+    /// <summary>
+    /// Индексы обратных клапанов среди <see cref="Arcs"/> в порядке <see cref="ComputationalNetwork.CheckValves"/>;
+    /// −1 у закрытых и отсечённых.
+    /// </summary>
+    private int[] _checkValves = [];
+
+    /// <summary>Узел отсечён как тупиковый, по индексу расчётного узла.</summary>
+    private bool[] _isPeeled = [];
+
+    /// <summary>Узлы части сети, из-за которой отклонена структура или баланс; буфер <see cref="BeginPass"/>.</summary>
+    private readonly List<int> _isolated = [];
 
     /// <summary>Индексы расчётных узлов со свободным давлением (строк МГГ) в порядке возрастания.</summary>
     private int[] NodesWithKnownFlow { get; set; } = [];
@@ -237,6 +255,103 @@ public sealed class HydraulicSolver
         if (Diagnostics.Enabled)
             Diagnostics.Solves++;
 
+        network.SaveCheckValves();
+        CheckValveSwitching? switching = null;
+        try
+        {
+            BeginPass(network, options, dynamicStep, maxDegree, ref switching);
+        }
+        catch
+        {
+            network.RestoreCheckValves();
+            throw;
+        }
+
+        // Only ModelBranch arcs write graph states during iterations; nodes, profiles and two-ports are written
+        // after a successful solve (WriteResults, CompleteStep).
+        var whole = writeSteadyResults ? GraphSnapshot.Capture(network.Graph, includeWaveSources: true) : null;
+        var original = whole is null ? network.CaptureModelArcStates() : [];
+
+        try
+        {
+            for (var repeated = false; ; repeated = true)
+            {
+                SolveHydraulic(options, token, repeated);
+                token.ThrowIfCancellationRequested();
+                if (_checkValves.Length == 0)
+                {
+                    RequirePositivePressures();
+                    RestoreDeadEnds(options)?.Throw();
+                    break;
+                }
+
+                // A rejected mode may have non-physical pressures, so the valves are checked before them.
+                if (FindCheckValveViolators(options) is not { } violators)
+                {
+                    RequirePositivePressures();
+                    break;
+                }
+
+                (switching ??= new CheckValveSwitching(network)).Switch(violators);
+                BeginPass(network, options, dynamicStep, maxDegree, ref switching);
+            }
+
+            var reactions = GetReactions();
+            CommitResults(reactions);
+            if (writeSteadyResults)
+                network.WriteResults();
+        }
+        catch
+        {
+            network.RestoreCheckValves();
+            if (whole is null)
+                network.RestoreModelArcStates(original);
+            else
+                whole.Restore(network.Graph);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Готовит структуру для текущего режима закрытия и начальное приближение из принятого состояния представления.
+    /// </summary>
+    /// <remarks>
+    /// Если часть сети осталась без опоры давления или её заданные расходы несовместимы, сначала проверяются другие
+    /// положения обратных клапанов (<see cref="CheckValveSwitching.TryRecover"/>).
+    /// </remarks>
+    private void BeginPass(ComputationalNetwork network, HydraulicOptions options, bool dynamicStep, int maxDegree,
+        ref CheckValveSwitching? switching)
+    {
+        while (true)
+        {
+            var cloning = false;
+            try
+            {
+                _isolated.Clear();
+                Prepare(network, dynamicStep);
+                if (_linearSolver is not null)
+                    _linearSolver.MaxDegreeOfParallelism = maxDegree;
+                cloning = true;
+                CloneConditionsFromNetwork();
+                cloning = false;
+                _components?.ValidateSupplies(network, options.FlowRateAccuracy, _isolated);
+                return;
+            }
+            catch (ArgumentException error) when (!cloning && network.CheckValves.Count > 0)
+            {
+                switching ??= new CheckValveSwitching(network);
+                if (switching.TryRecover(_isolated, options.FlowRateAccuracy))
+                    continue;
+                if (switching.ClosedValves() is not { Length: > 0 } closed)
+                    throw;
+                throw new ArgumentException($"{error.Message} При расчёте закрыты обратные клапаны {closed}.", error);
+            }
+        }
+    }
+
+    /// <summary>Строит структуру узловой системы, если она не соответствует представлению и его режиму.</summary>
+    private void Prepare(ComputationalNetwork network, bool dynamicStep)
+    {
         // The structure depends on the topology and the boundary types, which a network keeps for its whole life
         // (RefreshBoundaries rejects a changed type), on the closure mode and on the kind of solve. Repeated steps in
         // one mode reuse the template and the analysis; a new mode of the same network keeps the node arrays.
@@ -249,7 +364,7 @@ public sealed class HydraulicSolver
             if (!ReferenceEquals(_network, network))
                 BindNodes(network);
             SelectBranches(network);
-            var components = PressureComponents.Analyze(network, Arcs, _closedIndices, dynamicStep);
+            var components = PressureComponents.Analyze(network, Arcs, _closedIndices, dynamicStep, _isolated);
             // After the references: a temporary reference is never peeled and keeps the choice of the full component.
             var deadEnds = DeadEnds.Analyze(network, Arcs, components);
             Peel(deadEnds);
@@ -259,35 +374,55 @@ public sealed class HydraulicSolver
                 Diagnostics.StructureBuilds++;
             Lap(ref Diagnostics.StructureTicks, started);
         }
+    }
 
-        if (_linearSolver is not null)
-            _linearSolver.MaxDegreeOfParallelism = maxDegree;
-        CloneConditionsFromNetwork();
-        _components?.ValidateSupplies(network, options.FlowRateAccuracy);
+    /// <summary>
+    /// Находит обратные клапаны, положение которых противоречит найденному решению, и давления тупиковых узлов, если
+    /// они для этого нужны.
+    /// </summary>
+    /// <param name="options">
+    /// Обратный расход в пределах <see cref="HydraulicOptions.FlowRateAccuracy"/> — погрешность баланса, а не поток;
+    /// <see cref="CommitResults"/> записывает его нулём. Закрытый клапан открывает перепад больше
+    /// <see cref="HydraulicOptions.PressureAccuracy"/>.
+    /// </param>
+    /// <returns>
+    /// Индексы в <see cref="ComputationalNetwork.CheckValves"/>: открытые клапаны с обратным расходом, а если таких
+    /// нет — закрытые с прямым перепадом. <see langword="null"/>, если все положения верны; тогда давления тупиковых
+    /// узлов найдены.
+    /// </returns>
+    private List<int>? FindCheckValveViolators(HydraulicOptions options)
+    {
+        List<int>? violators = null;
+        for (var i = 0; i < _checkValves.Length; i++)
+            if (_checkValves[i] is var active and >= 0 && _inletFlows[active] < -options.FlowRateAccuracy)
+                (violators ??= []).Add(i);
 
-        // Only ModelBranch arcs write graph states during iterations; nodes, profiles and two-ports are written
-        // after a successful solve (WriteResults, CompleteStep).
-        var whole = writeSteadyResults ? GraphSnapshot.Capture(network.Graph, includeWaveSources: true) : null;
-        var original = whole is null ? network.CaptureModelArcStates() : [];
+        // A dead end hanging on a rejected mode may have no pressure at all, so it is restored only when needed.
+        violators ??= FindOpening(skipDeadEnds: true);
+        if (violators is not null)
+            return violators;
+        var failure = RestoreDeadEnds(options);
+        violators = FindOpening(skipDeadEnds: false);
+        if (violators is null)
+            failure?.Throw();
+        return violators;
 
-        try
+        List<int>? FindOpening(bool skipDeadEnds)
         {
-            SolveHydraulic(options, token);
-            token.ThrowIfCancellationRequested();
-            RequirePositivePressures();
-            RestoreDeadEnds(options);
-            var reactions = GetReactions();
-            CommitResults(reactions);
-            if (writeSteadyResults)
-                network.WriteResults();
-        }
-        catch
-        {
-            if (whole is null)
-                network.RestoreModelArcStates(original);
-            else
-                whole.Restore(network.Graph);
-            throw;
+            List<int>? opening = null;
+            var valves = _network!.CheckValves;
+            for (var i = 0; i < valves.Count; i++)
+            {
+                if (!valves[i].Arc.IsClosed)
+                    continue;
+                var branch = _network.Branches[valves[i].Branch];
+                if (skipDeadEnds && (_isPeeled[branch.Start] || _isPeeled[branch.End]))
+                    continue;
+                if (NodesPressure[branch.Start] - NodesPressure[branch.End] > options.PressureAccuracy)
+                    (opening ??= []).Add(i);
+            }
+
+            return opening;
         }
     }
 
@@ -429,7 +564,15 @@ public sealed class HydraulicSolver
         }
     }
 
-    private void SolveHydraulic(HydraulicOptions options, CancellationToken token)
+    /// <summary>Выполняет итерации МГГ от текущего приближения.</summary>
+    /// <param name="options">Допуски и предел итераций.</param>
+    /// <param name="token">Токен отмены.</param>
+    /// <param name="repeated">
+    /// Повтор после переключения клапанов: приближение взято из принятого слоя, а двухполюсники хранят концевые
+    /// расходы отвергнутого прохода, поэтому нулевая невязка ещё не означает согласованных расходов и нужна
+    /// хотя бы одна поправка.
+    /// </param>
+    private void SolveHydraulic(HydraulicOptions options, CancellationToken token, bool repeated)
     {
         var smallStep = false;
         var (inletCorrection, outletCorrection) = (_inletCorrection, _outletCorrection);
@@ -442,7 +585,7 @@ public sealed class HydraulicSolver
             var flowRateBalance = GetFlowRateBalance();
             var balanced = ResidualsWithinTolerance(options, flowRateBalance);
             var converged = balanced &&
-                            (smallStep || (ResidualsAreZero() && Array.TrueForAll(flowRateBalance, r => r == 0)));
+                            (smallStep || ((!repeated || iteration > 0) && ResidualsAreZero() && Array.TrueForAll(flowRateBalance, r => r == 0)));
             Lap(ref Diagnostics.EvaluateTicks, started);
             if (converged)
                 return;
@@ -809,6 +952,9 @@ public sealed class HydraulicSolver
 
         for (var index = 0; index < ArcsCount; index++)
             network.SetBranchFlows(_activeIndices[index], _inletFlows[index], _outletFlows[index]);
+        foreach (var index in _checkValves)
+            if (index >= 0 && _inletFlows[index] < 0)
+                network.SetBranchFlows(_activeIndices[index], 0, 0);
         foreach (var (_, index, _) in _peeled)
             network.SetBranchFlows(index, 0, 0);
         foreach (var index in _closedIndices)
@@ -881,6 +1027,8 @@ public sealed class HydraulicSolver
 
         _components = components;
         _deadEnds = deadEnds;
+        _isPeeled = peeled;
+        _checkValves = [.. network.CheckValves.Select(valve => Math.Max(-1, Array.BinarySearch(_activeIndices, valve.Branch)))];
         _references = components?.References ?? [];
         NodesWithKnownFlow = [.. nodesWithKnownFlow];
         _knownFlowRows = knownFlowRows;
@@ -987,21 +1135,37 @@ public sealed class HydraulicSolver
     /// точный ноль. Арка <see cref="ModelBranch"/> пишет состояние модели при найденном давлении, стационарная
     /// труба — нулевой профиль. Затраты O(P) вычислений законов на итерацию для P отсечённых арок.
     /// </remarks>
-    /// <exception cref="InvalidOperationException">Давление узла не найдено.</exception>
-    private void RestoreDeadEnds(HydraulicOptions options)
+    /// <returns>
+    /// Первый отказ или <see langword="null"/>. Ненайденное давление и все давления за ним — NaN, остальные ветви
+    /// восстановлены: в отвергаемом режиме клапанов часть тупиков может не иметь решения.
+    /// </returns>
+    private ExceptionDispatchInfo? RestoreDeadEnds(HydraulicOptions options)
     {
+        ExceptionDispatchInfo? failure = null;
         for (var k = _peeled.Length - 1; k >= 0; k--)
         {
             var (arc, _, node) = _peeled[k];
             var atEnd = arc.End == node;
             var known = NodesPressure[atEnd ? arc.Start : arc.End];
-            NodesPressure[node] = arc switch
+            NodesPressure[node] = double.NaN;
+            if (double.IsNaN(known))
+                continue;
+            try
             {
-                LawBranch law => DeadEnds.SolvePressure(new BranchAtZeroFlow(law), known, atEnd, options, arc.ArcId),
-                TwoPortBranch { Element: SegmentedTwoPort pipe } => pipe.SolveZeroFlow(known, atEnd, options),
-                _ => throw new UnreachableException()
-            };
+                NodesPressure[node] = arc switch
+                {
+                    LawBranch law => DeadEnds.SolvePressure(new BranchAtZeroFlow(law), known, atEnd, options, arc.ArcId),
+                    TwoPortBranch { Element: SegmentedTwoPort pipe } => pipe.SolveZeroFlow(known, atEnd, options),
+                    _ => throw new UnreachableException()
+                };
+            }
+            catch (InvalidOperationException error)
+            {
+                failure ??= ExceptionDispatchInfo.Capture(error);
+            }
         }
+
+        return failure;
     }
 
     internal static Dictionary<Node, int> IndexNodes(IReadOnlyList<Node> nodes)

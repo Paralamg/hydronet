@@ -32,6 +32,11 @@ namespace HydroNet.Solvers.Dynamic;
 /// Давления абсолютные, Па. Массовый расход, кг/с, положителен от начала дуги к концу.
 /// Один экземпляр предназначен для последовательных вызовов.
 /// <para>
+/// На каждом внутреннем шаге решатель продвигает управление дуг <see cref="ITimeDependentArc"/>, заново читает режим
+/// закрытия и переключает обратные клапаны <see cref="ICheckValveArc"/>. При отказе шага пользователя возвращаются и
+/// управление, и положения клапанов.
+/// </para>
+/// <para>
 /// Стационарный расчёт графа после <see cref="Initialize"/> (<see cref="StaticSolver.Solve"/> или
 /// <see cref="HydraulicSolver.Solve(Graph, HydraulicOptions?, CancellationToken)"/>) записывает описанию трубы новый
 /// стационарный профиль, и волновая расчётная труба этого решателя перестаёт быть источником профиля: это новое
@@ -69,6 +74,7 @@ public sealed class DynamicSolver
     internal int PreparationBoundaryCount => _preparation?.BoundaryCount ?? 0;
     private WaveGrid[] _grids = [];
     private IRestorableArc[] _restorables = [];
+    private ITimeDependentArc[] _timeDependents = [];
     // Rollback buffers of the user step, reused by every Step of one initialization.
     private GraphSnapshot? _snapshot;
     private ComputationalNetwork.State? _state;
@@ -164,6 +170,7 @@ public sealed class DynamicSolver
         _grids = setup.Grids;
         _preparation = setup.Preparation;
         _restorables = setup.Restorables;
+        _timeDependents = setup.TimeDependents;
         (_snapshot, _state, _saved) = (null, null, new object[_restorables.Length]);
         _waveSpeedTolerance = options.WaveSpeedTolerance;
         _maxDegree = options.MaxDegreeOfParallelism;
@@ -182,9 +189,10 @@ public sealed class DynamicSolver
     /// <param name="options">Допуски МГГ. Если не заданы, используются <see cref="HydraulicOptions"/> по умолчанию.</param>
     /// <param name="token">Токен отмены шага.</param>
     /// <remarks>
-    /// Шаг пользователя делится на m = T/Δt внутренних шагов. Границы узлов и режим закрытия задвижек
-    /// (<see cref="IClosableArc.IsClosed"/>) перечитываются один раз в начале и постоянны на всех внутренних шагах:
-    /// быстрые события (закрытие крана, останов насоса) нужно проходить мелким шагом пользователя. При смене режима
+    /// Шаг пользователя делится на m = T/Δt внутренних шагов. Границы узлов и открытие задвижек
+    /// постоянны на всех внутренних шагах: быстрое закрытие крана нужно проходить мелким шагом пользователя. Ход частоты
+    /// насоса продвигается, а режим закрытия (<see cref="IClosableArc.IsClosed"/>) перечитывается на каждом внутреннем
+    /// шаге, обратные клапаны переключаются внутри него. При смене режима
     /// закрытия узловой решатель перестраивает шаблон и разбиение на блоки за O(N + M log M); сетки и профили
     /// волновых труб сохраняются. Закрытая задвижка получает 0 кг/с на обоих концах. Часть сети, отсечённая
     /// закрытыми задвижками, решается по своим уравнениям, если в ней есть заданное давление или волновая труба.
@@ -295,6 +303,8 @@ public sealed class DynamicSolver
         var saved = _saved;
         for (var i = 0; i < _restorables.Length; i++)
             saved[i] = _restorables[i].SaveAcceptedState();
+        foreach (var arc in _timeDependents)
+            arc.SaveTimeState();
         WaveSpeedWarning[] warnings;
         IReadOnlyList<IModelAction>? undo = null;
         try
@@ -302,11 +312,14 @@ public sealed class DynamicSolver
             if (actions is not null)
                 undo = _graph!.Apply(actions);
             network.RefreshBoundaries();
-            network.RefreshClosures();
             _transport?.BeginUserStep();
             for (var i = 0; i < count; i++)
             {
                 token.ThrowIfCancellationRequested();
+                // The controls are taken at the end of the inner step; a ramp may close or open its arc.
+                foreach (var arc in _timeDependents)
+                    arc.Advance(inner);
+                network.RefreshClosures();
                 _transport?.Capture();
                 _preparation!.BeginStep(inner, token);
                 _hydraulic.Solve(network, options, token, dynamicStep: true, maxDegree: _maxDegree);
@@ -327,6 +340,9 @@ public sealed class DynamicSolver
                 _restorables[i].RestoreAcceptedState(saved[i]);
             network.RestoreState(state);
             graph.Restore(_graph!);
+            // Before the undo: it returns the controls set directly or changed by the actions of this step.
+            foreach (var arc in _timeDependents)
+                arc.RestoreTimeState();
             if (undo is not null)
                 _graph!.Rollback(undo, error);
             throw;
@@ -366,6 +382,7 @@ public sealed class DynamicSolver
         _preparation = null;
         _grids = [];
         _restorables = [];
+        _timeDependents = [];
         (_snapshot, _state, _saved) = (null, null, []);
         WaveSpeedWarnings = [];
     }

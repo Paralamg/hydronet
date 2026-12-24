@@ -48,6 +48,7 @@ internal sealed class PressureComponents
     /// аркой, назначается временная. В стационарном расчёте каждая компонента обязана содержать узел с заданным
     /// давлением.
     /// </param>
+    /// <param name="isolated">Перед исключением из-за недостающей опоры получает индексы узлов этой части сети.</param>
     /// <returns>Опоры компонент.</returns>
     /// <remarks>Затраты O(N + M + K) времени и памяти для N узлов, M активных и K закрытых арок.</remarks>
     /// <exception cref="ArgumentException">
@@ -56,7 +57,7 @@ internal sealed class PressureComponents
     /// либо в отсечённой группе нет узла графа.
     /// </exception>
     public static PressureComponents Analyze(ComputationalNetwork network, Branch[] active, int[] closed,
-        bool dynamicStep)
+        bool dynamicStep, List<int>? isolated = null)
     {
         Guard.IsNotNull(network);
         Guard.IsNotNull(active);
@@ -156,6 +157,7 @@ internal sealed class PressureComponents
                 if (Find(bundle, other) == root)
                     for (var k = starts[other]; k < starts[other + 1]; k++)
                         slots.Add(order[k]);
+            isolated?.AddRange(slots);
             var nodes = ListNodes(network, [.. slots], 0, slots.Count);
             throw new ArgumentException(
                 $"В частях сети, связанных только закрытыми арками (узлы {nodes}), нет заданного давления.");
@@ -172,6 +174,7 @@ internal sealed class PressureComponents
             // The first slot holds the lowest index of the component, a graph node if the component has one.
             if (!cut[c])
             {
+                isolated?.AddRange(order[start..end]);
                 var nodes = ListNodes(network, order, start, end);
                 throw new ArgumentException(nodes.Length > 0
                     ? $"В компоненте (узлы {nodes}) нет заданного давления."
@@ -218,12 +221,13 @@ internal sealed class PressureComponents
     /// </summary>
     /// <param name="network">Расчётное представление с текущими заданными расходами узлов.</param>
     /// <param name="tolerance">Абсолютный допуск дисбаланса, кг/с.</param>
+    /// <param name="isolated">Перед исключением получает индексы узлов группы.</param>
     /// <remarks>
     /// Каждая группа проверяется отдельно, поэтому дисбалансы разных групп друг друга не компенсируют.
     /// Затраты O(N) по узлам отсечённых групп.
     /// </remarks>
     /// <exception cref="ArgumentException">Дисбаланс группы неконечен или превышает допуск.</exception>
-    public void ValidateSupplies(ComputationalNetwork network, double tolerance)
+    public void ValidateSupplies(ComputationalNetwork network, double tolerance, List<int>? isolated = null)
     {
         foreach (var (start, end) in _groups)
         {
@@ -234,6 +238,7 @@ internal sealed class PressureComponents
             if (Math.Abs(imbalance) <= tolerance)
                 continue;
 
+            isolated?.AddRange(_order[start..end]);
             var nodes = ListNodes(network, _order, start, end);
             throw new ArgumentException(
                 $"Отсечённая часть сети без заданного давления и волновых труб (узлы {nodes}) имеет дисбаланс " +

@@ -31,6 +31,8 @@ internal sealed class ComputationalNetwork
     private readonly List<SegmentedTwoPort> _steadyPipes = [];
     private readonly List<bool> _closed = [];
     private readonly List<(int Branch, IClosableArc Arc)> _closables = [];
+    private readonly List<(int Branch, ICheckValveArc Arc)> _checkValves = [];
+    private bool[] _savedCheckValves = [];
 
     private ComputationalNetwork(Graph graph) => Graph = graph;
 
@@ -110,6 +112,28 @@ internal sealed class ComputationalNetwork
             ClosureVersion++;
     }
 
+    /// <summary>Обратные клапаны и индексы их арок в порядке добавления.</summary>
+    internal IReadOnlyList<(int Branch, ICheckValveArc Arc)> CheckValves => _checkValves;
+
+    /// <summary>Запоминает положение обратных клапанов в буфере сети; повторный вызов память не выделяет.</summary>
+    internal void SaveCheckValves()
+    {
+        if (_savedCheckValves.Length != _checkValves.Count)
+            _savedCheckValves = new bool[_checkValves.Count];
+        for (var i = 0; i < _savedCheckValves.Length; i++)
+            _savedCheckValves[i] = _checkValves[i].Arc.IsClosed;
+    }
+
+    /// <summary>Возвращает положение <see cref="SaveCheckValves"/> и перечитывает режим закрытия.</summary>
+    internal void RestoreCheckValves()
+    {
+        if (_checkValves.Count == 0)
+            return;
+        for (var i = 0; i < _savedCheckValves.Length; i++)
+            _checkValves[i].Arc.SetClosed(_savedCheckValves[i]);
+        RefreshClosures();
+    }
+
     /// <summary>Возвращает индекс расчётного узла для узла графа.</summary>
     /// <param name="node">Узел графа.</param>
     /// <exception cref="ArgumentException">Узел не принадлежит графу.</exception>
@@ -148,6 +172,8 @@ internal sealed class ComputationalNetwork
         _closed.Add(closable?.IsClosed ?? false);
         if (closable is not null)
             _closables.Add((_branches.Count - 1, closable));
+        if (closable is ICheckValveArc checkValve)
+            _checkValves.Add((_branches.Count - 1, checkValve));
         if (branch is ModelBranch model)
         {
             _modelArcs.Add((model.ArcId, model.Model));

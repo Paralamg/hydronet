@@ -24,6 +24,7 @@ internal sealed class DynamicSetup
         BatchWaves = batchWaves;
         Transport = batchWaves.Count == 0 ? null : new WaveTransport(graph, batchWaves, maxDegree);
         Restorables = [.. ports.OfType<IRestorableArc>()];
+        TimeDependents = [.. graph.Arcs.Select(arc => arc.Model).OfType<ITimeDependentArc>()];
         TimeStep = timeStep;
     }
 
@@ -36,6 +37,9 @@ internal sealed class DynamicSetup
     public Dictionary<long, IWaveBatchArc> BatchWaves { get; }
     public WaveTransport? Transport { get; }
     public IRestorableArc[] Restorables { get; }
+
+    /// <summary>Модели дуг, управление которых меняется во времени, в порядке добавления дуг.</summary>
+    public ITimeDependentArc[] TimeDependents { get; }
     public double TimeStep { get; }
 
     /// <summary>
