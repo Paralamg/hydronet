@@ -187,7 +187,7 @@ public class PumpModelTests
             InletFlow = new Flow(800_000, initialFlow),
             OutletFlow = new Flow(800_000, initialFlow)
         };
-        var closed = new ValveModel(4, 0.7, 0.15) { IsClosed = true };
+        var closed = new ValveModel(4, 0.7, 0.15) { Opening = 0 };
         graph.AddArc(supply, 1, 2);
         graph.AddArc(delivery, 2, 4);
         graph.AddArc(pump, 2, 3);

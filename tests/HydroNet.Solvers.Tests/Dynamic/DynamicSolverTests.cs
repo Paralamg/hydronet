@@ -898,7 +898,7 @@ public class DynamicSolverTests
         var before = Bits(graph, solver);
         Assert.That(valve.InletFlow.MassFlowRate, Is.Positive, "the closure cuts a real flow");
 
-        valve.IsClosed = true;
+        valve.Opening = 0;
         var outlet = pipe.OutletFlow.Pressure;
         using var during = new CancellationTokenSource();
         hook.OnSolve = () =>
@@ -912,8 +912,8 @@ public class DynamicSolverTests
         Assert.That(valve.IsClosed, Is.True);
 
         hook.OnSolve = null;
-        valve.IsClosed = !reopen;
-        controlValve.IsClosed = !reopen;
+        valve.Opening = reopen ? 1 : 0;
+        controlValve.Opening = reopen ? 1 : 0;
         solver.Step(2 * dt, Tight);
         clean.Step(2 * dt, Tight);
         Assert.That(Bits(graph, solver), Is.EqualTo(Bits(control, clean)));
@@ -955,7 +955,7 @@ public class DynamicSolverTests
 
         hook.OnSolve = null;
         controlSink.SetBoundary(Pin - 3e5);
-        (branch.IsClosed, controlBranch.IsClosed) = (true, true);
+        (branch.Opening, controlBranch.Opening) = (0, 0);
         withdrawal.SetBoundary(0);
         controlWithdrawal.SetBoundary(0);
         solver.Step(2 * dt, Tight);

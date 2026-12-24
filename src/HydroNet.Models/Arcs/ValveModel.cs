@@ -5,44 +5,67 @@ using HydroNet.Models.Laws;
 
 namespace HydroNet.Models.Arcs;
 
-/// <summary>Стационарная модель задвижки с постоянным местным сопротивлением и режимом полного закрытия.</summary>
+/// <summary>Стационарная модель задвижки, сопротивление которой определяется степенью открытия.</summary>
+/// <remarks>
+/// ξ = ξ₀ + (1/(ε·n) − 1)², где ξ₀ — сопротивление полностью открытой задвижки, n — доля открытого сечения круглой
+/// трубы при подъёме затвора на h, ε = 0,57 + 0,043/(1,1 − n) — сжатие струи по Альтшулю. Для постоянного или
+/// произвольно заданного ξ служит <see cref="LocalResistanceModel"/>.
+/// </remarks>
 public sealed class ValveModel : ArcModel, IHydraulicSolver, IClosableArc
 {
     private readonly double _diameter;
-    private double _resistanceCoefficient;
+    private readonly double _openResistanceCoefficient;
+    private double _opening = 1;
 
-    /// <summary>Создаёт открытую задвижку с заданной геометрией и коэффициентом сопротивления.</summary>
+    /// <summary>Создаёт полностью открытую задвижку.</summary>
     /// <param name="id">Идентификатор дуги.</param>
     /// <param name="diameter">Диаметр проходного сечения, м.</param>
-    /// <param name="resistanceCoefficient">Положительный безразмерный коэффициент местного сопротивления ξ.</param>
-    public ValveModel(long id, double diameter, double resistanceCoefficient)
+    /// <param name="openResistanceCoefficient">
+    /// Положительный безразмерный коэффициент местного сопротивления ξ₀ полностью открытой задвижки.
+    /// </param>
+    public ValveModel(long id, double diameter, double openResistanceCoefficient = 0.05)
         : base(id)
     {
         Guard.IsTrue(double.IsFinite(diameter) && diameter > 0, nameof(diameter));
-        Guard.IsTrue(double.IsFinite(resistanceCoefficient) && resistanceCoefficient > 0, nameof(resistanceCoefficient));
+        Guard.IsTrue(double.IsFinite(openResistanceCoefficient) && openResistanceCoefficient > 0,
+            nameof(openResistanceCoefficient));
 
         _diameter = diameter;
-        _resistanceCoefficient = resistanceCoefficient;
+        _openResistanceCoefficient = openResistanceCoefficient;
+        ResistanceCoefficient = openResistanceCoefficient;
     }
 
-    /// <summary>Положительный безразмерный коэффициент местного сопротивления ξ. Можно менять между расчётами.</summary>
-    public double ResistanceCoefficient
+    /// <summary>Степень открытия h/d от 0 (полностью закрыта) до 1 (полностью открыта, по умолчанию).</summary>
+    /// <remarks>
+    /// Можно менять между расчётами; состояния концов при этом не меняются. Закрытую задвижку решатель исключает из
+    /// уравнений и записывает ей нулевой массовый расход на обоих концах.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// Значение вне отрезка [0; 1] или настолько мало, что ξ переполняется. Прежнее открытие сохраняется.
+    /// </exception>
+    public double Opening
     {
-        get => _resistanceCoefficient;
+        get => _opening;
         set
         {
-            Guard.IsTrue(double.IsFinite(value) && value > 0, nameof(value));
-            _resistanceCoefficient = value;
+            Guard.IsTrue(value is >= 0 and <= 1, nameof(value));
+            var resistance = value == 0
+                ? double.PositiveInfinity
+                : GateValveLaw.Resistance(value, _openResistanceCoefficient);
+            Guard.IsTrue(value == 0 || double.IsFinite(resistance), nameof(value));
+            _opening = value;
+            ResistanceCoefficient = resistance;
         }
     }
 
-    /// <summary>Показывает, что задвижка полностью закрыта. По умолчанию открыта.</summary>
-    /// <remarks>
-    /// Можно менять между расчётами. Команда сама по себе не меняет состояния концов, а
-    /// <see cref="ResistanceCoefficient"/> хранится независимо и действует после открытия. Закрытую задвижку
-    /// решатель исключает из уравнений и записывает ей нулевой массовый расход на обоих концах.
-    /// </remarks>
-    public bool IsClosed { get; set; }
+    /// <summary>Показывает, что задвижка полностью закрыта: <see cref="Opening"/> равно нулю.</summary>
+    public bool IsClosed => _opening == 0;
+
+    /// <summary>
+    /// Безразмерный коэффициент местного сопротивления ξ при текущем открытии, отнесённый к скорости в трубе.
+    /// У закрытой задвижки равен <see cref="double.PositiveInfinity"/>.
+    /// </summary>
+    public double ResistanceCoefficient { get; private set; }
 
     /// <summary>Вычисляет невязку перепада давления и её частные производные.</summary>
     /// <remarks>
@@ -59,6 +82,6 @@ public sealed class ValveModel : ArcModel, IHydraulicSolver, IClosableArc
             throw new InvalidOperationException($"Задвижка {Id} закрыта: уравнения перепада давления нет.");
 
         return MassFlowLaws.Valve(InletFlow.Pressure - OutletFlow.Pressure, InletFlow.MassFlowRate,
-            DensityAt(InletFlow.Pressure, OutletFlow.Pressure), _diameter, _resistanceCoefficient);
+            DensityAt(InletFlow.Pressure, OutletFlow.Pressure), _diameter, ResistanceCoefficient);
     }
 }

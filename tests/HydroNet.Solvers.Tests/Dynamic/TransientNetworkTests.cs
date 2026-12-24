@@ -293,11 +293,12 @@ public class TransientNetworkTests
     }
 
     /// <summary>
-    /// Producer — wave pipe — valve — wave pipe — pressure consumer; with <paramref name="bypass"/>, a second valve 21 of
-    /// the same resistance in parallel to the first one, returned as <c>graph.Arcs[3].Model</c>.
+    /// Producer — wave pipe — <paramref name="valve"/> — wave pipe — pressure consumer; <paramref name="bypass"/> goes in
+    /// parallel to the valve and is returned as <c>graph.Arcs[3].Model</c>.
     /// </summary>
-    private static (Graph Graph, PipeModel Upstream, ValveModel Valve, PipeModel Downstream) ValveBetweenPipes(double resistance,
-        bool bypass = false)
+    private static (Graph Graph, PipeModel Upstream, TArc Valve, PipeModel Downstream) ValveBetweenPipes<TArc>(TArc valve,
+        ValveModel? bypass = null)
+        where TArc : ArcModel
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
@@ -305,13 +306,12 @@ public class TransientNetworkTests
         graph.AddNode(ConsumerModel.FromMassFlowRate(3, 0));
         graph.AddNode(ConsumerModel.FromPressure(4, Pin - 5e5));
         var upstream = WavePipe(7, Horizontal(5000, 1000));
-        var valve = new ValveModel(20, Diameter, resistance);
         var downstream = WavePipe(8, Horizontal(5000, 1000));
         graph.AddArc(upstream, 1, 2);
         graph.AddArc(valve, 2, 3);
         graph.AddArc(downstream, 3, 4);
-        if (bypass)
-            graph.AddArc(new ValveModel(21, Diameter, resistance), 2, 3);
+        if (bypass is not null)
+            graph.AddArc(bypass, 2, 3);
         Bind(graph);
         new HydraulicSolver().Solve(graph, Tight);
         return (graph, upstream, valve, downstream);
@@ -325,7 +325,8 @@ public class TransientNetworkTests
     public void ValveClosureBetweenPipes(bool bypass)
     {
         // ξ = 3000 keeps the flow and thus the closing jump moderate.
-        var (graph, upstream, valve, downstream) = ValveBetweenPipes(3000, bypass);
+        var (graph, upstream, valve, downstream) = ValveBetweenPipes(new ValveModel(20, Diameter, 3000),
+            bypass ? new ValveModel(21, Diameter, 3000) : null);
         var hydraulic = new HydraulicSolver();
         var solver = new DynamicSolver(hydraulic);
         solver.InitializeOnGeometryGrid(graph);
@@ -338,7 +339,7 @@ public class TransientNetworkTests
         var up0 = upstream.Pressures.ToArray();
         var down0 = downstream.Pressures.ToArray();
 
-        valve.IsClosed = true;
+        valve.Opening = 0;
         solver.Step(dt, Tight);
         var bypassFlow = bypass ? graph.Arcs[3].Model!.InletFlow.MassFlowRate : 0;
         var rise = upstream.Pressures[^1] - up0[^1];
@@ -363,7 +364,7 @@ public class TransientNetworkTests
         Assert.That(hydraulic.System, Is.SameAs(closedSystem));
         Assert.That(valve.InletFlow.MassFlowRate, Is.Zero);
 
-        valve.IsClosed = false;
+        valve.Opening = 1;
         solver.Step(dt, Tight);
         Assert.That(hydraulic.System, Is.Not.SameAs(closedSystem));
         Assert.That(hydraulic.BlockCount, Is.EqualTo(1));
@@ -378,16 +379,16 @@ public class TransientNetworkTests
     [Test]
     public void SwapParallelValves()
     {
-        var (graph, upstream, first, downstream) = ValveBetweenPipes(3000, bypass: true);
-        var second = (ValveModel)graph.Arcs[3].Model!;
-        second.IsClosed = true;
+        var second = new ValveModel(21, Diameter, 3000);
+        var (graph, upstream, first, downstream) = ValveBetweenPipes(new ValveModel(20, Diameter, 3000), second);
+        second.Opening = 0;
         var solver = Start(graph);
         var dt = SafeStep(solver);
         solver.Step(dt, Tight);
         Assert.That(second.InletFlow.MassFlowRate, Is.Zero);
         Assert.That(first.InletFlow.MassFlowRate, Is.GreaterThan(0));
 
-        (first.IsClosed, second.IsClosed) = (true, false);
+        (first.Opening, second.Opening) = (0, 1);
         solver.Step(dt, Tight);
         Assert.That(first.OutletFlow.MassFlowRate, Is.Zero);
         Assert.That(first.InletFlow.MassFlowRate, Is.Zero);
@@ -400,7 +401,7 @@ public class TransientNetworkTests
     [Test]
     public void ValveResistanceStep()
     {
-        var (graph, upstream, valve, downstream) = ValveBetweenPipes(100);
+        var (graph, upstream, valve, downstream) = ValveBetweenPipes(new LocalResistanceModel(20, Diameter, 100));
         var solver = Start(graph);
         var dt = SafeStep(solver);
         var g0 = valve.InletFlow.MassFlowRate;
@@ -491,8 +492,9 @@ public class TransientNetworkTests
         }
     }
 
-    /// <summary>Producer — valve 20 — wave pipe 7 — valve 21 — pressure consumer, after the steady solve.</summary>
-    private static (Graph Graph, ValveModel InletValve, PipeModel Pipe, ValveModel OutletValve) ValveWavePipeValveLine()
+    /// <summary>Producer — valve 20 — wave pipe 7 — <paramref name="outletValve"/> — pressure consumer, after the steady solve.</summary>
+    private static (Graph Graph, ValveModel InletValve, PipeModel Pipe, TArc OutletValve) ValveWavePipeValveLine<TArc>(
+        TArc outletValve) where TArc : ArcModel
     {
         var graph = new Graph();
         graph.AddNode(ProducerModel.FromPressure(1, Pin, Mix, Temperature));
@@ -501,7 +503,6 @@ public class TransientNetworkTests
         graph.AddNode(ConsumerModel.FromPressure(4, Pin - 5e5));
         var inletValve = new ValveModel(20, Diameter, 100);
         var pipe = WavePipe(7, Horizontal(10_000, 1000));
-        var outletValve = new ValveModel(21, Diameter, 100);
         graph.AddArc(inletValve, 1, 2);
         graph.AddArc(pipe, 2, 3);
         graph.AddArc(outletValve, 3, 4);
@@ -513,7 +514,7 @@ public class TransientNetworkTests
     [Test]
     public void ValveWavePipeValve()
     {
-        var (graph, inletValve, pipe, outletValve) = ValveWavePipeValveLine();
+        var (graph, inletValve, pipe, outletValve) = ValveWavePipeValveLine(new LocalResistanceModel(21, Diameter, 100));
         var solver = Start(graph);
         var dt = SafeStep(solver);
         var g0 = pipe.InletFlow.MassFlowRate;
@@ -552,7 +553,7 @@ public class TransientNetworkTests
     [Test]
     public void TrappedWavePipe()
     {
-        var (graph, inletValve, pipe, outletValve) = ValveWavePipeValveLine();
+        var (graph, inletValve, pipe, outletValve) = ValveWavePipeValveLine(new ValveModel(21, Diameter, 100));
         var hydraulic = new HydraulicSolver();
         var solver = new DynamicSolver(hydraulic);
         solver.InitializeOnGeometryGrid(graph);
@@ -560,7 +561,7 @@ public class TransientNetworkTests
         Assert.That(pipe.InletFlow.MassFlowRate, Is.GreaterThan(0));
         var before = pipe.Pressures.ToArray();
 
-        (inletValve.IsClosed, outletValve.IsClosed) = (true, true);
+        (inletValve.Opening, outletValve.Opening) = (0, 0);
         solver.Step(dt, Tight);
         Assert.That(hydraulic.System!.RowCount, Is.EqualTo(2));
         Assert.That(pipe.Pressures[0], Is.LessThan(before[0]));
@@ -581,8 +582,8 @@ public class TransientNetworkTests
     [Test]
     public void SteadyWaveInitializationNeedsPressure()
     {
-        var (graph, inletValve, _, outletValve) = ValveWavePipeValveLine();
-        (inletValve.IsClosed, outletValve.IsClosed) = (true, true);
+        var (graph, inletValve, _, outletValve) = ValveWavePipeValveLine(new ValveModel(21, Diameter, 100));
+        (inletValve.Opening, outletValve.Opening) = (0, 0);
         var solver = new DynamicSolver(new HydraulicSolver());
         Assert.Throws<ArgumentException>(() => solver.InitializeOnGeometryGrid(graph));
     }

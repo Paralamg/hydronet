@@ -120,7 +120,7 @@ public sealed class NetworkBuilder
     /// <returns>Идентификатор дуги.</returns>
     public long Valve(long from, long to, double diameter, double xi, bool closed = false)
     {
-        var id = AddArc(new ValveModel(NextArcId, diameter, xi) { IsClosed = closed }, from, to);
+        var id = AddArc(new ValveModel(NextArcId, diameter, xi) { Opening = closed ? 0 : 1 }, from, to);
         if (closed)
             _closedValves++;
         return id;

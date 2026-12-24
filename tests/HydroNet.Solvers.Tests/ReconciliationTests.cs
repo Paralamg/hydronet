@@ -171,7 +171,7 @@ public class ReconciliationTests
         graph.AddNode(ConsumerModel.FromMassFlowRate(2, 0));
         graph.AddNode(ConsumerModel.FromMassFlowRate(3, 0));
         graph.AddNode(ConsumerModel.FromPressure(4, Pin - 5e5));
-        var valve = new ValveModel(20, Diameter, 100);
+        var valve = new LocalResistanceModel(20, Diameter, 100);
         graph.AddArc(WavePipe(7, Horizontal(5000, 1000)), 1, 2);
         graph.AddArc(valve, 2, 3);
         graph.AddArc(WavePipe(8, Horizontal(5000, 1000)), 3, 4);

@@ -24,7 +24,7 @@ public class ValveModelTests
     {
         const double pressure = 100_000;
         flowRate *= 850;
-        var valve = new ValveModel(id: 1, diameter: 0.5, resistanceCoefficient: 150)
+        var valve = new ValveModel(id: 1, diameter: 0.5, openResistanceCoefficient: 150)
         {
             InletFlow = Oil.At(pressure, flowRate),
             OutletFlow = Oil.At(pressure, flowRate)
@@ -74,7 +74,7 @@ public class ValveModelTests
             var graph = new Graph();
             graph.AddNode(ProducerModel.FromPressure(1, inletPressure, Oil.Mixture, 300));
             graph.AddNode(ConsumerModel.FromPressure(2, pressure));
-            var valve = new ValveModel(id: 3, diameter: 0.5, resistanceCoefficient: 150)
+            var valve = new ValveModel(id: 3, diameter: 0.5, openResistanceCoefficient: 150)
             {
                 InletFlow = new Flow(inletPressure, 850 * initialFlow),
                 OutletFlow = new Flow(pressure, 850 * initialFlow)
@@ -107,7 +107,7 @@ public class ValveModelTests
         graph.AddNode(junction);
         graph.AddNode(consumer);
 
-        var valve = new ValveModel(id: 4, diameter: 0.2, resistanceCoefficient: 0.03)
+        var valve = new ValveModel(id: 4, diameter: 0.2, openResistanceCoefficient: 0.03)
         {
             InletFlow = new Flow(supplyPressure, 850 * initialFlow),
             OutletFlow = new Flow(supplyPressure, 850 * initialFlow)
@@ -131,60 +131,110 @@ public class ValveModelTests
         Assert.That(consumer.CalcFlow.MassFlowRate, Is.EqualTo(-expectedFlow).Within(flowTolerance));
     }
 
-    [Test]
-    public void ResistanceChangesResidual()
+    [TestCase(0.75, 0.3709046574)]
+    [TestCase(0.5, 2.291349986)]
+    [TestCase(0.25, 16.71114112)]
+    [TestCase(0.1, 139.4966161)]
+    public void OpeningSetsResistance(double opening, double expected)
     {
-        const double pressure = 300_000;
-        var flow = 850 * 0.02;
-        var changed = new ValveModel(1, diameter: 0.2, resistanceCoefficient: 0.03)
-        {
-            InletFlow = Oil.At(pressure, flow),
-            OutletFlow = Oil.At(pressure - 1000, flow)
-        };
-        var fresh = new ValveModel(2, diameter: 0.2, resistanceCoefficient: 0.5)
-        {
-            InletFlow = changed.InletFlow,
-            OutletFlow = changed.OutletFlow
-        };
+        var valve = new ValveModel(1, 0.5) { Opening = opening };
 
-        changed.ResistanceCoefficient = 0.5;
+        Assert.That(valve.ResistanceCoefficient, Is.EqualTo(expected).Within(1e-8 * expected));
+    }
 
-        Assert.That(changed.ResistanceCoefficient, Is.EqualTo(0.5));
-        Assert.That(changed.SolveHydraulic(), Is.EqualTo(fresh.SolveHydraulic()));
-        Assert.Catch<ArgumentException>(() => changed.ResistanceCoefficient = 0);
-        Assert.Catch<ArgumentException>(() => changed.ResistanceCoefficient = double.NaN);
-        Assert.That(changed.ResistanceCoefficient, Is.EqualTo(0.5));
+    [TestCase(0.03)]
+    [TestCase(0.05)]
+    [TestCase(0.15)]
+    [TestCase(3000)]
+    public void OpenValveKeepsPassportResistanceExactly(double resistance)
+    {
+        var valve = new ValveModel(1, 0.5, resistance);
+
+        Assert.That(valve.Opening, Is.EqualTo(1));
+        Assert.That(valve.ResistanceCoefficient, Is.EqualTo(resistance));
+        valve.Opening = 0.5;
+        valve.Opening = 1;
+        Assert.That(valve.ResistanceCoefficient, Is.EqualTo(resistance));
     }
 
     [Test]
-    public void ClosedValvePreservesStateAndCoefficient()
+    public void DefaultOpenResistance() => Assert.That(new ValveModel(1, 0.5).ResistanceCoefficient, Is.EqualTo(0.05));
+
+    [TestCase(-0.1)]
+    [TestCase(1.1)]
+    [TestCase(double.NaN)]
+    [TestCase(1e-160)]
+    public void RejectedOpeningKeepsPosition(double opening)
+    {
+        var valve = new ValveModel(1, 0.5) { Opening = 0.4 };
+        var resistance = valve.ResistanceCoefficient;
+
+        Assert.Catch<ArgumentException>(() => valve.Opening = opening);
+
+        Assert.That((valve.Opening, valve.ResistanceCoefficient), Is.EqualTo((0.4, resistance)));
+    }
+
+    [TestCase(0)]
+    [TestCase(-1)]
+    [TestCase(double.NaN)]
+    [TestCase(double.PositiveInfinity)]
+    public void RejectedOpenResistance(double resistance) =>
+        Assert.Catch<ArgumentException>(() => new ValveModel(1, 0.5, resistance));
+
+    [Test]
+    public void ResistanceStrictlyDecreasesWithOpening()
+    {
+        var valve = new ValveModel(1, 0.5);
+        var previous = double.PositiveInfinity;
+        for (var i = 1; i <= 1000; i++)
+        {
+            valve.Opening = i / 1000.0;
+            Assert.That(valve.ResistanceCoefficient, Is.LessThan(previous), $"opening {valve.Opening}");
+            previous = valve.ResistanceCoefficient;
+        }
+    }
+
+    // Handbook table of a gate valve in a round pipe; its argument there is the closed share 1 − h/d.
+    [TestCase(0.125, 97.8)]
+    [TestCase(0.25, 17.0)]
+    [TestCase(0.375, 5.52)]
+    [TestCase(0.5, 2.06)]
+    [TestCase(0.625, 0.81)]
+    public void ResistanceFollowsHandbookTable(double opening, double expected)
+    {
+        var valve = new ValveModel(1, 0.5) { Opening = opening };
+
+        Assert.That(valve.ResistanceCoefficient, Is.EqualTo(expected).Within(20).Percent);
+    }
+
+    [Test]
+    public void ClosedValveHasInfiniteResistance()
     {
         const double pressure = 300_000;
         var flow = 850 * 0.02;
-        var valve = new ValveModel(1, diameter: 0.2, resistanceCoefficient: 100)
+        var valve = new ValveModel(1, diameter: 0.2, openResistanceCoefficient: 100)
         {
             InletFlow = Oil.At(pressure, flow),
             OutletFlow = Oil.At(pressure - 1000, flow)
         };
-        Assert.That(valve.IsClosed, Is.False);
-
-        valve.IsClosed = true;
-        valve.ResistanceCoefficient = 400;
-
-        Assert.That(valve.IsClosed, Is.True);
-        Assert.That(valve, Is.InstanceOf<IClosableArc>());
-        Assert.That(((IClosableArc)valve).IsClosed, Is.True);
-        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(flow));
-        Assert.That(valve.OutletFlow.MassFlowRate, Is.EqualTo(flow));
-        Assert.That(valve.ResistanceCoefficient, Is.EqualTo(400));
-        Assert.Throws<InvalidOperationException>(() => valve.SolveHydraulic());
-
-        valve.IsClosed = false;
-        var fresh = new ValveModel(2, diameter: 0.2, resistanceCoefficient: 400)
+        var fresh = new ValveModel(2, diameter: 0.2, openResistanceCoefficient: 100)
         {
             InletFlow = valve.InletFlow,
             OutletFlow = valve.OutletFlow
         };
+        Assert.That(valve.IsClosed, Is.False);
+
+        valve.Opening = 0;
+
+        Assert.That(valve.IsClosed, Is.True);
+        Assert.That(((IClosableArc)valve).IsClosed, Is.True);
+        Assert.That(valve.ResistanceCoefficient, Is.EqualTo(double.PositiveInfinity));
+        Assert.That(valve.InletFlow.MassFlowRate, Is.EqualTo(flow));
+        Assert.That(valve.OutletFlow.MassFlowRate, Is.EqualTo(flow));
+        Assert.Throws<InvalidOperationException>(() => valve.SolveHydraulic());
+
+        valve.Opening = 1;
+        Assert.That(valve.IsClosed, Is.False);
         Assert.That(valve.SolveHydraulic(), Is.EqualTo(fresh.SolveHydraulic()));
     }
 }

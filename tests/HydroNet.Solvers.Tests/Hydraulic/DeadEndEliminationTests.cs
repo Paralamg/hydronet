@@ -34,7 +34,7 @@ public class DeadEndEliminationTests
             var pendant = 200L + i;
             graph.AddNode(new JunctionModel(pendant));
             var valve = new ValveModel(2000 + i, Diameter, 2);
-            var closed = new ValveModel(3000 + i, Diameter, 2) { IsClosed = true };
+            var closed = new ValveModel(3000 + i, Diameter, 2) { Opening = 0 };
             graph.AddArc(valve, node, pendant);
             graph.AddArc(closed, pendant, node);
             pendants.Add((node, pendant, valve, closed));
@@ -72,7 +72,7 @@ public class DeadEndEliminationTests
         graph.AddArc(new ValveModel(10, Diameter, 10), 1, 2);
         var pump = new PumpModel(11, [200.0, -0.01, -2e-5]);
         graph.AddArc(pump, 2, 3);
-        graph.AddArc(new ValveModel(12, Diameter, 10) { IsClosed = true }, 3, 2);
+        graph.AddArc(new ValveModel(12, Diameter, 10) { Opening = 0 }, 3, 2);
         Bind(graph);
         var solver = new HydraulicSolver();
 
@@ -105,8 +105,8 @@ public class DeadEndEliminationTests
         graph.AddArc(valves[0], 2, 3);
         graph.AddArc(valves[1], 3, 4);
         graph.AddArc(valves[2], 5, 3);
-        graph.AddArc(new ValveModel(13, Diameter, 10) { IsClosed = true }, 4, 2);
-        graph.AddArc(new ValveModel(14, Diameter, 10) { IsClosed = true }, 5, 2);
+        graph.AddArc(new ValveModel(13, Diameter, 10) { Opening = 0 }, 4, 2);
+        graph.AddArc(new ValveModel(14, Diameter, 10) { Opening = 0 }, 5, 2);
         Bind(graph);
         var solver = new HydraulicSolver();
 
@@ -157,7 +157,7 @@ public class DeadEndEliminationTests
         graph.AddNode(new JunctionModel(6));
         var first = new ValveModel(30, Diameter, 2);
         var second = new ValveModel(31, Diameter, 2);
-        var closed = new ValveModel(32, Diameter, 2) { IsClosed = true };
+        var closed = new ValveModel(32, Diameter, 2) { Opening = 0 };
         graph.AddArc(first, 2, 5);
         graph.AddArc(second, 5, 6);
         graph.AddArc(closed, 6, 2);
@@ -180,7 +180,7 @@ public class DeadEndEliminationTests
             });
         }
 
-        closed.IsClosed = false;
+        closed.Opening = 1;
         solver.Step(1, Tight);
         Assert.That(hydraulic.Diagnostics.PeeledNodes, Is.Zero);
     }
@@ -195,7 +195,7 @@ public class DeadEndEliminationTests
         graph.AddNode(new JunctionModel(8));
         graph.AddArc(new ValveModel(40, Diameter, 2), 2, 7);
         graph.AddArc(WavePipe(41, Horizontal(1000, 500)), 7, 8);
-        graph.AddArc(new ValveModel(42, Diameter, 2) { IsClosed = true }, 8, 2);
+        graph.AddArc(new ValveModel(42, Diameter, 2) { Opening = 0 }, 8, 2);
         Bind(graph, Pin);
         var hydraulic = new HydraulicSolver();
         hydraulic.Solve(graph, Tight);
