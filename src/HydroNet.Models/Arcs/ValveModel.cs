@@ -13,6 +13,10 @@ namespace HydroNet.Models.Arcs;
 /// </remarks>
 public sealed class ValveModel : ArcModel, IHydraulicSolver, IClosableArc
 {
+    // A ramp of floating-point decrements ends near 1e-16 instead of zero. Such an opening passes no noticeable flow,
+    // but its resistance of about 1e32 keeps the nodal solver from converging.
+    private const double MinOpening = 1e-9;
+
     private readonly double _diameter;
     private readonly double _openResistanceCoefficient;
     private double _opening = 1;
@@ -38,23 +42,20 @@ public sealed class ValveModel : ArcModel, IHydraulicSolver, IClosableArc
     /// <summary>Степень открытия h/d от 0 (полностью закрыта) до 1 (полностью открыта, по умолчанию).</summary>
     /// <remarks>
     /// Можно менять между расчётами; состояния концов при этом не меняются. Закрытую задвижку решатель исключает из
-    /// уравнений и записывает ей нулевой массовый расход на обоих концах.
+    /// уравнений и записывает ей нулевой массовый расход на обоих концах. Значение меньше 1e-9 считается полным
+    /// закрытием и сохраняется как 0, поэтому ход, накопленный дробными шагами, заканчивается закрытием.
     /// </remarks>
-    /// <exception cref="ArgumentException">
-    /// Значение вне отрезка [0; 1] или настолько мало, что ξ переполняется. Прежнее открытие сохраняется.
-    /// </exception>
+    /// <exception cref="ArgumentException">Значение вне отрезка [0; 1]. Прежнее открытие сохраняется.</exception>
     public double Opening
     {
         get => _opening;
         set
         {
             Guard.IsTrue(value is >= 0 and <= 1, nameof(value));
-            var resistance = value == 0
+            _opening = value < MinOpening ? 0 : value;
+            ResistanceCoefficient = _opening == 0
                 ? double.PositiveInfinity
-                : GateValveLaw.Resistance(value, _openResistanceCoefficient);
-            Guard.IsTrue(value == 0 || double.IsFinite(resistance), nameof(value));
-            _opening = value;
-            ResistanceCoefficient = resistance;
+                : GateValveLaw.Resistance(_opening, _openResistanceCoefficient);
         }
     }
 

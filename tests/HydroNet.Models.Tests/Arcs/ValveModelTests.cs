@@ -163,7 +163,6 @@ public class ValveModelTests
     [TestCase(-0.1)]
     [TestCase(1.1)]
     [TestCase(double.NaN)]
-    [TestCase(1e-160)]
     public void RejectedOpeningKeepsPosition(double opening)
     {
         var valve = new ValveModel(1, 0.5) { Opening = 0.4 };
@@ -172,6 +171,26 @@ public class ValveModelTests
         Assert.Catch<ArgumentException>(() => valve.Opening = opening);
 
         Assert.That((valve.Opening, valve.ResistanceCoefficient), Is.EqualTo((0.4, resistance)));
+    }
+
+    [TestCase(1e-160)]
+    [TestCase(1.4e-16)]
+    [TestCase(9e-10)]
+    public void VanishingOpeningClosesValve(double opening)
+    {
+        var valve = new ValveModel(1, 0.5) { Opening = opening };
+
+        Assert.That((valve.Opening, valve.IsClosed), Is.EqualTo((0.0, true)));
+        Assert.That(valve.ResistanceCoefficient, Is.EqualTo(double.PositiveInfinity));
+    }
+
+    [Test]
+    public void SmallestOpeningKeepsValveOpen()
+    {
+        var valve = new ValveModel(1, 0.5) { Opening = 1e-9 };
+
+        Assert.That((valve.Opening, valve.IsClosed), Is.EqualTo((1e-9, false)));
+        Assert.That(valve.ResistanceCoefficient, Is.GreaterThan(1e17).And.LessThan(1e19));
     }
 
     [TestCase(0)]

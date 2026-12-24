@@ -108,7 +108,7 @@ solver.Step(1, [new SetOpeningAction(7, 0.4), new SetFrequencyAction(12, 0.95)])
 
 | Action | Object | Value |
 |---|---|---|
-| `SetOpeningAction` | `ValveModel` | opening h/d from 0 to 1, 0 closes the valve |
+| `SetOpeningAction` | `ValveModel` | opening h/d from 0 to 1; 0 and values below 1e-9 close the valve |
 | `SetResistanceAction` | `LocalResistanceModel` | loss coefficient ξ > 0 |
 | `SetFrequencyAction` | `PumpModel` | relative speed > 0 |
 | `SetPressureAction` | producer or consumer | absolute pressure, Pa |
@@ -233,7 +233,7 @@ solver.Step(1, [new SetOpeningAction(7, 0.4), new SetFrequencyAction(12, 0.95)])
 
 | Действие | Объект | Значение |
 |---|---|---|
-| `SetOpeningAction` | `ValveModel` | открытие h/d от 0 до 1, при 0 задвижка закрыта |
+| `SetOpeningAction` | `ValveModel` | открытие h/d от 0 до 1; при 0 и значениях меньше 1e-9 задвижка закрыта |
 | `SetResistanceAction` | `LocalResistanceModel` | коэффициент сопротивления ξ > 0 |
 | `SetFrequencyAction` | `PumpModel` | относительная частота > 0 |
 | `SetPressureAction` | поставщик или потребитель | абсолютное давление, Па |

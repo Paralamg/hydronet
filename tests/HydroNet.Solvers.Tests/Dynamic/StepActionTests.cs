@@ -94,6 +94,24 @@ public class StepActionTests
         AssertSameSteps(line, control, 5);
     }
 
+    // Ten decrements of 0.1 end at 1.4e-16 instead of zero; the valve must close with the default tolerances.
+    [Test]
+    public void ClosingRampEndsClosed()
+    {
+        var line = new Line();
+        var opening = 1.0;
+
+        for (var i = 0; i < 10; i++)
+        {
+            opening -= 0.1;
+            line.Solver.Step(1, [new SetOpeningAction(ValveId, opening)]);
+        }
+
+        Assert.That(opening, Is.Not.Zero);
+        Assert.That(line.Valve.IsClosed, Is.True);
+        Assert.That(line.Valve.InletFlow.MassFlowRate, Is.Zero);
+    }
+
     [Test]
     public void FailedStepRestoresControls()
     {
