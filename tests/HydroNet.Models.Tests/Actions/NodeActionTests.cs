@@ -88,6 +88,23 @@ public class NodeActionTests
         Assert.That(demand.Flow.MassFlowRate, Is.EqualTo(-5));
     }
 
+    private static IEnumerable<TestCaseData> RejectedActions()
+    {
+        yield return new TestCaseData(ConsumerModel.FromPressure(17, 5e5), new SetPressureAction(17, -1));
+        yield return new TestCaseData(ConsumerModel.FromMassFlowRate(17, 5), new SetMassFlowRateAction(17, -1));
+        yield return new TestCaseData(ProducerModel.FromPressure(17, 5e5, Oil.Mixture, 300),
+            new SetSupplyAction(17, null!, 310));
+    }
+
+    [TestCaseSource(nameof(RejectedActions))]
+    public void RejectedValueNamesAction(NodeModel node, INodeAction action)
+    {
+        var error = Assert.Throws<ArgumentException>(() => action.Apply(node))!;
+
+        Assert.That(error.Message, Does.Contain(action.GetType().Name).And.Contain("17"));
+        Assert.That(error.InnerException, Is.InstanceOf<ArgumentException>());
+    }
+
     [Test]
     public void SupplyActionReturnsPreviousMixture()
     {

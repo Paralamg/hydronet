@@ -66,6 +66,17 @@ public class ArcActionTests
     }
 
     [Test]
+    public void RejectedValueNamesAction()
+    {
+        IArcAction action = new SetOpeningAction(17, 1.5);
+
+        var error = Assert.Throws<ArgumentException>(() => action.Apply(new ValveModel(17, 0.5)))!;
+
+        Assert.That(error.Message, Does.Contain(nameof(SetOpeningAction)).And.Contain("17"));
+        Assert.That(error.InnerException, Is.InstanceOf<ArgumentException>());
+    }
+
+    [Test]
     public void WrongModelIsRejected()
     {
         IArcAction action = new SetOpeningAction(1, 0.5);
