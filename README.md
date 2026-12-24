@@ -96,6 +96,37 @@ Both end mass flow rates are positive from the start of the arc to its end, in k
 
 The model uses sharp fronts, a fixed grid during stepping, and one frozen wave speed per pipe. This stage omits dispersion, heat exchange, arrival forecasts, and check valves.
 
+### Control actions
+
+An action changes one setting of one node or arc. Pass a list of actions together with the step they start at:
+
+```csharp
+using HydroNet.Models.Actions;
+
+solver.Step(1, [new SetOpeningAction(7, 0.4), new SetFrequencyAction(12, 0.95)]);
+```
+
+| Action | Object | Value |
+|---|---|---|
+| `SetOpeningAction` | `ValveModel` | opening h/d from 0 to 1, 0 closes the valve |
+| `SetResistanceAction` | `LocalResistanceModel` | loss coefficient ξ > 0 |
+| `SetFrequencyAction` | `PumpModel` | relative speed > 0 |
+| `SetPressureAction` | producer or consumer | absolute pressure, Pa |
+| `SetMassFlowRateAction` | producer or consumer | supply or withdrawal ≥ 0, kg/s |
+| `SetSupplyAction` | `ProducerModel` | mixture and temperature, K |
+
+Actions apply in order before the first internal step and stay in effect afterwards. If the step fails or is cancelled, the solver restores both the accepted state and the settings changed by the list; pass the list again to retry. Values assigned to the models directly are not rolled back. Boundary actions do not change the boundary type.
+
+Before a steady solve, apply the same list to the graph. It returns the inverse actions, and either the whole list applies or none of it:
+
+```csharp
+var undo = graph.Apply(actions);
+```
+
+For your own models, derive from `ArcAction<TModel>` or `NodeAction<TModel>`.
+
+The resistance of a gate valve follows from its opening: ξ = ξ₀ + (1/(ε·n) − 1)², where n is the open share of the pipe area, ε = 0.57 + 0.043/(1.1 − n) is the Altshul jet contraction, and ξ₀ is the resistance of the fully open valve (0.05 by default). Use `LocalResistanceModel` to set ξ directly.
+
 ### Performance
 
 `Flow.State` creates a new state on every read and evaluates its properties again: keep it in a local variable when you need several of them. Hydraulic iterations use `Flow.DensityAt` and `Flow.PropertiesAt`, which allocate nothing for a single oil with the standard model. A custom `IFluidPropertiesModel` works without changes, but creates a state per evaluation until it implements `EvaluateDensity` and `EvaluateProperties`.
@@ -189,6 +220,37 @@ solver.Step(1);
 Оба массовых расхода на концах дуги положительны от начала к концу, в кг/с. Расход поставщика положителен при подаче в сеть. Если нефть выходила через конец трубы, её состав за последний внутренний шаг записан в `OutletFlow`, если через начало — в `InletFlow`. Этот состав может объединять несколько партий и отличаться от состава нефти, оставшейся в крайней ячейке. Снимок `GetBatchProfile(7)` показывает текущее содержимое трубы с координатами границ в метрах от начала. Стоимость построения снимка пропорциональна числу ячеек и партий. `HydraulicMass` показывает гидравлический запас в кг, `RelativeMassError` — относительное расхождение запасов, `WaveSpeedWarnings` — предупреждения об отклонении скорости волны.
 
 Модель использует резкий фронт, неизменную при пошаговом расчёте сетку и одну замороженную скорость волны на трубу. Дисперсия, теплообмен, прогноз прихода фронта и обратные клапаны выходят за рамки этапа.
+
+### Управляющие действия
+
+Действие меняет одну настройку одного узла или дуги. Список действий передаётся вместе с шагом, с начала которого они действуют:
+
+```csharp
+using HydroNet.Models.Actions;
+
+solver.Step(1, [new SetOpeningAction(7, 0.4), new SetFrequencyAction(12, 0.95)]);
+```
+
+| Действие | Объект | Значение |
+|---|---|---|
+| `SetOpeningAction` | `ValveModel` | открытие h/d от 0 до 1, при 0 задвижка закрыта |
+| `SetResistanceAction` | `LocalResistanceModel` | коэффициент сопротивления ξ > 0 |
+| `SetFrequencyAction` | `PumpModel` | относительная частота > 0 |
+| `SetPressureAction` | поставщик или потребитель | абсолютное давление, Па |
+| `SetMassFlowRateAction` | поставщик или потребитель | подача или отбор ≥ 0, кг/с |
+| `SetSupplyAction` | `ProducerModel` | состав и температура, К |
+
+Действия применяются по порядку до первого внутреннего шага и остаются в силе после него. При отказе или отмене шага решатель возвращает и принятое состояние, и настройки, изменённые списком; для повтора передайте список снова. Значения, присвоенные моделям напрямую, не откатываются. Тип границы действия не меняют.
+
+Перед стационарным расчётом примените тот же список к графу. Метод возвращает обратные действия; список применяется целиком или не применяется совсем:
+
+```csharp
+var undo = graph.Apply(actions);
+```
+
+Для собственных моделей наследуйте `ArcAction<TModel>` или `NodeAction<TModel>`.
+
+Сопротивление задвижки определяется её открытием: ξ = ξ₀ + (1/(ε·n) − 1)², где n — открытая доля сечения трубы, ε = 0,57 + 0,043/(1,1 − n) — сжатие струи по Альтшулю, ξ₀ — сопротивление полностью открытой задвижки (по умолчанию 0,05). Чтобы задавать ξ напрямую, используйте `LocalResistanceModel`.
 
 ### Производительность
 

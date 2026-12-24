@@ -43,7 +43,7 @@ public sealed class StaticSolver
     /// Сравнение состояний дополнительно обходит массовые доли узлов и концов дуг.
     /// Если профиль описания трубы — принятый слой волновой расчётной трубы (<see cref="IPipeArc.HasWaveProfile"/>),
     /// стационарный расчёт записывает описанию новый профиль, и волновая труба перестаёт быть замороженной: это новое
-    /// начальное состояние, и <see cref="DynamicSolver.Step"/> бросает
+    /// начальное состояние, и <see cref="DynamicSolver.Step(double, HydraulicOptions?, CancellationToken)"/> бросает
     /// <see cref="InvalidOperationException"/> до повторного <see cref="DynamicSolver.Initialize"/>.
     /// При отказе расчёта прежний источник волнового профиля восстанавливается, если стационарная расчётная
     /// труба реализует <see cref="IRestorableArc"/>.

@@ -1237,7 +1237,7 @@ public class DynamicSolverTests
     }
 
     /// <summary>Linear resistance arc that runs a callback on every law evaluation.</summary>
-    private sealed class HookArc(long id, double resistance) : IArcModel, IHydraulicSolver
+    internal sealed class HookArc(long id, double resistance) : IArcModel, IHydraulicSolver
     {
         public Action? OnSolve { get; set; }
         public long Id => id;
