@@ -1,504 +1,409 @@
+using System.Text;
+using System.Text.Json;
 using HydroNet.Fluids.Oil;
-using HydroNet.Fluids.Oil.Viscosity;
 using HydroNet.Projects.Description;
-using HydroNet.Projects.Units;
 using HydroNet.Projects.Validation;
 
 namespace HydroNet.Projects.Files;
 
-/// <summary>Reads a project folder and adds files and lines to the issues of the validator.</summary>
+/// <summary>Reads a project folder. The description is validated once every file is parsed and complete.</summary>
 internal sealed class ProjectReader
 {
-    private const string Scheme = "схема.yaml", Oils = "нефти.yaml", Sensors = "датчики.yaml", Additives = "присадки.yaml";
-    private const string Regimes = "режимы", Profiles = "профиль", Extension = ".yaml";
-    private const string GaugePressure = "давление избыточное", AbsolutePressure = "давление абсолютное";
+    private static readonly byte[] ByteOrderMark = [0xEF, 0xBB, 0xBF];
 
-    private static readonly Dictionary<string, SensorQuantity> Quantities = new()
-    {
-        [GaugePressure] = SensorQuantity.GaugePressure,
-        [AbsolutePressure] = SensorQuantity.AbsolutePressure,
-        ["массовый расход"] = SensorQuantity.MassFlowRate,
-        ["объёмный расход рабочий"] = SensorQuantity.WorkingVolumeFlowRate,
-        ["объёмный расход приведённый"] = SensorQuantity.StandardVolumeFlowRate,
-        ["температура"] = SensorQuantity.Temperature,
-        ["плотность"] = SensorQuantity.Density,
-        ["вязкость"] = SensorQuantity.KinematicViscosity
-    };
-
+    private readonly string _directory;
     private readonly List<ProjectIssue> _issues = [];
-    private readonly Dictionary<IssueSource, (string File, int Line)> _places = [];
-    private readonly ReadGaps _gaps = new();
-    private readonly ProjectFiles _files;
+    private bool _hasErrors;
 
-    private readonly List<string> _nodes = [];
-    private readonly List<PipeDescription> _pipes = [];
-    private readonly List<EquipmentDescription> _equipment = [];
-    private double _atmosphericPressure = 101325;
+    // Place of the object being read.
+    private string _file = "", _object = "";
 
-    private ProjectReader(string directory) => _files = new ProjectFiles(directory, _issues);
+    private ProjectReader(string directory) => _directory = directory;
 
-    public static ProjectCheckResult Read(string directory)
-    {
-        if (!Directory.Exists(directory))
-            return new ProjectCheckResult(null,
-                [new ProjectIssue(IssueSeverity.Error, $"папка «{directory}» не найдена")]);
-        try
-        {
-            return new ProjectReader(directory).Read();
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return new ProjectCheckResult(null,
-                [new ProjectIssue(IssueSeverity.Error, $"папка «{directory}» не читается: {error.Message}")]);
-        }
-    }
+    public static ProjectCheckResult Read(string directory) => new ProjectReader(directory).Read();
 
     private ProjectCheckResult Read()
     {
-        ReadScheme();
+        if (!Directory.Exists(_directory))
+            return new ProjectCheckResult(null, [new(IssueSeverity.Error, $"папка проекта «{_directory}» не найдена")]);
+
+        string[] regimeFiles;
+        try
+        {
+            regimeFiles = FindRegimes();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return new ProjectCheckResult(null, [new(IssueSeverity.Error, $"папка проекта не читается: {error.Message}")]);
+        }
+
+        var topology = Parse<TopologyDocument>(ProjectFiles.Topology);
+        var models = Parse<ModelsDocument>(ProjectFiles.Models);
+        var (nodes, pipes, equipment) = topology is null || models is null ? ([], [], []) : Join(topology, models);
+        var profiles = ReadProfiles();
         var oils = ReadOils();
-        var sensors = _files.Exists(Sensors) ? ReadSensors() : [];
-        var regimes = ReadRegimes();
-        if (_files.Exists(Additives))
-            _issues.Add(new ProjectIssue(IssueSeverity.Warning, "присадка в расчёте не учтена", null, Additives));
+        var points = File.Exists(Path.Combine(_directory, ProjectFiles.DataPoints)) ? ReadDataPoints() : [];
+        var arcs = models?.Arcs?.Where(arc => arc is { Id: not null, Type: not null }).DistinctBy(arc => arc.Id)
+            .ToDictionary(arc => arc.Id!.Value);
+        var names = nodes.DistinctBy(node => node.Id).ToDictionary(node => node.Id, node => node.Name);
+        var regimes = regimeFiles.Select(file => ReadRegime(file, arcs ?? [], names)).OfType<OperatingRegime>().ToArray();
+        if (_hasErrors)
+            return new ProjectCheckResult(null, _issues);
 
-        var description = new PipelineDescription(_nodes, _pipes, _equipment, oils, sensors, _atmosphericPressure);
-        foreach (var (issue, source) in DescriptionValidator.Validate(description, regimes, _gaps))
-            _issues.Add(_places.TryGetValue(source, out var place)
-                ? issue with { File = place.File, Line = place.Line }
-                : issue);
-
-        return _issues.Any(issue => issue.Severity == IssueSeverity.Error)
-            ? new ProjectCheckResult(null, _issues)
-            : new ProjectCheckResult(PipelineProject.FromChecked(description, regimes, _issues), _issues);
+        var description = new PipelineDescription(nodes, pipes, equipment, profiles, oils, points,
+            models!.AtmosphericPressure ?? 101325);
+        _issues.AddRange(DescriptionValidator.ValidateFiles(description, regimes));
+        return new ProjectCheckResult(_issues.Any(issue => issue.Severity == IssueSeverity.Error)
+            ? null
+            : PipelineProject.FromChecked(description, regimes, _issues), _issues);
     }
 
-    private void ReadScheme()
+    /// <summary>Lists the regime files and warns about files that are never read: most likely their names are mistyped.</summary>
+    private string[] FindRegimes()
     {
-        _places[new IssueSource(SourceKind.Scheme)] = (Scheme, 1);
-        if (ReadRoot(Scheme) is not { } root)
-        {
-            _gaps.Nodes = _gaps.Arcs = true;
-            return;
-        }
+        foreach (var name in Names(_directory).Where(name => IsJson(name) && !ProjectFiles.All.Contains(name)))
+            Unused(name);
+        var folder = Path.Combine(_directory, ProjectFiles.RegimeFolder);
+        var names = Directory.Exists(folder) ? Names(folder) : [];
+        foreach (var name in names.Where(name => !IsJson(name)))
+            Unused($"{ProjectFiles.RegimeFolder}/{name}");
+        string[] regimes = [.. names.Where(IsJson)];
+        if (regimes.Length == 0)
+            _issues.Add(new(IssueSeverity.Warning, "в проекте нет режимов", null, ProjectFiles.RegimeFolder));
+        return regimes;
 
-        _atmosphericPressure = root.Quantity("атмосферное давление", Dimension.Pressure, false) ?? _atmosphericPressure;
-        switch (root.Item("узлы"))
-        {
-            case YamlList list:
-                foreach (var item in list.Items)
-                    if (item is YamlText { Value: var node })
-                    {
-                        _nodes.Add(node);
-                        _places[new IssueSource(SourceKind.Node, node)] = (Scheme, item.Line);
-                    }
-                    else
-                    {
-                        root.Fail("«узлы»: ожидается список имён; имя с двоеточием или скобками возьмите в кавычки", item.Line);
-                        _gaps.Nodes = true;
-                    }
-
-                break;
-            case { } other:
-                root.Fail("«узлы»: ожидается список имён", other.Line);
-                _gaps.Nodes = true;
-                break;
-            default:
-                _gaps.Nodes = true;
-                break;
-        }
-
-        ReadArcs(root, "трубы", ReadPipe, _pipes);
-        ReadArcs(root, "насосы", ReadPump, _equipment);
-        ReadArcs(root, "задвижки", (name, section) => new ValveDescription(name, NodeName(section, "от"),
-            NodeName(section, "до"), section.Quantity("диаметр", Dimension.Length) ?? 0,
-            section.Number("сопротивление открытой", false) ?? 0.05), _equipment);
-        ReadArcs(root, "обратные клапаны", (name, section) => new CheckValveDescription(name, NodeName(section, "от"),
-            NodeName(section, "до"), section.Quantity("диаметр", Dimension.Length) ?? 0,
-            section.Number("сопротивление") ?? 0), _equipment);
-        ReadArcs(root, "сопротивления", (name, section) => new ResistanceDescription(name, NodeName(section, "от"),
-            NodeName(section, "до"), section.Quantity("диаметр", Dimension.Length) ?? 0,
-            section.Number("сопротивление") ?? 0), _equipment);
-        root.RejectUnknownKeys();
+        static string[] Names(string folder) => [.. Directory.EnumerateFiles(folder).Select(path => Path.GetFileName(path))
+            .Where(name => !name.StartsWith('.')).Order(StringComparer.Ordinal)];
+        static bool IsJson(string name) => name.EndsWith(ProjectFiles.Extension, StringComparison.Ordinal);
+        void Unused(string file) => _issues.Add(new(IssueSeverity.Warning, "файл не используется: такого имени нет в формате проекта",
+            null, file));
     }
 
-    // Values of a failed section are placeholders: the object is dropped.
-    private void ReadArcs<T>(YamlSection root, string key, Func<string, YamlSection, T> read, List<T> target)
+    private T? Parse<T>(string file) where T : Document
     {
-        if (root.Entries(key, false) is not { } entries)
+        At(file, "");
+        try
         {
-            _gaps.Arcs = true;
-            return;
-        }
-
-        foreach (var (name, value) in entries)
-        {
-            if (OpenSection(Scheme, name, value) is { } section)
+            ReadOnlySpan<byte> bytes = File.ReadAllBytes(Path.Combine(_directory, file));
+            if (bytes.StartsWith(ByteOrderMark))
+                bytes = bytes[ByteOrderMark.Length..];
+            if (JsonSerializer.Deserialize<T>(bytes, ProjectJson.Options) is not { } document)
+                Fail("файл пуст");
+            else if (Need(document.Version, "version") != Document.CurrentVersion)
             {
-                var arc = read(name.Value, section);
-                section.RejectUnknownKeys();
-                if (!section.Failed)
-                {
-                    target.Add(arc);
-                    _places[new IssueSource(SourceKind.Arc, name.Value)] = (Scheme, name.Line);
-                    continue;
-                }
+                if (document.Version is not null)
+                    Fail($"version {document.Version} не поддерживается, требуется {Document.CurrentVersion}");
+            }
+            else
+                return document;
+        }
+        catch (JsonException error)
+        {
+            Fail(Explain(error), (int?)error.LineNumber + 1);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            Fail("файл не найден");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Fail($"файл не читается: {error.Message}");
+        }
+
+        return null;
+    }
+
+    private static string Explain(JsonException error)
+    {
+        var place = error.Path is { Length: > 2 } path ? $" в {path[2..]}" : ""; // without "$."
+        if (error.InnerException is JsonException)
+            return $"ошибка в записи JSON{place}";
+        if (error.Message.Contains("could not be mapped"))
+            return $"неизвестное поле{place}";
+        return error.Message.Contains("Duplicate property") ? $"повторяется поле{place}" : $"недопустимое значение{place}";
+    }
+
+    private (List<NodeDescription>, List<PipeDescription>, List<EquipmentDescription>) Join(TopologyDocument topology,
+        ModelsDocument models)
+    {
+        At(ProjectFiles.Topology, "");
+        var nodeIds = Need(topology.Nodes, "nodes") ?? [];
+        var links = Items(topology.Arcs, "arcs");
+        At(ProjectFiles.Models, "");
+        var nodeModels = Index(models.Nodes ?? [], "nodes", node => node.Id, node => Label.Node(node.Id ?? 0, node.Name));
+        var arcModels = Index(Items(models.Arcs, "arcs"), "arcs", arc => arc.Id, arc => Label.Arc(arc.Id ?? 0, arc.Name));
+
+        var nodes = new List<NodeDescription>();
+        foreach (var id in nodeIds)
+        {
+            var model = nodeModels.GetValueOrDefault(id);
+            At(ProjectFiles.Models, Label.Node(id, model?.Name));
+            nodes.Add(new NodeDescription(id, model is null ? NodeType.Junction : Need(model.Type, "type"), model?.Name));
+        }
+
+        var pipes = new List<PipeDescription>();
+        var equipment = new List<EquipmentDescription>();
+        var arcIds = new HashSet<long>();
+        foreach (var link in links)
+        {
+            At(ProjectFiles.Topology, link.Id is { } known ? Label.Arc(known) : "arcs");
+            var (id, from, to) = (Need(link.Id, "id"), Need(link.From, "from"), Need(link.To, "to"));
+            if (link.Id is null)
+                continue;
+            arcIds.Add(id);
+            if (!arcModels.TryGetValue(id, out var model))
+            {
+                At(ProjectFiles.Models, Label.Arc(id));
+                Fail("дуга есть в topology.json, но её модель не задана");
+                continue;
             }
 
-            _gaps.BrokenArcs.Add(name.Value);
+            At(ProjectFiles.Models, Label.Arc(id, model.Name));
+            if (model.Type == ArcType.Pipe)
+                pipes.Add(Pipe(model, id, from, to));
+            else if (Equipment(model, id, from, to) is { } item)
+                equipment.Add(item);
+        }
+
+        var nodeSet = nodeIds.ToHashSet();
+        foreach (var (id, model) in nodeModels.Where(pair => !nodeSet.Contains(pair.Key)))
+            Orphan(Label.Node(id, model.Name));
+        foreach (var (id, model) in arcModels.Where(pair => !arcIds.Contains(pair.Key)))
+            Orphan(Label.Arc(id, model.Name));
+        return (nodes, pipes, equipment);
+
+        void Orphan(string name)
+        {
+            At(ProjectFiles.Models, name);
+            Fail("модель задана, но объекта нет в topology.json");
         }
     }
 
-    private static string NodeName(YamlSection section, string key) => section.Text(key)?.Value ?? "";
-
-    private PipeDescription ReadPipe(string name, YamlSection section) => new(name,
-        NodeName(section, "от"),
-        NodeName(section, "до"),
-        section.Quantity("внутренний диаметр", Dimension.Length) ?? 0,
-        section.Quantity("шероховатость", Dimension.Length) ?? 0,
-        ReadProfile(name, section),
-        section.Quantity("шаг", Dimension.Length, false) ?? 500,
-        section.Number("множитель трения", false) ?? 1);
-
-    private IReadOnlyList<Models.Pipes.ElevationPoint> ReadProfile(string pipe, YamlSection section)
+    private PipeDescription Pipe(ArcEntry arc, long id, long from, long to)
     {
-        if (section.Text("профиль") is not { } reference)
-            return [];
-        var file = $"{Profiles}/{reference.Value}";
-        if (!_files.Exists(file))
+        OnlyFields(arc, new ArcEntry
         {
-            section.Fail($"профиль «{reference.Value}» не найден в папке «{Profiles}»", reference.Line);
-            return [];
-        }
-
-        var points = _files.Read(file, pipe) is { } text ? ProfileReader.Read(file, text, pipe, _issues) : null;
-        if (points is null)
-            section.Drop();
-        return points ?? [];
+            InnerDiameter = arc.InnerDiameter, Roughness = arc.Roughness, Profile = arc.Profile, Start = arc.Start, End = arc.End,
+            GridStep = arc.GridStep, FrictionMultiplier = arc.FrictionMultiplier
+        });
+        return new PipeDescription(id, from, to, Need(arc.InnerDiameter, "inner_diameter"), Need(arc.Roughness, "roughness"),
+            Need(arc.Profile, "profile"), arc.Start, arc.End, arc.GridStep ?? 500, arc.FrictionMultiplier ?? 1, arc.Name);
     }
 
-    private static PumpDescription ReadPump(string name, YamlSection section)
+    private EquipmentDescription? Equipment(ArcEntry arc, long id, long from, long to)
     {
-        var (from, to) = (NodeName(section, "от"), NodeName(section, "до"));
-        var head = new List<double>();
-        switch (section.Item("напор"))
+        switch (arc.Type)
         {
-            case YamlList list:
-                foreach (var item in list.Items)
-                    if (item is YamlText text && UnitParser.TryParseNumber(text.Value, out var coefficient))
-                        head.Add(coefficient);
-                    else
-                        section.Fail("«напор»: ожидается список чисел", item.Line);
-                break;
-            case { } other:
-                section.Fail("«напор»: ожидается список коэффициентов [a0, a1, a2]", other.Line);
-                break;
+            case ArcType.Pump:
+                OnlyFields(arc, new ArcEntry { Head = arc.Head, ImpellerReduction = arc.ImpellerReduction });
+                return new PumpDescription(id, from, to, Need(arc.Head, "head") ?? [], arc.ImpellerReduction ?? 0, arc.Name);
+            case ArcType.Valve:
+                OnlyFields(arc, new ArcEntry { Diameter = arc.Diameter, OpenResistance = arc.OpenResistance });
+                return new ValveDescription(id, from, to, Need(arc.Diameter, "diameter"), arc.OpenResistance ?? 0.05, arc.Name);
+            case ArcType.CheckValve:
+                OnlyFields(arc, new ArcEntry { Diameter = arc.Diameter, Resistance = arc.Resistance });
+                return new CheckValveDescription(id, from, to, Need(arc.Diameter, "diameter"),
+                    Need(arc.Resistance, "resistance"), arc.Name);
+            case ArcType.Resistance:
+                OnlyFields(arc, new ArcEntry { Diameter = arc.Diameter, Resistance = arc.Resistance });
+                return new ResistanceDescription(id, from, to, Need(arc.Diameter, "diameter"),
+                    Need(arc.Resistance, "resistance"), arc.Name);
+            default:
+                Need(arc.Type, "type");
+                return null;
+        }
+    }
+
+    /// <summary>Rejects fields that the type does not have.</summary>
+    /// <param name="entry">The entry as read.</param>
+    /// <param name="allowed">An entry with the fields of the type only.</param>
+    private void OnlyFields(ArcEntry entry, ArcEntry allowed) =>
+        OnlyFields(entry, allowed with { Id = entry.Id, Type = entry.Type, Name = entry.Name }, entry.Type);
+
+    private void OnlyFields<T>(T entry, T allowed, object? type) where T : class
+    {
+        if (entry.Equals(allowed))
+            return;
+        var extra = Fields(entry).Except(Fields(allowed));
+        Fail($"поля не относятся к типу {JsonSerializer.Serialize(type, ProjectJson.Options).Trim('"')}: {string.Join(", ", extra)}");
+
+        static IEnumerable<string> Fields(T item) =>
+            JsonSerializer.SerializeToElement(item, ProjectJson.Options).EnumerateObject().Select(field => field.Name);
+    }
+
+    private List<ProfileDescription> ReadProfiles()
+    {
+        var profiles = new List<ProfileDescription>();
+        if (Parse<ProfilesDocument>(ProjectFiles.Profiles) is not { } document)
+            return profiles;
+        foreach (var profile in Items(document.Profiles, "profiles"))
+        {
+            At(ProjectFiles.Profiles, profile.Id is { } id ? Label.Profile(id, profile.Name) : "profiles");
+            profiles.Add(new ProfileDescription(Need(profile.Id, "id"), Need(profile.Points, "points") ?? [], profile.Name));
         }
 
-        return new PumpDescription(name, from, to, head, section.Quantity("обточка", Dimension.Fraction, false) ?? 0);
+        return profiles;
     }
 
     private List<OilDescription> ReadOils()
     {
         var oils = new List<OilDescription>();
-        if (ReadObjects(Oils) is not { } entries)
-        {
-            _gaps.Oils = true;
+        if (Parse<FluidsDocument>(ProjectFiles.Fluids) is not { } document)
             return oils;
-        }
-
-        foreach (var (name, value) in entries)
+        foreach (var oil in Items(document.Oils, "oils"))
         {
-            if (OpenSection(Oils, name, value) is { } section)
-            {
-                var oil = new OilDescription(name.Value,
-                    section.Quantity("плотность", Dimension.Density) ?? 0,
-                    ReadViscosity(section),
-                    section.Quantity("температура застывания", Dimension.Temperature) ?? 0,
-                    section.Quantity("опорное давление", Dimension.Pressure, false) ?? 101325,
-                    section.Quantity("модуль упругости", Dimension.Pressure, false),
-                    section.Quantity("теплоёмкость", Dimension.HeatCapacity, false));
-                section.RejectUnknownKeys();
-                if (!section.Failed)
-                {
-                    oils.Add(oil);
-                    _places[new IssueSource(SourceKind.Oil, name.Value)] = (Oils, name.Line);
-                    continue;
-                }
-            }
-
-            _gaps.BrokenOils.Add(name.Value);
+            At(ProjectFiles.Fluids, oil.Id is { } id ? Label.Oil(id, oil.Name) : "oils");
+            var viscosity = Need(oil.Viscosity, "viscosity") is { } entry ? Viscosity(entry) : new ViscosityData.Constant(0);
+            oils.Add(new OilDescription(Need(oil.Id, "id"), Need(oil.Density, "density"), viscosity,
+                Need(oil.PourPoint, "pour_point"), oil.ReferencePressure ?? 101325, oil.BulkModulus, oil.HeatCapacity, oil.Name));
         }
 
         return oils;
     }
 
-    private static ViscosityData ReadViscosity(YamlSection section)
+    private ViscosityData Viscosity(ViscosityEntry entry)
     {
-        const string key = "вязкость";
-        var none = new ViscosityData.Constant(0);
-        if (section.Item(key) is not { } item)
-            return none;
-        if (item is YamlText)
-            return new ViscosityData.Constant(section.Quantity(key, Dimension.KinematicViscosity) ?? 0);
-        if (item is not YamlMap map)
+        const string prefix = "viscosity.";
+        switch (Need(entry.Type, prefix + "type"))
         {
-            section.Fail($"«{key}»: ожидается одно значение или набор «температура: вязкость»", item.Line);
-            return none;
+            case ViscosityType.Exponential:
+                OnlyFields(entry, entry with { Values = null }, entry.Type);
+                return new ViscosityData.Exponential(Need(entry.Temperature, prefix + "temperature"),
+                    Need(entry.Value, prefix + "value"), Need(entry.Coefficient, prefix + "coefficient"));
+            case ViscosityType.Table:
+                OnlyFields(entry, new ViscosityEntry { Type = entry.Type, Values = entry.Values }, entry.Type);
+                if (Need(entry.Values, prefix + "values") is [var cold, var warm, var hot])
+                    return new ViscosityData.Table(cold, warm, hot);
+                if (entry.Values is not null)
+                    Fail("viscosity.values: требуются три значения, при 273,15, 293,15 и 323,15 К");
+                break;
+            case ViscosityType.Constant when entry.Type is not null:
+                OnlyFields(entry, new ViscosityEntry { Type = entry.Type, Value = entry.Value }, entry.Type);
+                return new ViscosityData.Constant(Need(entry.Value, prefix + "value"));
         }
 
-        var points = new List<(double Temperature, double Value)>();
-        foreach (var (temperature, value) in map.Entries)
-        {
-            var viscosity = 0.0;
-            string? error;
-            if (!UnitParser.TryParse(temperature.Value, Dimension.Temperature, out var kelvin, out error) ||
-                !UnitParser.TryParse((value as YamlText)?.Value ?? "", Dimension.KinematicViscosity, out viscosity, out error))
-                section.Fail($"«{key}»: {error}", temperature.Line);
-            points.Add((kelvin, viscosity));
-        }
-
-        if (section.Failed)
-            return none;
-
-        points.Sort();
-        if (points.Count == 3 && IsAt(points[0], 0) && IsAt(points[1], 20) && IsAt(points[2], 50))
-            return new ViscosityData.Table(points[0].Value, points[1].Value, points[2].Value);
-        if (points.Count != 2)
-        {
-            section.Fail($"«{key}»: задайте одно значение, две точки или ровно 0, 20 и 50 °C", item.Line);
-            return none;
-        }
-
-        try
-        {
-            return ViscosityCurve.FromPoints(points[0].Temperature, points[0].Value, points[1].Temperature, points[1].Value);
-        }
-        catch (ArgumentException)
-        {
-            section.Fail($"«{key}»: температуры двух точек должны различаться, а вязкость — быть больше нуля " +
-                         "и не расти с температурой", item.Line);
-            return none;
-        }
-
-        static bool IsAt((double Temperature, double Value) point, double celsius) =>
-            Math.Abs(point.Temperature - 273.15 - celsius) < 1e-6;
+        return new ViscosityData.Constant(0);
     }
 
-    private List<SensorDescription> ReadSensors()
+    private List<DataPointDescription> ReadDataPoints()
     {
-        var sensors = new List<SensorDescription>();
-        foreach (var (tag, value) in ReadObjects(Sensors) ?? [])
+        var points = new List<DataPointDescription>();
+        if (Parse<DataPointsDocument>(ProjectFiles.DataPoints) is not { } document)
+            return points;
+        foreach (var point in Items(document.DataPoints, "data_points"))
         {
-            if (OpenSection(Sensors, tag, value) is not { } section)
-                continue;
-            var location = ReadLocation(section);
-            var (quantity, unit, error, isRelative) = ReadMeasurement(section);
-            var file = section.Text("файл", false)?.Value;
-            section.RejectUnknownKeys();
-            if (section.Failed)
-                continue;
-            sensors.Add(new SensorDescription(tag.Value, location, quantity, unit, error, isRelative, file));
-            _places[new IssueSource(SourceKind.Sensor, tag.Value)] = (Sensors, tag.Line);
+            At(ProjectFiles.DataPoints, point.Id is { } id ? Label.DataPoint(id, point.Name) : "data_points");
+            if (point.Node is null == point.Arc is null)
+                Fail("требуется ровно одно из полей: node, arc");
+            if (point.Error is null == point.RelativeError is null)
+                Fail("требуется ровно одно из полей: error, relative_error");
+            points.Add(new DataPointDescription(Need(point.Id, "id"),
+                point.Node is { } node ? new DataPointLocation.AtNode(node) : new DataPointLocation.OnArc(point.Arc ?? 0),
+                (DataPointQuantity)Need(point.Quantity, "quantity"), point.RelativeError ?? point.Error ?? 0,
+                point.RelativeError is not null, point.Name));
         }
 
-        return sensors;
+        return points;
     }
 
-    private static SensorLocation ReadLocation(YamlSection section)
+    private OperatingRegime? ReadRegime(string fileName, Dictionary<long, ArcEntry> arcs, Dictionary<long, string?> nodes)
     {
-        var node = section.Text("узел", false);
-        var pipe = section.Text("труба", false);
-        var kilometre = section.Number("километр", false);
-        if (node is not null && pipe is null && !section.Has("километр"))
-            return new SensorLocation.AtNode(node.Value);
-        if (node is null && pipe is not null && section.Has("километр"))
-            return new SensorLocation.OnPipe(pipe.Value, (kilometre ?? 0) * 1000);
-        section.Fail("место датчика задаётся ключом «узел» или парой «труба» и «километр»", section.Line);
-        return new SensorLocation.AtNode("");
-    }
+        var file = $"{ProjectFiles.RegimeFolder}/{fileName}";
+        if (Parse<RegimeDocument>(file) is not { } document)
+            return null;
 
-    private static (SensorQuantity Quantity, string Unit, double Error, bool IsRelative) ReadMeasurement(YamlSection section)
-    {
-        var none = (SensorQuantity.GaugePressure, "", 0.0, false);
-        var name = section.Text("величина");
-        var unit = section.Text("единица");
-        var error = section.Text("погрешность");
-        if (name is null || unit is null || error is null)
-            return none;
-
-        var known = Quantities.FirstOrDefault(pair => YamlSection.Canonical(pair.Key) == YamlSection.Canonical(name.Value));
-        if (known.Key is null)
-        {
-            section.Fail($"неизвестная величина «{name.Value}»; допустимы: {string.Join(", ", Quantities.Keys)}", name.Line);
-            return none;
-        }
-
-        var dimension = known.Value.Dimension();
-        if (!UnitParser.TryGetFactor(unit.Value, dimension, out var factor, out _))
-        {
-            section.Fail($"единица «{unit.Value}» не подходит для {UnitParser.Describe(dimension)}", unit.Line);
-            return none;
-        }
-
-        // An absolute error is a difference, so the offset of °C does not apply.
-        if (UnitParser.TryParseNumber(error.Value, out var absolute))
-            return (known.Value, unit.Value, absolute * factor, false);
-        if (UnitParser.TryParse(error.Value, Dimension.Fraction, out var relative, out _))
-            return (known.Value, unit.Value, relative, true);
-        section.Fail($"«погрешность»: «{error.Value}» — нужно число в единицах датчика или доля показания в %", error.Line);
-        return none;
-    }
-
-    private List<OperatingRegime> ReadRegimes()
-    {
-        var regimes = new List<OperatingRegime>();
-        var files = _files.List(Regimes, Extension);
-        if (files.Count == 0)
-            _issues.Add(new ProjectIssue(IssueSeverity.Warning, "нет ни одного режима, считать нечего", null, Regimes));
-
-        foreach (var file in files)
-        {
-            var name = file[(Regimes.Length + 1)..^Extension.Length];
-            if (ReadRoot(file) is not { } root)
-                continue;
-            _places[new IssueSource(SourceKind.Regime, name, name)] = (file, root.Line);
-
-            var boundaries = new Dictionary<string, BoundaryCondition>();
-            if (root.Entries("границы", true) is { } nodes)
+        var boundaries = Index(Items(document.Nodes, "nodes"), "nodes", node => node.Id,
+                node => Label.Node(node.Id ?? 0, nodes.GetValueOrDefault(node.Id ?? 0)))
+            .ToDictionary(pair => pair.Key, pair =>
             {
-                foreach (var (node, value) in nodes)
-                {
-                    _places[new IssueSource(SourceKind.Boundary, node.Value, name)] = (file, node.Line);
-                    if (OpenSection(file, node, value) is { } section && ReadBoundary(section) is { } boundary)
-                        boundaries.Add(node.Value, boundary);
-                    else
-                        _gaps.IncompleteRegimes.Add(name);
-                }
-            }
-            else
-                _gaps.IncompleteRegimes.Add(name);
-
-            var positions = new Dictionary<string, double>();
-            foreach (var (equipment, value) in root.Entries("оборудование", false) ?? [])
+                At(file, Label.Node(pair.Key, nodes.GetValueOrDefault(pair.Key)));
+                return Boundary(pair.Value);
+            });
+        At(file, "");
+        var positions = Index(document.Arcs ?? [], "arcs", arc => arc.Id,
+                arc => Label.Arc(arc.Id ?? 0, arcs.GetValueOrDefault(arc.Id ?? 0)?.Name))
+            .ToDictionary(pair => pair.Key, pair =>
             {
-                _places[new IssueSource(SourceKind.Position, equipment.Value, name)] = (file, equipment.Line);
-                if (ReadPosition(file, equipment, value) is { } position)
-                    positions.Add(equipment.Value, position);
-            }
-
-            root.RejectUnknownKeys();
-            regimes.Add(new OperatingRegime(name, boundaries, positions));
-        }
-
-        return regimes;
+                var arc = arcs.GetValueOrDefault(pair.Key);
+                At(file, Label.Arc(pair.Key, arc?.Name));
+                return Position(pair.Value, arc?.Type);
+            });
+        return new OperatingRegime(fileName[..^ProjectFiles.Extension.Length].Normalize(NormalizationForm.FormC), boundaries, positions);
     }
 
-    private BoundaryCondition? ReadBoundary(YamlSection section)
+    private BoundaryCondition Boundary(BoundaryEntry entry)
     {
-        var isSupply = section.Has("подача");
-        if (isSupply == section.Has("отбор"))
+        var given = new (BoundaryQuantity Quantity, double? Value)[]
         {
-            section.Fail("на границе нужен один из ключей «подача» и «отбор»", section.Line);
-            return null;
-        }
-
-        SupplyDescription? supply = null;
-        YamlText? flow;
-        if (isSupply)
-        {
-            supply = new SupplyDescription(section.Text("подача")?.Value ?? "",
-                section.Quantity("температура", Dimension.Temperature) ?? 0);
-            flow = section.Text("величина", false);
-        }
-        else
-        {
-            flow = section.Text("отбор");
-            if (flow is not null && YamlSection.Canonical(flow.Value) == "по давлению")
-                flow = null;
-        }
-
-        var gauge = section.Quantity(GaugePressure, Dimension.Pressure, false);
-        var absolute = section.Quantity(AbsolutePressure, Dimension.Pressure, false);
-        var kind = section.Text("расход", false);
-        section.RejectUnknownKeys();
-        if (section.Failed)
-            return null;
-
-        if ((flow is null ? 0 : 1) + (gauge is null ? 0 : 1) + (absolute is null ? 0 : 1) != 1)
-        {
-            section.Fail($"на границе задаётся ровно одно: «{GaugePressure}», «{AbsolutePressure}» или расход " +
-                         (isSupply ? "в ключе «величина»" : "в ключе «отбор»"), section.Line);
-            return null;
-        }
-
-        if (flow is null)
-            return new BoundaryCondition(BoundaryQuantity.AbsolutePressure,
-                gauge + _atmosphericPressure ?? absolute!.Value, supply);
-        return ReadFlow(section, flow, kind) is { } value ? new BoundaryCondition(value.Quantity, value.Value, supply) : null;
+            (BoundaryQuantity.AbsolutePressure, entry.Pressure), (BoundaryQuantity.MassFlowRate, entry.MassFlow),
+            (BoundaryQuantity.WorkingVolumeFlowRate, entry.WorkingVolumeFlow),
+            (BoundaryQuantity.StandardVolumeFlowRate, entry.StandardVolumeFlow)
+        }.Where(item => item.Value is not null).ToArray();
+        if (given.Length != 1)
+            Fail("требуется ровно одно из полей: pressure, mass_flow, working_volume_flow, standard_volume_flow");
+        var supply = entry.Oil is null && entry.Temperature is null
+            ? null
+            : new SupplyDescription(Need(entry.Oil, "oil"), Need(entry.Temperature, "temperature"));
+        return given.Length == 0
+            ? new BoundaryCondition(BoundaryQuantity.MassFlowRate, 0, supply)
+            : new BoundaryCondition(given[0].Quantity, given[0].Value!.Value, supply);
     }
 
-    private static (BoundaryQuantity Quantity, double Value)? ReadFlow(YamlSection section, YamlText flow, YamlText? kind)
+    private double Position(PositionEntry entry, ArcType? type)
     {
-        if (UnitParser.TryParse(flow.Value, Dimension.MassFlowRate, out var mass, out _))
-            return (BoundaryQuantity.MassFlowRate, mass);
-        if (!UnitParser.TryParse(flow.Value, Dimension.VolumeFlowRate, out var volume, out var error))
-        {
-            section.Fail($"{error}, {UnitParser.Describe(Dimension.MassFlowRate)}", flow.Line);
-            return null;
-        }
-
-        switch (kind is null ? null : YamlSection.Canonical(kind.Value))
-        {
-            case "рабочий":
-                return (BoundaryQuantity.WorkingVolumeFlowRate, volume);
-            case "приведенный":
-                return (BoundaryQuantity.StandardVolumeFlowRate, volume);
-            default:
-                section.Fail("для объёмного расхода укажите «расход: рабочий» или «расход: приведённый»",
-                    (kind ?? flow).Line);
-                return null;
-        }
+        // Positions of other arcs are rejected by the validator.
+        if (type == ArcType.Pump && (entry.Frequency is null || entry.Opening is not null))
+            Fail("у насоса задаётся только поле frequency");
+        else if (type == ArcType.Valve && (entry.Opening is null || entry.Frequency is not null))
+            Fail("у задвижки задаётся только поле opening");
+        return entry.Frequency ?? entry.Opening ?? 0;
     }
 
-    private double? ReadPosition(string file, YamlText name, YamlItem value)
+    private Dictionary<long, T> Index<T>(IReadOnlyList<T> items, string field, Func<T, long?> id, Func<T, string> label)
+        where T : class
     {
-        var equipment = _equipment.FirstOrDefault(item => item.Name == name.Value);
-        if (value is YamlText { Value: "остановлен" } && equipment is not ValveDescription)
-            return 0;
-        if (value is not YamlMap map)
+        var (file, index) = (_file, new Dictionary<long, T>());
+        foreach (var item in Items(items, field))
         {
-            _issues.Add(new ProjectIssue(IssueSeverity.Error, "ожидается «{ частота: … % }» или «остановлен» у насоса, " +
-                "«{ открытие: … % }» у задвижки", name.Value, file, value.Line));
-            return null;
+            At(file, id(item) is null ? field : label(item));
+            if (id(item) is not { } key)
+                Need(id(item), "id");
+            else if (!index.TryAdd(key, item))
+                Fail("id повторяется");
         }
 
-        // The kind of a dropped or unknown object is not known, so either key fits.
-        var section = new YamlSection(map, file, name.Value, _issues);
-        var key = equipment switch
-        {
-            PumpDescription => "частота",
-            ValveDescription => "открытие",
-            _ => section.Has("открытие") ? "открытие" : "частота"
-        };
-        var position = section.Quantity(key, Dimension.Fraction, !section.Has("частота") && !section.Has("открытие"));
-        section.RejectUnknownKeys();
-        return section.Failed ? null : position;
+        return index;
     }
 
-    private YamlSection? ReadRoot(string file) =>
-        _files.Read(file) is { } text && YamlReader.Read(file, text, _issues) is { } map
-            ? new YamlSection(map, file, null, _issues)
-            : null;
-
-    private IReadOnlyList<(YamlText Key, YamlItem Value)>? ReadObjects(string file) =>
-        _files.Read(file) is { } text ? YamlReader.Read(file, text, _issues)?.Entries : null;
-
-    private YamlSection? OpenSection(string file, YamlText name, YamlItem value)
+    private IReadOnlyList<T> Items<T>(IReadOnlyList<T>? items, string field) where T : class
     {
-        if (value is YamlMap map)
-            return new YamlSection(map, file, name.Value, _issues);
-        _issues.Add(new ProjectIssue(IssueSeverity.Error, "ожидаются строки вида «ключ: значение»", name.Value, file, value.Line));
-        return null;
+        if (Need(items, field) is not { } list)
+            return [];
+        if (!list.Contains(null!))
+            return list;
+        Fail($"в списке {field} есть null");
+        return [.. list.Where(item => item is not null)];
+    }
+
+    private T Need<T>(T? value, string field) where T : struct
+    {
+        if (value is null)
+            Fail($"не задано поле {field}");
+        return value.GetValueOrDefault();
+    }
+
+    private T? Need<T>(T? value, string field) where T : class
+    {
+        if (value is null)
+            Fail($"не задано поле {field}");
+        return value;
+    }
+
+    private void At(string file, string name) => (_file, _object) = (file, name);
+
+    private void Fail(string message, int? line = null)
+    {
+        _hasErrors = true;
+        _issues.Add(new ProjectIssue(IssueSeverity.Error, message, _object.Length == 0 ? null : _object, _file, line));
     }
 }

@@ -8,7 +8,6 @@
 
     <ItemGroup>
         <PackageReference Include="CommunityToolkit.Diagnostics" Version="8.4.0" />
-        <PackageReference Include="YamlDotNet" Version="18.1.2" />
         <ProjectReference Include="../HydroNet.Models/HydroNet.Models.csproj" />
         <ProjectReference Include="../HydroNet.Fluids/HydroNet.Fluids.csproj" />
         <ProjectReference Include="../HydroNet.Network/HydroNet.Network.csproj" />

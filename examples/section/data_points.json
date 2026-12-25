@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "data_points": [
+    {
+      "id": 1,
+      "name": "PT-1",
+      "node": 3,
+      "quantity": "gauge_pressure",
+      "error": 15000
+    },
+    {
+      "id": 2,
+      "name": "FT-1",
+      "arc": 102,
+      "quantity": "working_volume_flow",
+      "relative_error": 0.005
+    }
+  ]
+}

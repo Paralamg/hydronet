@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Fluids.Oil;
@@ -8,53 +9,53 @@ using HydroNet.Models.Nodes;
 using HydroNet.Models.Pipes;
 using HydroNet.Network;
 using HydroNet.Projects.Description;
+using HydroNet.Projects.Validation;
 
 namespace HydroNet.Projects.Network;
 
-/// <summary>Расчётный граф одного режима и связь его номеров с именами описания.</summary>
+/// <summary>Расчётный граф одного режима.</summary>
 /// <remarks>
-/// Номера и порядок узлов и дуг определяются именами и не зависят от порядка объектов в описании. Каждый вызов
-/// <see cref="Build"/> создаёт новые модели.
+/// Номера узлов и дуг графа совпадают с номерами описания. Порядок определяется номерами и не зависит от порядка
+/// объектов в описании. Каждый вызов <see cref="Build"/> создаёт новые модели.
 /// </remarks>
-public sealed class PipelineNetwork
+public sealed partial class PipelineNetwork
 {
-    // Solver messages mix ids with counters and limits, which stay below this value.
-    private const long FirstId = 100_001;
+    private const double SecondsPerHour = 3600;
 
-    // Shorter pieces of a pipe make no sense for a sensor location and spoil the grid.
-    private const double MinSectionLength = 1;
-
-    private readonly Dictionary<string, long> _nodeIds = [];
-    private readonly Dictionary<string, IReadOnlyList<long>> _arcIds = [];
-    private readonly Dictionary<string, long> _sensorNodeIds = [];
-    private readonly Dictionary<long, string> _names = [];
-    private readonly Dictionary<string, OilMixture> _oils = [];
-    private long _nextId = FirstId;
+    private readonly Dictionary<long, OilMixture> _oils = [];
+    private readonly Dictionary<long, string?> _nodeNames, _arcNames;
 
     private PipelineNetwork(PipelineDescription description, OperatingRegime regime)
     {
         Regime = regime;
-        var passports = Sorted(description.Oils, oil => oil.Name).Select((oil, index) => (oil.Name, Passport: oil.ToPassport(index + 1)))
-            .ToArray();
-        Properties = new OilPropertiesModel(passports.Select(oil => oil.Passport));
-        foreach (var (name, passport) in passports)
-            _oils.Add(name, new OilMixture([(passport, 1)]));
+        var passports = description.Oils.OrderBy(oil => oil.Id).Select(oil => oil.ToPassport()).ToArray();
+        Properties = new OilPropertiesModel(passports);
+        foreach (var passport in passports)
+            _oils.Add(passport.Id, new OilMixture([(passport, 1)]));
+        _nodeNames = description.Nodes.ToDictionary(node => node.Id, node => node.Name);
+        _arcNames = description.Pipes.Select(pipe => (pipe.Id, pipe.Name))
+            .Concat(description.Equipment.Select(equipment => (equipment.Id, equipment.Name)))
+            .ToDictionary(arc => arc.Id, arc => arc.Name);
 
-        AddNodes(description);
-        foreach (var pipe in Sorted(description.Pipes, pipe => pipe.Name))
-            AddPipe(pipe, description.Sensors);
-        foreach (var equipment in Sorted(description.Equipment, equipment => equipment.Name))
-            AddEquipment(equipment);
-        foreach (var sensor in description.Sensors)
-            if (sensor.Location is SensorLocation.AtNode { Node: var node })
-                _sensorNodeIds.Add(sensor.Tag, _nodeIds[node]);
+        // Offtakes have no oil of their own. The first supply only gives the initial density.
+        var defaultOil = regime.Boundaries.OrderBy(pair => pair.Key).Select(pair => pair.Value.Supply)
+            .First(supply => supply is not null)!.Oil;
+        foreach (var node in description.Nodes.OrderBy(node => node.Id))
+            Graph.AddNode(regime.Boundaries.TryGetValue(node.Id, out var boundary)
+                ? CreateBoundary(node.Id, boundary, defaultOil)
+                : new JunctionModel(node.Id));
+
+        var profiles = description.Profiles.ToDictionary(profile => profile.Id, profile => profile.Points);
+        var arcs = description.Pipes.Select(pipe => (pipe.From, pipe.To, Model: CreatePipe(pipe, profiles[pipe.Profile])))
+            .Concat(description.Equipment.Select(equipment => (equipment.From, equipment.To, Model: CreateEquipment(equipment))));
+        foreach (var (from, to, model) in arcs.OrderBy(arc => arc.Model.Id))
+            Graph.AddArc(model, from, to);
     }
 
     /// <summary>Строит граф режима.</summary>
     /// <param name="project">Проверенное описание.</param>
     /// <param name="regime">Имя режима.</param>
     /// <remarks>
-    /// Труба делится в местах датчиков; место ближе 1 м к концу трубы или к соседнему датчику сливается с ним.
     /// Объёмный расход границы переводится в массовый по плотности при стандартных условиях: рабочую плотность уточняет
     /// стационарный расчёт. Затраты пропорциональны размеру сети и сетки труб.
     /// </remarks>
@@ -83,39 +84,24 @@ public sealed class PipelineNetwork
     /// <summary>Свойства нефтей проекта.</summary>
     public OilPropertiesModel Properties { get; }
 
-    /// <summary>Номера узлов описания по именам.</summary>
-    public IReadOnlyDictionary<string, long> NodeIds => _nodeIds;
-
-    /// <summary>Номера дуг по именам: у трубы — секции от начала к концу, у оборудования — один номер.</summary>
-    public IReadOnlyDictionary<string, IReadOnlyList<long>> ArcIds => _arcIds;
-
-    /// <summary>Номера узлов, в которых стоят датчики, по тегам.</summary>
-    public IReadOnlyDictionary<string, long> SensorNodeIds => _sensorNodeIds;
-
     internal OperatingRegime Regime { get; }
 
-    /// <summary>Имя узла, трубы или оборудования по номеру; у узла датчика внутри трубы — труба и километр.</summary>
-    /// <param name="id">Номер узла или дуги графа.</param>
-    /// <returns>Имя или <see langword="null"/>, если такого номера нет.</returns>
-    public string? NameOf(long id) => _names.GetValueOrDefault(id);
+    internal IFluidMixture Oil(long id) => _oils[id];
 
-    internal IFluidMixture Oil(string name) => _oils[name];
+    internal double StandardDensity(IFluidMixture mixture) =>
+        Properties.EvaluateDensity(mixture, StandardConditions.Pressure, StandardConditions.Temperature).Value;
 
-    private void AddNodes(PipelineDescription description)
+    /// <summary>Adds names to ids in a solver message. Other numbers, such as an iteration limit, stay as they are.</summary>
+    internal string AddNames(string message) => Reference().Replace(message, reference =>
     {
-        // Offtakes have no oil of their own. The first supply only gives the initial density.
-        var firstSupply = Sorted(Regime.Boundaries, pair => pair.Key).Select(pair => pair.Value.Supply).First(supply => supply is not null)!;
-        foreach (var name in description.Nodes.Order(StringComparer.Ordinal))
-        {
-            var id = NewId(name);
-            _nodeIds.Add(name, id);
-            Graph.AddNode(Regime.Boundaries.TryGetValue(name, out var boundary)
-                ? CreateBoundary(id, boundary, firstSupply.Oil)
-                : new JunctionModel(id));
-        }
-    }
+        var names = reference.Groups["node"].Success ? _nodeNames : _arcNames;
+        return reference.Groups["kind"].Value + Integer().Replace(reference.Groups["ids"].Value, number =>
+            long.TryParse(number.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                ? Label.Numbered(id, names.GetValueOrDefault(id))
+                : number.Value);
+    });
 
-    private NodeModel CreateBoundary(long id, BoundaryCondition boundary, string defaultOil)
+    private NodeModel CreateBoundary(long id, BoundaryCondition boundary, long defaultOil)
     {
         var supply = boundary.Supply;
         if (boundary.Quantity == BoundaryQuantity.AbsolutePressure)
@@ -131,90 +117,34 @@ public sealed class PipelineNetwork
             : ProducerModel.FromMassFlowRate(id, flow, _oils[supply.Oil], supply.Temperature);
     }
 
-    internal double StandardDensity(IFluidMixture mixture) =>
-        Properties.EvaluateDensity(mixture, StandardConditions.Pressure, StandardConditions.Temperature).Value;
-
-    private void AddPipe(PipeDescription pipe, IReadOnlyList<SensorDescription> sensors)
+    private static ArcModel CreatePipe(PipeDescription pipe, IReadOnlyList<ElevationPoint> route)
     {
-        var (start, end) = (pipe.Profile[0].Coordinate, pipe.Profile[^1].Coordinate);
-        var cuts = new List<(double Position, long Node)> { (start, _nodeIds[pipe.From]) };
-        var located = sensors
-            .Select(sensor => (sensor.Tag, Location: sensor.Location as SensorLocation.OnPipe))
-            .Where(sensor => sensor.Location?.Pipe == pipe.Name)
-            .OrderBy(sensor => sensor.Location!.Position).ThenBy(sensor => sensor.Tag, StringComparer.Ordinal);
-        foreach (var (tag, location) in located)
-        {
-            var position = location!.Position;
-            var (toPrevious, toEnd) = (position - cuts[^1].Position, end - position);
-            if (toEnd < MinSectionLength && toEnd <= toPrevious)
-                _sensorNodeIds.Add(tag, _nodeIds[pipe.To]);
-            else
-            {
-                if (toPrevious >= MinSectionLength)
-                {
-                    var id = NewId($"{pipe.Name}, {(position / 1000).ToString("0.###", CultureInfo.InvariantCulture)} км");
-                    Graph.AddNode(new JunctionModel(id));
-                    cuts.Add((position, id));
-                }
-
-                _sensorNodeIds.Add(tag, cuts[^1].Node);
-            }
-        }
-
-        cuts.Add((end, _nodeIds[pipe.To]));
-        var ids = new List<long>();
-        for (var i = 1; i < cuts.Count; i++)
-        {
-            var id = NewId(pipe.Name);
-            var profile = Slice(pipe.Profile, cuts[i - 1].Position, cuts[i].Position);
-            var geometry = new PipeGeometry(profile[^1].Coordinate, pipe.InnerDiameter, pipe.Roughness, pipe.GridStep, profile);
-            Graph.AddArc(new PipeModel(id, geometry, resistanceMultiplier: pipe.FrictionMultiplier),
-                cuts[i - 1].Node, cuts[i].Node);
-            ids.Add(id);
-        }
-
-        _arcIds.Add(pipe.Name, ids);
+        var part = pipe.Cut(route);
+        var start = part[0].Coordinate;
+        ElevationPoint[] profile = [.. part.Select(point => point with { Coordinate = point.Coordinate - start })];
+        return new PipeModel(pipe.Id,
+            new PipeGeometry(profile[^1].Coordinate, pipe.InnerDiameter, pipe.Roughness, pipe.GridStep, profile),
+            resistanceMultiplier: pipe.FrictionMultiplier);
     }
 
-    private static List<ElevationPoint> Slice(IReadOnlyList<ElevationPoint> profile, double from, double to)
+    private ArcModel CreateEquipment(EquipmentDescription equipment)
     {
-        var points = new List<ElevationPoint> { new(0, HeightAt(profile, from)) };
-        points.AddRange(profile.Where(point => point.Coordinate > from && point.Coordinate < to)
-            .Select(point => point with { Coordinate = point.Coordinate - from }));
-        points.Add(new ElevationPoint(to - from, HeightAt(profile, to)));
-        return points;
-    }
-
-    private static double HeightAt(IReadOnlyList<ElevationPoint> profile, double position)
-    {
-        var next = 1;
-        while (next < profile.Count - 1 && profile[next].Coordinate < position)
-            next++;
-        var (a, b) = (profile[next - 1], profile[next]);
-        return position == b.Coordinate
-            ? b.Height
-            : a.Height + (b.Height - a.Height) * (position - a.Coordinate) / (b.Coordinate - a.Coordinate);
-    }
-
-    private void AddEquipment(EquipmentDescription equipment)
-    {
-        var id = NewId(equipment.Name);
-        var position = Regime.EquipmentPositions.GetValueOrDefault(equipment.Name, 1);
-        ArcModel model = equipment switch
+        var (id, position) = (equipment.Id, Regime.EquipmentPositions.GetValueOrDefault(equipment.Id, 1));
+        return equipment switch
         {
-            PumpDescription pump => CreatePump(id, pump, position),
+            PumpDescription pump => CreatePump(pump, position),
             ValveDescription valve => new ValveModel(id, valve.Diameter, valve.OpenResistance) { Opening = position },
             CheckValveDescription valve => new CheckValveModel(id, valve.Diameter, valve.Resistance),
             ResistanceDescription resistance => new LocalResistanceModel(id, resistance.Diameter, resistance.Resistance),
             _ => throw new NotSupportedException($"Вид оборудования {equipment.GetType().Name} не поддерживается.")
         };
-        Graph.AddArc(model, _nodeIds[equipment.From], _nodeIds[equipment.To]);
-        _arcIds.Add(equipment.Name, [id]);
     }
 
-    private static PumpModel CreatePump(long id, PumpDescription description, double frequency)
+    private static PumpModel CreatePump(PumpDescription description, double frequency)
     {
-        var pump = new PumpModel(id, description.Head, impellerReduction: description.ImpellerReduction);
+        // The core takes the argument of the head polynomial in m3/h.
+        var head = description.Head.Select((coefficient, power) => coefficient / Math.Pow(SecondsPerHour, power));
+        var pump = new PumpModel(description.Id, [.. head], impellerReduction: description.ImpellerReduction);
         if (frequency == 0)
             pump.Stop(0);
         else
@@ -222,12 +152,10 @@ public sealed class PipelineNetwork
         return pump;
     }
 
-    private long NewId(string name)
-    {
-        _names.Add(_nextId, name);
-        return _nextId++;
-    }
+    [GeneratedRegex(@"(?<kind>(?:(?<node>\b(?:узел|узл\p{L}*|поставщик\p{L}*))|\b(?:дуг|клапан|насос|задвижк|труб)\p{L}*):? )(?<ids>\d+(?:, \d+)*)",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex Reference();
 
-    private static IEnumerable<T> Sorted<T>(IEnumerable<T> items, Func<T, string> name) =>
-        items.OrderBy(name, StringComparer.Ordinal);
+    [GeneratedRegex(@"\d+")]
+    private static partial Regex Integer();
 }

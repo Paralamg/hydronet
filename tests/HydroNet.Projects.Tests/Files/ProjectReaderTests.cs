@@ -1,5 +1,6 @@
 using System.Text;
 using HydroNet.Fluids.Oil;
+using HydroNet.Models.Pipes;
 using HydroNet.Projects.Description;
 using HydroNet.Projects.Validation;
 using NUnit.Framework;
@@ -24,422 +25,352 @@ public class ProjectReaderTests
     {
         var project = PipelineProject.Load(ExamplePath);
         Assert.That(project.Warnings, Is.Empty);
-        var pipe = project.Description.Pipes.Single();
-        Assert.That(pipe.InnerDiameter, Is.EqualTo(1.0).Within(1e-12));
-        Assert.That(pipe.Roughness, Is.EqualTo(1e-4).Within(1e-12));
-        Assert.That(pipe.Profile[^1].Coordinate - pipe.Profile[0].Coordinate, Is.EqualTo(100_000).Within(1e-6));
-        var pump = (PumpDescription)project.Description.Equipment.Single();
-        Assert.That(pump.Head, Is.EqualTo(new[] { 250, 0, -4e-6 }));
-        var oil = project.Description.Oils.Single();
-        Assert.That(oil.BulkModulus, Is.EqualTo(1.5e9));
-        Assert.That(oil.Viscosity, Is.TypeOf<ViscosityData.Table>());
-        var regime = project.Regimes.Single(r => r.Name == Winter);
-        var inlet = regime.Boundaries[Inlet];
-        Assert.That(inlet.Quantity, Is.EqualTo(BoundaryQuantity.AbsolutePressure));
-        Assert.That(inlet.Value, Is.EqualTo(701_325).Within(1e-6)); // 0.6 MPa gauge
-        Assert.That(inlet.Supply, Is.EqualTo(new SupplyDescription("Лёгкая", 293.15)));
-        var outlet = regime.Boundaries[End];
-        Assert.That((outlet.Quantity, outlet.Supply), Is.EqualTo((BoundaryQuantity.WorkingVolumeFlowRate, (SupplyDescription?)null)));
-        Assert.That(outlet.Value, Is.EqualTo(2500 / 3600.0).Within(1e-12));
+        var description = project.Description;
+        Assert.That(description.Nodes, Is.EqualTo(new NodeDescription[]
+        {
+            new(Inlet, NodeType.Supply, "PS1 in"), new(Discharge, Name: "PS1 out"), new(Middle), new(End, NodeType.Offtake, "PS2 in")
+        }));
+        Assert.That(description.Pipes[1], Is.EqualTo(
+            new PipeDescription(SecondPipe, Middle, End, 1, 1e-4, Route, 40_000, 100_000, Name: "KM40-PS2")));
+        Assert.That(((PumpDescription)description.Equipment.Single()).Head, Is.EqualTo(new[] { 250, 0, -51.84 }));
+        Assert.That(description.Profiles.Single().Points[3], Is.EqualTo(new ElevationPoint(60_000, 250)));
+        Assert.That(description.Oils.Single().Viscosity, Is.EqualTo(new ViscosityData.Table(30e-6, 12e-6, 5e-6)));
+        Assert.That(description.DataPoints, Is.EqualTo(new DataPointDescription[]
+        {
+            new(1, new DataPointLocation.AtNode(Middle), DataPointQuantity.GaugePressure, 15_000, false, "PT-1"),
+            new(2, new DataPointLocation.OnArc(FirstPipe), DataPointQuantity.WorkingVolumeFlowRate, 0.005, true, "FT-1")
+        }));
+        var regime = project.Regimes.Single();
+        Assert.That(regime.Name, Is.EqualTo(Winter));
+        Assert.That(regime.Boundaries[Inlet], Is.EqualTo(
+            new BoundaryCondition(BoundaryQuantity.AbsolutePressure, 701_325, new SupplyDescription(Light, 293.15))));
+        Assert.That(regime.Boundaries[End].Value, Is.EqualTo(2500 / 3600.0).Within(1e-6));
         Assert.That(regime.EquipmentPositions[Pump], Is.EqualTo(1));
     }
 
     [Test]
-    public void ReadsSensorErrors()
+    public void ExampleHasNoCyrillic()
     {
-        var sensors = PipelineProject.Load(ExamplePath).Description.Sensors.ToDictionary(sensor => sensor.Tag);
-        var pressure = sensors["PT-1"];
-        Assert.That(pressure.Location, Is.EqualTo(new SensorLocation.OnPipe(Pipe, 40_000)));
-        Assert.That((pressure.IsErrorRelative, pressure.Unit, pressure.File), Is.EqualTo((false, "МПа", "PT-1.csv")));
-        Assert.That(pressure.Error, Is.EqualTo(15_000).Within(1e-6));
-        var flow = sensors["FT-1"];
-        Assert.That(flow.Location, Is.EqualTo(new SensorLocation.AtNode(Discharge)));
-        Assert.That(flow.Quantity, Is.EqualTo(SensorQuantity.WorkingVolumeFlowRate));
-        Assert.That(flow.IsErrorRelative, Is.True);
-        Assert.That(flow.Error, Is.EqualTo(0.005).Within(1e-12));
+        foreach (var (name, text) in ReadAll(ExamplePath))
+            Assert.That((name + text).Any(symbol => symbol is >= '\u0400' and <= '\u04FF'), Is.False, name);
     }
 
     [Test]
-    public void ReportsFileLineAndObject()
+    public void MissingFieldNamesObjectAndField()
     {
-        var issue = SingleError(Replace(Scheme, "внутренний диаметр: 1000 мм", "внутренний диаметр: 1000"));
-        Assert.That((issue.File, issue.Line, issue.Object), Is.EqualTo((Scheme, 8, Pipe)));
-        Assert.That(issue.ToString(), Does.StartWith("схема.yaml:8: НПС-1 – НПС-2: "));
+        var issue = SingleError(Replace(ModelsFile, "\"inner_diameter\": 1,", "", first: true));
+        Assert.That((issue.File, issue.Object), Is.EqualTo((ModelsFile, "дуга 102 «PS1-KM40»")));
+        Assert.That(issue.Message, Does.Contain("inner_diameter"));
     }
 
     [Test]
-    public void CollectsErrorsFromAllFiles()
+    public void CollectsMissingFieldsFromAllFiles()
     {
         var errors = Errors(files =>
         {
-            Replace(Scheme, "1000 мм", "1000")(files);
-            Replace(Oils, "850 кг/м³", "850")(files);
-            Replace(Regime, "20 °C", "20")(files);
+            Replace(ModelsFile, "\"roughness\": 0.0001,", "", first: true)(files);
+            Replace(FluidsFile, "\"density\": 850,", "")(files);
+            Replace(Regime, "\"temperature\": 293.15", "\"temperature\": null")(files);
         });
-        Assert.That(errors.Select(error => error.File), Is.EquivalentTo(new[] { Scheme, Oils, Regime }));
+        Assert.That(errors.Select(error => error.File), Is.EquivalentTo(new[] { ModelsFile, FluidsFile, Regime }));
     }
+
+    [TestCase("\"inner_diameter\": 1,", "\"inner_diameter\": \"1 m\",", "inner_diameter")]
+    [TestCase("\"inner_diameter\": 1,", "\"diametr\": 1,", "неизвестное поле")]
+    [TestCase("\"roughness\": 0.0001,", "\"roughness\": 0.0001, \"roughness\": 0.1,", "повтор")]
+    [TestCase("\"type\": \"pump\"", "\"type\": \"rocket\"", "type")]
+    [TestCase("\"id\": 101", "\"id\": 1.5", "id")]
+    public void RejectsBadFieldWithLine(string from, string to, string fragment)
+    {
+        var issue = SingleError(Replace(ModelsFile, from, to, first: true));
+        Assert.That(issue.File, Is.EqualTo(ModelsFile));
+        Assert.That(issue.Line, Is.GreaterThan(1));
+        Assert.That(issue.Message, Does.Contain(fragment).And.Not.Contain("System."));
+    }
+
+    [TestCase("{ \"version\": 1, \"nodes\": [1, 2")]
+    [TestCase("")]
+    [TestCase("null")]
+    [TestCase("[]")]
+    public void ReportsBrokenJson(string text) =>
+        Assert.That(SingleError(files => files[Topology] = text).File, Is.EqualTo(Topology));
+
+    [TestCase(Topology, "\"arcs\": [", "\"arcs\": [ null,")]
+    [TestCase(ModelsFile, "\"arcs\": [", "\"arcs\": [ null,")]
+    [TestCase(FluidsFile, "\"oils\": [", "\"oils\": [ null,")]
+    [TestCase(Regime, "\"nodes\": [", "\"nodes\": [ null,")]
+    public void RejectsNullItems(string file, string from, string to) =>
+        Assert.That(SingleError(Replace(file, from, to)).File, Is.EqualTo(file));
 
     [Test]
-    public void CollectsSeveralErrorsFromOneFile()
-    {
-        var errors = Errors(files =>
-        {
-            Replace(Scheme, "1000 мм", "1000")(files);
-            Replace(Scheme, "0.1 мм", "0.1 МПа")(files);
-            Replace(Scheme, "обточка: 0 %", "обточка: 0")(files);
-        });
-        Assert.That(errors.Select(error => error.Line), Is.EqualTo(new int?[] { 8, 9, 14 }));
-    }
+    public void RejectsOtherVersion() =>
+        Assert.That(SingleError(Replace(FluidsFile, "\"version\": 1", "\"version\": 2")).Message, Does.Contain("version"));
 
-    [Test]
-    public void ValidatorErrorsHaveLocation()
-    {
-        var scheme = SingleError(Replace(Scheme, "до: НПС-2/вход", "до: нет"),
-            error => error.Message.Contains("нет"));
-        Assert.That((scheme.File, scheme.Line, scheme.Object), Is.EqualTo((Scheme, 5, Pipe)));
-        var regime = SingleError(Replace(Regime, "подача: Лёгкая", "подача: Тяжёлая"));
-        Assert.That((regime.File, regime.Line, regime.Object), Is.EqualTo((Regime, 2, Inlet)));
-    }
-
-    [Test]
-    public void RejectsUnknownKey()
-    {
-        var issue = SingleError(Replace(Scheme, "    шаг: 500 м", "    диаметер: 500 м"));
-        Assert.That((issue.File, issue.Line), Is.EqualTo((Scheme, 11)));
-        Assert.That(issue.Message, Does.Contain("диаметер"));
-    }
-
-    [Test]
-    public void RejectsDuplicateKeys()
-    {
-        var errors = Errors(files =>
-        {
-            Replace(Scheme, "насосы:", "  НПС-1 – НПС-2: {}\nнасосы:")(files);
-            Replace(Scheme, "    шаг: 500 м", "    шаг: 500 м\n    шаг: 400 м")(files);
-        });
-        Assert.That(errors.Select(error => error.Line), Is.EquivalentTo(new int?[] { 12, 14 }));
-        Assert.That(errors.Select(error => error.Message), Has.All.Contain("повтор"));
-    }
-
-    [TestCase(Scheme)]
-    [TestCase(Oils)]
+    [TestCase(Topology)]
+    [TestCase(ModelsFile)]
+    [TestCase(Profiles)]
+    [TestCase(FluidsFile)]
     public void ReportsMissingFile(string file) =>
         Assert.That(SingleError(files => files.Remove(file)).File, Is.EqualTo(file));
 
     [Test]
-    public void ReportsMissingProfile()
-    {
-        var issue = SingleError(files => files.Remove(Profile));
-        Assert.That((issue.File, issue.Line, issue.Object), Is.EqualTo((Scheme, 10, Pipe)));
-        Assert.That(issue.Message, Does.Contain("НПС-1 – НПС-2.csv"));
-    }
+    public void DataPointsFileIsOptional() => Assert.That(Check(files => files.Remove(DataPoints)).Issues, Is.Empty);
 
     [Test]
     public void ReportsMissingFolder()
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        var result = PipelineProject.Check(path);
-        Assert.That(result.Project, Is.Null);
-        Assert.That(result.Issues.Single().Severity, Is.EqualTo(IssueSeverity.Error));
-        Assert.That(Assert.Throws<ProjectException>(() => PipelineProject.Load(path))!.Issues, Has.Count.EqualTo(1));
-    }
-
-    [TestCase("{ от: А, до: Б")]
-    [TestCase("[1, 2")]
-    [TestCase("a: b: c")]
-    [TestCase("\tот: А")]
-    [TestCase("\"от")]
-    [TestCase("*нет")]
-    [TestCase("&а [*а]")]
-    public void ReportsBrokenYaml(string text)
-    {
-        var issue = SingleError(Replace(Oils, "Лёгкая:", $"Лёгкая:\n  плохая: {text}"), error => error.File == Oils);
-        Assert.That(issue.Line, Is.GreaterThan(0));
+        Assert.That(PipelineProject.Check(path).Issues.Single().Message, Does.Contain("не найдена"));
+        Assert.Throws<ProjectException>(() => PipelineProject.Load(path));
     }
 
     [Test]
-    public void ReportsDeepNesting() =>
-        SingleError(files => files[Oils] = "а: " + new string('[', 100_000));
-
-    [TestCase("")]
-    [TestCase("# пусто\n")]
-    [TestCase("- один\n- два\n")]
-    [TestCase("текст")]
-    public void ReportsFileWithoutKeys(string text) =>
-        Assert.That(Errors(files => files[Scheme] = text), Is.Not.Empty.And.All.Property("File").EqualTo(Scheme));
-
-    [Test]
-    public void ReadsConstantViscosity() =>
-        Assert.That(Viscosity("12 сСт"), Is.EqualTo(new ViscosityData.Constant(12 * 1e-6)));
-
-    [Test]
-    public void ReadsTwoPointViscosity()
+    public void RejectsArcWithoutModel()
     {
-        var law = (ViscosityData.Exponential)Viscosity("{ 50 °C: 5 сСт, 0 °C: 30 сСт }");
-        Assert.That(law.Nu0 * Math.Exp(-law.K * (323.15 - law.T0)), Is.EqualTo(5e-6).Within(1e-9).Percent);
-        Assert.That(law.Nu0 * Math.Exp(-law.K * (273.15 - law.T0)), Is.EqualTo(30e-6).Within(1e-9).Percent);
-    }
-
-    [TestCase("{ 0 °C: 30 сСт, 10 °C: 20 сСт, 50 °C: 5 сСт }")]
-    [TestCase("{ 0 °C: 30 сСт }")]
-    [TestCase("{ 0 °C: 5 сСт, 50 °C: 30 сСт }")]
-    [TestCase("{ 0 °C: 30 сСт, 273.15 К: 20 сСт }")]
-    public void RejectsOtherViscosityPoints(string points)
-    {
-        var issue = SingleError(Replace(Oils, "{ 0 °C: 30 сСт, 20 °C: 12 сСт, 50 °C: 5 сСт }", points));
-        Assert.That((issue.File, issue.Object), Is.EqualTo((Oils, "Лёгкая")));
+        var issue = SingleError(Replace(Topology, "\"arcs\": [", "\"arcs\": [ { \"id\": 7, \"from\": 1, \"to\": 2 },"));
+        Assert.That((issue.File, issue.Object), Is.EqualTo((ModelsFile, "дуга 7")));
     }
 
     [Test]
-    public void RequiresFlowKind()
+    public void RejectsModelsWithoutTopology()
     {
-        var issue = SingleError(Replace(Regime, ", расход: рабочий", ""));
-        Assert.That((issue.File, issue.Line, issue.Object), Is.EqualTo((Regime, 3, End)));
-        Assert.That(issue.Message, Does.Contain("расход: рабочий"));
-    }
-
-    [TestCase("{ отбор: 3.6 т/ч }", BoundaryQuantity.MassFlowRate, 1.0)]
-    [TestCase("{ отбор: 3600 м³/ч, расход: приведённый }", BoundaryQuantity.StandardVolumeFlowRate, 1.0)]
-    [TestCase("{ отбор: 3600 м³/ч, расход: приведенный }", BoundaryQuantity.StandardVolumeFlowRate, 1.0)]
-    [TestCase("{ отбор: по давлению, давление абсолютное: 1 МПа }", BoundaryQuantity.AbsolutePressure, 1e6)]
-    public void ReadsOfftake(string text, BoundaryQuantity quantity, double value)
-    {
-        var boundary = Load(Replace(Regime, "{ отбор: 2500 м³/ч, расход: рабочий }", text)).Regimes[0].Boundaries[End];
-        Assert.That((boundary.Quantity, boundary.Supply), Is.EqualTo((quantity, (SupplyDescription?)null)));
-        Assert.That(boundary.Value, Is.EqualTo(value).Within(1e-9).Percent);
-    }
-
-    [Test]
-    public void ReadsSupplyByFlow()
-    {
-        var boundary = Load(files =>
+        var errors = Errors(files =>
         {
-            Replace(Regime, "давление избыточное: 0.6 МПа", "величина: 3600 м³/ч, расход: рабочий")(files);
-            Replace(Regime, "отбор: 2500 м³/ч, расход: рабочий", "отбор: по давлению, давление избыточное: 1 МПа")(files);
-        }).Regimes[0].Boundaries[Inlet];
-        Assert.That(boundary.Quantity, Is.EqualTo(BoundaryQuantity.WorkingVolumeFlowRate));
-        Assert.That(boundary.Value, Is.EqualTo(1).Within(1e-12));
-    }
-
-    [TestCase("{ подача: Лёгкая, температура: 20 °C }")]
-    [TestCase("{ подача: Лёгкая, температура: 20 °C, давление избыточное: 1 МПа, давление абсолютное: 1 МПа }")]
-    [TestCase("{ подача: Лёгкая, температура: 20 °C, давление избыточное: 1 МПа, величина: 1 кг/с }")]
-    [TestCase("{ подача: Лёгкая, отбор: по давлению, температура: 20 °C, давление избыточное: 1 МПа }")]
-    [TestCase("{ давление избыточное: 1 МПа }")]
-    [TestCase("{ отбор: по давлению }")]
-    [TestCase("{ отбор: 5 МПа }")]
-    [TestCase("{ отбор: 5 кг/с, давление избыточное: 1 МПа }")]
-    [TestCase("{ подача: Лёгкая, давление избыточное: 0.6 МПа }")]
-    [TestCase("20 °C")]
-    public void RejectsUnclearBoundary(string text)
-    {
-        var issue = SingleError(Replace(Regime,
-            "{ подача: Лёгкая, температура: 20 °C, давление избыточное: 0.6 МПа }", text));
-        Assert.That((issue.File, issue.Line, issue.Object), Is.EqualTo((Regime, 2, Inlet)));
-    }
-
-    [Test]
-    public void ExplainsDecimalCommaInsideBraces()
-    {
-        var errors = Errors(Replace(Regime, "0.6 МПа", "0,6 МПа"));
-        Assert.That(errors.Select(error => error.Message), Has.Some.Contains("кавычк"));
-    }
-
-    [Test]
-    public void ReadsDecimalCommaInQuotes()
-    {
-        var project = Load(Replace(Regime, "0.6 МПа", "\"0,6 МПа\""));
-        Assert.That(project.Regimes[0].Boundaries[Inlet].Value, Is.EqualTo(701_325).Within(1e-6));
-    }
-
-    [Test]
-    public void UsesAtmosphericPressureOfScheme()
-    {
-        var project = Load(Replace(Scheme, "атмосферное давление: 101325 Па", "атмосферное давление: 90 кПа"));
-        Assert.That(project.Regimes[0].Boundaries[Inlet].Value, Is.EqualTo(690_000).Within(1e-6));
-    }
-
-    [TestCase("{ частота: 90 % }", 0.9)]
-    [TestCase("остановлен", 0)]
-    public void ReadsPumpPosition(string text, double expected)
-    {
-        var project = Load(Replace(Regime, "{ частота: 100 % }", text));
-        Assert.That(project.Regimes[0].EquipmentPositions[Pump], Is.EqualTo(expected).Within(1e-12));
-    }
-
-    [Test]
-    public void ReadsValvesAndResistances()
-    {
-        var project = Load(files =>
-        {
-            Replace(Scheme, "задвижки: {}",
-                "задвижки: { З-1: { от: НПС-1/вход, до: НПС-1/выход, диаметр: 500 мм } }")(files);
-            Replace(Scheme, "обратные клапаны: {}",
-                "обратные клапаны: { КО-1: { от: НПС-1/вход, до: НПС-1/выход, диаметр: 1 м, сопротивление: 2 } }")(files);
-            Replace(Scheme, "сопротивления: {}",
-                "сопротивления: { Ф-1: { от: НПС-1/вход, до: НПС-1/выход, диаметр: 1 м, сопротивление: 3 } }")(files);
-            files[Regime] += "  З-1: { открытие: 30 % }\n";
+            Replace(ModelsFile, "\"nodes\": [", "\"nodes\": [ { \"id\": 7, \"type\": \"supply\" },")(files);
+            Replace(ModelsFile, "\"arcs\": [", "\"arcs\": [ { \"id\": 8, \"type\": \"valve\", \"diameter\": 1 },")(files);
         });
-        Assert.That(project.Description.Equipment, Is.SupersetOf(new EquipmentDescription[]
+        Assert.That(errors.Select(error => error.Object), Is.EquivalentTo(new[] { "узел 7", "дуга 8" }));
+    }
+
+    [Test]
+    public void RejectsRepeatedIds()
+    {
+        var errors = Errors(files =>
         {
-            new ValveDescription("З-1", Inlet, Discharge, 0.5), new CheckValveDescription("КО-1", Inlet, Discharge, 1, 2),
-            new ResistanceDescription("Ф-1", Inlet, Discharge, 1, 3)
+            Replace(ModelsFile, "\"nodes\": [", "\"nodes\": [ { \"id\": 1, \"type\": \"supply\" },")(files);
+            Replace(Regime, "\"nodes\": [", "\"nodes\": [ { \"id\": 4, \"mass_flow\": 1 },")(files);
+        });
+        Assert.That(errors.Select(error => error.Message).ToArray(), Has.Length.EqualTo(2).And.All.Contain("повтор"));
+    }
+
+    [Test]
+    public void RejectsFieldOfOtherModel()
+    {
+        var issue = SingleError(Replace(ModelsFile, "\"type\": \"pump\",", "\"type\": \"pump\", \"roughness\": 0,"));
+        Assert.That(issue.Object, Is.EqualTo("дуга 101 «MNA-1»"));
+        Assert.That(issue.Message, Does.Contain("roughness").And.Contain("pump"));
+    }
+
+    [Test]
+    public void ReadsAllEquipment()
+    {
+        var project = Check(files =>
+        {
+            Replace(Topology, "\"arcs\": [", """
+                "arcs": [ { "id": 7, "from": 1, "to": 2 }, { "id": 8, "from": 1, "to": 2 }, { "id": 9, "from": 1, "to": 2 },
+                """)(files);
+            Replace(ModelsFile, "\"arcs\": [", """
+                "arcs": [ { "id": 7, "type": "valve", "diameter": 0.5 },
+                  { "id": 8, "type": "check_valve", "diameter": 0.5, "resistance": 2 },
+                  { "id": 9, "type": "resistance", "diameter": 0.5, "resistance": 3, "name": "filter" },
+                """)(files);
+            Replace(Regime, "\"arcs\": [", "\"arcs\": [ { \"id\": 7, \"opening\": 0.25 },")(files);
+        }).Project!;
+        Assert.That(project.Description.Equipment.Where(item => item.Id < 10), Is.EqualTo(new EquipmentDescription[]
+        {
+            new ValveDescription(7, 1, 2, 0.5), new CheckValveDescription(8, 1, 2, 0.5, 2),
+            new ResistanceDescription(9, 1, 2, 0.5, 3, "filter")
         }));
-        Assert.That(project.Regimes[0].EquipmentPositions["З-1"], Is.EqualTo(0.3).Within(1e-12));
+        Assert.That(project.Regimes.Single().EquipmentPositions[7], Is.EqualTo(0.25));
     }
 
-    [Test]
-    public void RejectsOpeningOfPump() =>
-        Assert.That(SingleError(Replace(Regime, "частота: 100 %", "открытие: 100 %")).Object, Is.EqualTo(Pump));
-
-    [Test]
-    public void RejectsBlankValues()
+    [TestCase("{ \"type\": \"constant\", \"value\": 1e-5 }")]
+    [TestCase("{ \"type\": \"exponential\", \"temperature\": 293.15, \"value\": 1e-5, \"coefficient\": 0.03 }")]
+    public void ReadsOtherViscosity(string json)
     {
-        Assert.That(SingleError(Replace(Regime, "частота: 100 %", "частота: ")).Object, Is.EqualTo(Pump));
-        Assert.That(SingleError(Replace(Scheme, "множитель трения: 1.0", "множитель трения:")).Line, Is.EqualTo(12));
+        var data = Check(files => files[FluidsFile] = Oil(json)).Project!.Description.Oils.Single().Viscosity;
+        Assert.That(data, Is.EqualTo(json.Contains("constant")
+            ? new ViscosityData.Constant(1e-5)
+            : (ViscosityData)new ViscosityData.Exponential(293.15, 1e-5, 0.03)));
     }
 
-    [Test]
-    public void BrokenObjectsHideTheirReferences()
+    [TestCase("{ \"type\": \"table\", \"values\": [3e-5, 1e-5] }", "values")]
+    [TestCase("{ \"type\": \"constant\" }", "value")]
+    [TestCase("{ \"type\": \"constant\", \"value\": 1e-5, \"coefficient\": 1 }", "coefficient")]
+    public void RejectsBadViscosity(string json, string fragment)
     {
-        Assert.That(SingleError(Replace(Oils, "850 кг/м³", "850")).Object, Is.EqualTo("Лёгкая"));
-        Assert.That(SingleError(Replace(Scheme, "обточка: 0 %", "обточка: 0")).Object, Is.EqualTo(Pump));
-        Assert.That(SingleError(Replace(Scheme, "узлы: [НПС-1/вход, НПС-1/выход, НПС-2/вход]", "узлы: 3")).File,
-            Is.EqualTo(Scheme));
+        var issue = SingleError(files => files[FluidsFile] = Oil(json));
+        Assert.That((issue.File, issue.Object), Is.EqualTo((FluidsFile, "нефть 1")));
+        Assert.That(issue.Message, Does.Contain(fragment));
     }
 
-    [Test]
-    public void SensorsFileIsOptional()
+    [TestCase("[0]")]
+    [TestCase("[0, 1, 2]")]
+    [TestCase("[0, \"1\"]")]
+    [TestCase("null")]
+    public void RejectsBadElevationPoint(string point)
     {
-        var project = Load(files => files.Remove(Sensors));
-        Assert.That(project.Description.Sensors, Is.Empty);
-        Assert.That(project.Warnings, Is.Empty);
+        var issue = SingleError(files => files[Profiles] =
+            $$"""{ "version": 1, "profiles": [{ "id": 1, "points": [{{point}}, [100000, 0]] }] }""");
+        Assert.That(issue.File, Is.EqualTo(Profiles));
     }
 
-    [Test]
-    public void FileOrderDoesNotMatter()
+    [TestCase("\"mass_flow\": 1, \"standard_volume_flow\": 1")]
+    [TestCase("")]
+    public void RequiresOneBoundaryQuantity(string fields)
     {
-        var project = Load(files => files[Scheme] = """
-            насосы:
-              НПС-1/МНА-1: { напор: [250, 0, -4.0e-6], до: НПС-1/выход, от: НПС-1/вход }
-            трубы:
-              вторая: { профиль: НПС-1 – НПС-2.csv, шероховатость: 0 мм, внутренний диаметр: 1 м, до: НПС-2/вход, от: НПС-1/выход }
-              НПС-1 – НПС-2: { профиль: НПС-1 – НПС-2.csv, шероховатость: 0 мм, внутренний диаметр: 1 м, до: НПС-2/вход, от: НПС-1/выход }
-            узлы: [НПС-2/вход, НПС-1/выход, НПС-1/вход]
-            """);
-        Assert.That(project.Description.Nodes, Is.EquivalentTo(new[] { Inlet, Discharge, End }));
-        Assert.That(project.Description.Pipes.Select(pipe => pipe.Name), Is.EquivalentTo(new[] { Pipe, "вторая" }));
-        Assert.That(project.Warnings, Is.Empty);
+        var issue = SingleError(files => files[Regime] = Boundaries(fields.Length == 0 ? "" : ", " + fields));
+        Assert.That((issue.File, issue.Object), Is.EqualTo((Regime, "узел 4 «PS2 in»")));
     }
 
     [Test]
-    public void WarnsAboutAdditivesFile()
+    public void RejectsPositionOfWrongKind()
     {
-        var warning = Load(files => files["присадки.yaml"] = "М: {}").Warnings.Single();
-        Assert.That((warning.File, warning.Severity), Is.EqualTo(("присадки.yaml", IssueSeverity.Warning)));
-        Assert.That(warning.Message, Is.EqualTo("присадка в расчёте не учтена"));
+        var issue = SingleError(Replace(Regime, "\"frequency\": 1", "\"opening\": 1"));
+        Assert.That((issue.File, issue.Object), Is.EqualTo((Regime, "дуга 101 «MNA-1»")));
+        Assert.That(issue.Message, Does.Contain("frequency"));
     }
 
     [Test]
-    public void WarnsAboutMissingRegimes() =>
-        Assert.That(Load(files => files.Remove(Regime)).Warnings.Single().Message, Does.Contain("режим"));
-
-    [Test]
-    public void FindsRegimeInDecomposedUnicode()
+    public void ValidatorErrorsHaveFile()
     {
-        var project = Load(files =>
-        {
-            files.Remove(Regime, out var text);
-            files["режимы/" + "зимний.yaml".Normalize(NormalizationForm.FormD)] = text!;
-        });
-        Assert.That(project.Regimes.Single().Name, Is.EqualTo("зимний".Normalize(NormalizationForm.FormC)));
+        Assert.That(SingleError(Replace(Topology, "\"to\": 4", "\"to\": 9")).File, Is.EqualTo(Topology));
+        DeleteFolder();
+        Assert.That(SingleError(Replace(ModelsFile, "\"inner_diameter\": 1,", "\"inner_diameter\": 0,", first: true)).File, Is.EqualTo(ModelsFile));
+        DeleteFolder();
+        Assert.That(SingleError(Replace(DataPoints, "\"node\": 3", "\"node\": 9")).File, Is.EqualTo(DataPoints));
+        DeleteFolder();
+        Assert.That(SingleError(Replace(Regime, "\"oil\": 1", "\"oil\": 9")).File, Is.EqualTo(Regime));
     }
 
     [Test]
-    public void MatchesNamesInDecomposedUnicode()
+    public void RequiresOneDataPointPlaceAndError()
     {
-        var project = Load(files =>
-        {
-            files[Oils] = files[Oils].Normalize(NormalizationForm.FormD);
-            files.Remove(Profile, out var text);
-            files["профиль/" + "перевал-й.csv".Normalize(NormalizationForm.FormD)] = text!;
-            Replace(Scheme, "НПС-1 – НПС-2.csv", "перевал-й.csv")(files);
-        });
-        Assert.That(project.Description.Oils.Single().Name, Is.EqualTo("Лёгкая"));
+        Assert.That(SingleError(Replace(DataPoints, "\"node\": 3", "\"node\": 3, \"arc\": 102")).Object, Is.EqualTo("точка данных 1 «PT-1»"));
+        DeleteFolder();
+        Assert.That(SingleError(Replace(DataPoints, "\"error\": 15000", "\"error\": 1, \"relative_error\": 1")).Object,
+            Is.EqualTo("точка данных 1 «PT-1»"));
+    }
+
+    [TestCase("additives.json")]
+    [TestCase("data-points.json")]
+    [TestCase("regimes/summer.jsn")]
+    public void WarnsAboutUnusedFile(string file)
+    {
+        var issue = Check(files => files[file] = "{}").Issues.Single();
+        Assert.That((issue.Severity, issue.File), Is.EqualTo((IssueSeverity.Warning, file)));
     }
 
     [Test]
-    public void ExplainsWrongEncoding()
+    public void WarnsAboutProjectWithoutRegimes() =>
+        Assert.That(Check(files => files.Remove(Regime)).Issues.Single().Severity, Is.EqualTo(IssueSeverity.Warning));
+
+    [Test]
+    public void AcceptsByteOrderMark()
     {
         _folder = new ProjectFolder();
-        var windows = CodePagesEncodingProvider.Instance.GetEncoding(1251)!;
-        _folder.Write(Profile, windows.GetBytes("километр;отметка\n0;100\n100;100\n"));
-        var issue = PipelineProject.Check(_folder.Path).Issues.Single(i => i.Severity == IssueSeverity.Error);
-        Assert.That((issue.File, issue.Object), Is.EqualTo((Profile, Pipe)));
-        Assert.That(issue.Message, Does.Contain("UTF-8"));
+        _folder.Write(Topology, [0xEF, 0xBB, 0xBF, .. File.ReadAllBytes(Path.Combine(_folder.Path, Topology))]);
+        Assert.That(PipelineProject.Check(_folder.Path).Issues, Is.Empty);
     }
 
     [Test]
-    public void ReadsProfileWithBomAndDecimalComma()
+    public void ReportsOtherEncoding()
     {
-        var project = Load(files => files[Profile] = "\uFEFFкилометр;отметка\r\n0;100\r\n40,5;120,3\r\n\r\n100;100\r\n");
-        var point = project.Description.Pipes[0].Profile[1];
-        Assert.That(point.Coordinate, Is.EqualTo(40_500).Within(1e-9));
-        Assert.That(point.Height, Is.EqualTo(120.3).Within(1e-12));
+        _folder = new ProjectFolder();
+        var text = Encoding.UTF8.GetBytes(File.ReadAllText(Path.Combine(_folder.Path, ModelsFile)).Replace("MNA-1", "#"));
+        text[Array.IndexOf(text, (byte)'#')] = 0xCD; // a Windows-1251 letter
+        _folder.Write(ModelsFile, text);
+        Assert.That(PipelineProject.Check(_folder.Path).Issues.Single().File, Is.EqualTo(ModelsFile));
     }
 
     [Test]
-    public void ReportsProfileLine()
+    public void SaveRestoresExampleExactly()
     {
-        var issue = SingleError(files => files[Profile] = "километр;отметка\n0;100\nсорок;120\n100;100\n");
-        Assert.That((issue.File, issue.Line, issue.Object), Is.EqualTo((Profile, 3, Pipe)));
+        _folder = new ProjectFolder();
+        var target = Path.Combine(_folder.Path, "saved");
+        PipelineProject.Load(ExamplePath).Save(target);
+        Assert.That(ReadAll(target), Is.EquivalentTo(ReadAll(ExamplePath)));
     }
-
-    [TestCase("0;100\n40;abc\n100;100\n", 2)]
-    [TestCase("0;abc\n40;1\n100;100\n", 1)]
-    [TestCase("0;100;1\n100;100\n", 1)]
-    [TestCase("0 км;100 м\n20;130\n100;100\n", 1)]
-    public void DoesNotTakeBadPointForHeader(string text, int line) =>
-        Assert.That(SingleError(files => files[Profile] = text).Line, Is.EqualTo(line));
 
     [Test]
-    public void LimitsErrorsOfOneProfile()
+    public void SaveKeepsProjectBuiltInCode()
     {
-        var text = string.Concat(Enumerable.Range(0, 1000).Select(i => $"{i},{i}\n"));
-        Assert.That(Errors(files => files[Profile] = text), Has.Length.LessThanOrEqualTo(11));
+        _folder = new ProjectFolder();
+        var target = Path.Combine(_folder.Path, "saved");
+        var station = StationDescription();
+        var project = new PipelineProject(station with
+        {
+            AtmosphericPressure = 100_000,
+            Pipes = [station.Pipes[0] with { GridStep = 250, FrictionMultiplier = 1.1 }, station.Pipes[1]],
+            Equipment = [.. station.Equipment, new ValveDescription(7, 1, 2, 0.5, 0.1, "задвижка"),
+                new CheckValveDescription(8, 1, 2, 0.5, 2), new ResistanceDescription(9, 1, 2, 0.5, 3)],
+            Oils = [.. station.Oils, new OilDescription(2, 900.1, new ViscosityData.Exponential(293.15, 1e-5, 0.03), 260, 2e5, null, 1900),
+                new OilDescription(3, 900, new ViscosityData.Constant(1 / 3e5), 260)]
+        }, [WinterRegime().WithPosition(7, 0.5).WithPosition(Pump, 0)]);
+        project.Save(target);
+        var loaded = PipelineProject.Load(target);
+        Assert.That(loaded.Description.AtmosphericPressure, Is.EqualTo(100_000));
+        Assert.That(loaded.Description.Nodes, Is.EqualTo(project.Description.Nodes));
+        Assert.That(loaded.Description.Pipes, Is.EqualTo(project.Description.Pipes));
+        Assert.That(loaded.Description.Oils, Is.EqualTo(project.Description.Oils));
+        Assert.That(loaded.Description.DataPoints, Is.EqualTo(project.Description.DataPoints));
+        Assert.That(loaded.Description.Equipment.OfType<ValveDescription>(), Is.EqualTo(project.Description.Equipment.OfType<ValveDescription>()));
+        Assert.That(loaded.Regimes[0].Boundaries, Is.EquivalentTo(project.Regimes[0].Boundaries));
+        Assert.That(loaded.Regimes[0].EquipmentPositions, Is.EquivalentTo(project.Regimes[0].EquipmentPositions));
     }
 
-    private static Action<Dictionary<string, string>> Replace(string file, string from, string to) => files =>
+    [Test]
+    public void SaveDoesNotTouchFilledFolder()
     {
-        Assert.That(files[file], Does.Contain(from), "the example has changed");
-        files[file] = files[file].Replace(from, to);
+        _folder = new ProjectFolder();
+        var before = ReadAll(_folder.Path);
+        Assert.Throws<IOException>(() => Station().Save(_folder.Path));
+        Assert.That(ReadAll(_folder.Path), Is.EquivalentTo(before));
+    }
+
+    [TestCase("a/b")]
+    [TestCase("..")]
+    [TestCase("a:b")]
+    public void SaveRejectsRegimeNameUnfitForFile(string name)
+    {
+        _folder = new ProjectFolder();
+        var target = Path.Combine(_folder.Path, "saved");
+        var project = new PipelineProject(StationDescription(), [WinterRegime() with { Name = name }]);
+        Assert.Throws<ArgumentException>(() => project.Save(target));
+        Assert.That(Directory.Exists(target), Is.False);
+    }
+
+    private static string Oil(string viscosity) =>
+        $$"""{ "version": 1, "oils": [{ "id": 1, "density": 850, "viscosity": {{viscosity}}, "pour_point": 263.15 }] }""";
+
+    private static string Boundaries(string end) =>
+        $$"""{ "version": 1, "nodes": [{ "id": 1, "pressure": 701325, "oil": 1, "temperature": 293.15 }, { "id": 4{{end}} }] }""";
+
+    private static Action<Dictionary<string, string>> Replace(string file, string from, string to, bool first = false) => files =>
+    {
+        var text = files[file];
+        var index = text.IndexOf(from, StringComparison.Ordinal);
+        Assert.That(index, Is.Not.Negative, $"{from} is absent in {file}");
+        files[file] = first ? text[..index] + to + text[(index + from.Length)..] : text.Replace(from, to);
     };
 
-    private ViscosityData Viscosity(string text) =>
-        Load(Replace(Oils, "{ 0 °C: 30 сСт, 20 °C: 12 сСт, 50 °C: 5 сСт }", text)).Description.Oils[0].Viscosity;
-
-    private PipelineProject Load(Action<Dictionary<string, string>> change)
+    private ProjectCheckResult Check(Action<Dictionary<string, string>> change)
     {
-        _folder?.Dispose();
         _folder = new ProjectFolder(change);
-        return PipelineProject.Load(_folder.Path);
+        return PipelineProject.Check(_folder.Path);
     }
 
     private ProjectIssue[] Errors(Action<Dictionary<string, string>> change)
     {
-        _folder?.Dispose();
-        _folder = new ProjectFolder(change);
-        var result = PipelineProject.Check(_folder.Path);
-        var errors = result.Issues.Where(issue => issue.Severity == IssueSeverity.Error).ToArray();
-        Assert.That(result.Project is null, Is.EqualTo(errors.Length > 0));
-        return errors;
+        var result = Check(change);
+        Assert.That(result.Project, Is.Null);
+        return [.. result.Issues.Where(issue => issue.Severity == IssueSeverity.Error)];
     }
 
-    private ProjectIssue SingleError(Action<Dictionary<string, string>> change, Func<ProjectIssue, bool>? filter = null)
+    private ProjectIssue SingleError(Action<Dictionary<string, string>> change)
     {
         var errors = Errors(change);
-        Assert.That(errors, Has.Length.EqualTo(1), string.Join("\n", errors.AsEnumerable()));
-        Assert.That(filter?.Invoke(errors[0]) ?? true, Is.True, errors[0].ToString());
+        Assert.That(errors, Has.Length.EqualTo(1), string.Join("; ", errors.Select(error => error.ToString())));
         return errors[0];
     }
 }

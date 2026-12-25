@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Hydraulics;
 using HydroNet.Abstractions.Models;
@@ -16,7 +15,7 @@ using HydroNet.Solvers.Transport;
 namespace HydroNet.Projects.Steady;
 
 /// <summary>Стационарный расчёт режима.</summary>
-public static partial class SteadyCalculation
+public static class SteadyCalculation
 {
     private const double FlowAccuracy = 1e-8;
     private const int MaxRepeats = 20;
@@ -25,7 +24,7 @@ public static partial class SteadyCalculation
     // Residual flows of the solver are far below this value.
     private const double MinReverseFlow = 1e-3;
 
-    /// <summary>Рассчитывает установившийся режим и показания датчиков.</summary>
+    /// <summary>Рассчитывает установившийся режим и значения в точках данных.</summary>
     /// <param name="project">Проверенное описание трубопровода.</param>
     /// <param name="regime">Имя режима.</param>
     /// <param name="options">Допуски решателя.</param>
@@ -53,7 +52,7 @@ public static partial class SteadyCalculation
         catch (Exception error) when (error is InvalidOperationException or ArgumentException)
         {
             throw new SteadyCalculationException($"Режим «{network.Regime.Name}» не рассчитан. " +
-                AddNames(GuardMessage.Clean(error.Message), network), error);
+                network.AddNames(GuardMessage.Clean(error.Message)), error);
         }
 
         var result = CreateResult(project, network);
@@ -63,14 +62,14 @@ public static partial class SteadyCalculation
 
     private static void RejectImpossibleFlows(SteadyResult result, PipelineDescription description, OperatingRegime regime)
     {
+        var pumps = description.Equipment.OfType<PumpDescription>().Select(pump => pump.Id).ToHashSet();
         var problems = result.Nodes
-            .Where(node => node.ExternalMassFlowRate > MinReverseFlow && regime.Boundaries[node.Name].Supply is null)
-            .Select(node => $"узел «{node.Name}» задан как отбор, но при таком давлении подаёт в сеть " +
+            .Where(node => node.ExternalMassFlowRate > MinReverseFlow && regime.Boundaries[node.Id].Supply is null)
+            .Select(node => $"узел {Label.Numbered(node.Id, node.Name)} задан как отбор, но при таком давлении подаёт в сеть " +
                             $"{TonnesPerHour(node.ExternalMassFlowRate)} т/ч")
             .Concat(result.Equipment
-                .Where(equipment => equipment.MassFlowRate < -MinReverseFlow &&
-                                    description.Equipment.Any(item => item is PumpDescription && item.Name == equipment.Name))
-                .Select(pump => $"через работающий насос «{pump.Name}» идёт обратный поток " +
+                .Where(equipment => equipment.MassFlowRate < -MinReverseFlow && pumps.Contains(equipment.Id))
+                .Select(pump => $"через работающий насос {Label.Numbered(pump.Id, pump.Name)} идёт обратный поток " +
                                 $"{TonnesPerHour(-pump.MassFlowRate)} т/ч"))
             .ToArray();
         if (problems.Length > 0)
@@ -86,7 +85,7 @@ public static partial class SteadyCalculation
             new TransportSolver(network.Properties));
         var volumes = network.Regime.Boundaries
             .Where(pair => pair.Value.Quantity is BoundaryQuantity.WorkingVolumeFlowRate or BoundaryQuantity.StandardVolumeFlowRate)
-            .Select(pair => (Boundary: pair.Value, Model: network.Graph.GetNode(network.NodeIds[pair.Key]).Model!))
+            .Select(pair => (Boundary: pair.Value, Model: network.Graph.GetNode(pair.Key).Model!))
             .ToArray();
 
         for (var repeat = 0; repeat < MaxRepeats; repeat++)
@@ -124,85 +123,76 @@ public static partial class SteadyCalculation
             : network.Properties.EvaluateDensity(mixture, node.Pressure, temperature).Value;
     }
 
-    private static string AddNames(string message, PipelineNetwork network) =>
-        Integer().Replace(message, match =>
-            long.TryParse(match.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) &&
-            network.NameOf(id) is { } name
-                ? $"{match.Value} «{name}»"
-                : match.Value);
-
     private static SteadyResult CreateResult(PipelineProject project, PipelineNetwork network)
     {
-        var description = project.Description;
+        var (description, graph) = (project.Description, network.Graph);
+        var profiles = description.Profiles.ToDictionary(profile => profile.Id, profile => profile.Points);
         return new SteadyResult(network.Regime.Name, description.AtmosphericPressure,
-            [.. description.Nodes.Order(StringComparer.Ordinal).Select(name =>
+            [.. description.Nodes.OrderBy(node => node.Id).Select(node =>
             {
-                var flow = network.Graph.GetNode(network.NodeIds[name]).Model!.CalcFlow;
-                return new NodeState(name, flow.Pressure, flow.Temperature, flow.MassFlowRate);
+                var flow = graph.GetNode(node.Id).Model!.CalcFlow;
+                return new NodeState(node.Id, node.Name, flow.Pressure, flow.Temperature, flow.MassFlowRate);
             })],
-            [.. description.Pipes.OrderBy(pipe => pipe.Name, StringComparer.Ordinal).Select(pipe => PipeOf(pipe, network))],
-            [.. description.Equipment.Select(equipment => equipment.Name).Order(StringComparer.Ordinal).Select(name =>
+            [.. description.Pipes.OrderBy(pipe => pipe.Id).Select(pipe =>
+                PipeOf(pipe, pipe.Cut(profiles[pipe.Profile]), network))],
+            [.. description.Equipment.OrderBy(equipment => equipment.Id).Select(equipment =>
             {
-                var model = network.Graph.GetArc(network.ArcIds[name][0]).Model!;
-                return new EquipmentState(name, model.InletFlow.MassFlowRate,
+                var model = graph.GetArc(equipment.Id).Model!;
+                return new EquipmentState(equipment.Id, equipment.Name, model.InletFlow.MassFlowRate,
                     model.OutletFlow.Pressure - model.InletFlow.Pressure,
                     model is IClosableArc { IsClosed: true } or CheckValveModel { IsClosed: true });
             })],
-            [.. description.Sensors.OrderBy(sensor => sensor.Tag, StringComparer.Ordinal).Select(sensor =>
-                new SensorValue(sensor.Tag, sensor.Quantity,
-                    Measure(sensor.Quantity, FlowAt(sensor, network), description.AtmosphericPressure)))],
-            ["теплообмен с грунтом не учтён, температура вдоль труб не меняется",
-                .. ReceivingSupplies(network), .. project.Warnings.Select(warning => (warning with { File = null }).ToString())]);
+            [.. description.DataPoints.OrderBy(point => point.Id).Select(point => new DataPointValue(point.Id, point.Name,
+                point.Quantity, Measure(point.Quantity, FlowAt(point.Location, network), description.AtmosphericPressure)))],
+            ["теплообмен с грунтом не учтён, температура вдоль труб не меняется", "противотурбулентная присадка не учтена",
+                .. ReceivingSupplies(network, description), .. project.Warnings.Select(warning => warning.ToString())]);
     }
 
-    private static IEnumerable<string> ReceivingSupplies(PipelineNetwork network) =>
-        network.Regime.Boundaries
-            .Where(pair => pair.Value.Supply is not null)
-            .Select(pair => (Name: pair.Key, Flow: network.Graph.GetNode(network.NodeIds[pair.Key]).Model!.CalcFlow.MassFlowRate))
+    private static IEnumerable<string> ReceivingSupplies(PipelineNetwork network, PipelineDescription description) =>
+        description.Nodes
+            .Where(node => node.Type == NodeType.Supply)
+            .OrderBy(node => node.Id)
+            .Select(node => (Node: node, Flow: network.Graph.GetNode(node.Id).Model!.CalcFlow.MassFlowRate))
             .Where(supply => supply.Flow < -MinReverseFlow)
-            .OrderBy(supply => supply.Name, StringComparer.Ordinal)
-            .Select(supply => $"узел «{supply.Name}» задан как подача, но принимает из сети {TonnesPerHour(-supply.Flow)} т/ч");
+            .Select(supply => $"узел {Label.Numbered(supply.Node.Id, supply.Node.Name)} задан как подача, но принимает из сети " +
+                              $"{TonnesPerHour(-supply.Flow)} т/ч");
 
-    private static PipeState PipeOf(PipeDescription pipe, PipelineNetwork network)
+    private static PipeState PipeOf(PipeDescription pipe, List<ElevationPoint> profile, PipelineNetwork network)
     {
-        var sections = network.ArcIds[pipe.Name].Select(id => (PipeModel)network.Graph.GetArc(id).Model!).ToArray();
-        var (inlet, outlet) = (sections[0].InletFlow, sections[^1].OutletFlow);
+        var model = (PipeModel)network.Graph.GetArc(pipe.Id).Model!;
+        var (inlet, outlet) = (model.InletFlow, model.OutletFlow);
+        var (coordinates, pressures, heights) = (model.ProfileCoordinates, model.Pressures, model.Heights);
         var (minPressure, minPosition) = (double.PositiveInfinity, 0.0);
-        var start = pipe.Profile[0].Coordinate;
+        var start = profile[0].Coordinate;
         var next = 0;
-        foreach (var section in sections)
+        for (var i = 0; i < pressures.Count; i++)
         {
-            var (coordinates, pressures, heights) = (section.ProfileCoordinates, section.Pressures, section.Heights);
-            for (var i = 0; i < pressures.Count; i++)
+            Consider(pressures[i], start + coordinates[i]);
+            if (i + 1 == pressures.Count)
+                break;
+
+            // The solver samples heights at grid points only. Between them the friction loss is linear, so the
+            // pressure at a skipped profile point follows from its height.
+            var (left, right) = (start + coordinates[i], start + coordinates[i + 1]);
+            while (next < profile.Count && profile[next].Coordinate <= left)
+                next++;
+            for (; next < profile.Count && profile[next].Coordinate < right; next++)
             {
-                Consider(pressures[i], start + coordinates[i]);
-                if (i + 1 == pressures.Count)
-                    break;
-
-                // The solver samples heights at grid points only. Between them the friction loss is linear, so the
-                // pressure at a skipped profile point follows from its height.
-                var (left, right) = (start + coordinates[i], start + coordinates[i + 1]);
-                while (next < pipe.Profile.Count && pipe.Profile[next].Coordinate <= left)
-                    next++;
-                for (; next < pipe.Profile.Count && pipe.Profile[next].Coordinate < right; next++)
-                {
-                    var (position, height) = pipe.Profile[next];
-                    var share = (position - left) / (right - left);
-                    var density = section.InletFlow.DensityAt((pressures[i] + pressures[i + 1]) / 2).Value;
-                    var gridHeight = heights[i] + share * (heights[i + 1] - heights[i]);
-                    Consider(pressures[i] + share * (pressures[i + 1] - pressures[i]) + density * Gravity * (gridHeight - height),
-                        position);
-                }
+                var (position, height) = profile[next];
+                var share = (position - left) / (right - left);
+                var density = inlet.DensityAt((pressures[i] + pressures[i + 1]) / 2).Value;
+                var gridHeight = heights[i] + share * (heights[i + 1] - heights[i]);
+                Consider(pressures[i] + share * (pressures[i + 1] - pressures[i]) + density * Gravity * (gridHeight - height),
+                    position);
             }
-
-            start += coordinates[^1];
         }
 
         if (minPressure <= 0)
-            throw new SteadyCalculationException($"Режим «{network.Regime.Name}» неосуществим: в трубе «{pipe.Name}» на километре " +
+            throw new SteadyCalculationException($"Режим «{network.Regime.Name}» неосуществим: в трубе " +
+                $"{Label.Numbered(pipe.Id, pipe.Name)} на километре " +
                 $"{(minPosition / 1000).ToString("0.###", CultureInfo.InvariantCulture)} абсолютное давление не больше нуля.");
 
-        return new PipeState(pipe.Name, inlet.MassFlowRate, inlet.MassFlowRate / inlet.DensityAt(inlet.Pressure).Value,
+        return new PipeState(pipe.Id, pipe.Name, inlet.MassFlowRate, inlet.MassFlowRate / inlet.DensityAt(inlet.Pressure).Value,
             inlet.Pressure, outlet.Pressure, minPressure, minPosition);
 
         void Consider(double pressure, double position)
@@ -212,41 +202,23 @@ public static partial class SteadyCalculation
         }
     }
 
-    /// <summary>State at a sensor: inside a pipe the oil and the signed flow of the pipe, at a node its mixture and throughput.</summary>
-    private static Flow FlowAt(SensorDescription sensor, PipelineNetwork network)
+    private static Flow FlowAt(DataPointLocation location, PipelineNetwork network) => location switch
     {
-        var nodeId = network.SensorNodeIds[sensor.Tag];
-        if (sensor.Location is SensorLocation.OnPipe { Pipe: var pipe })
-        {
-            var sections = network.ArcIds[pipe].Select(id => network.Graph.GetArc(id)).ToArray();
-            return sections.FirstOrDefault(section => section.End.Id == nodeId) is { } before
-                ? before.Model!.OutletFlow
-                : sections[0].Model!.InletFlow;
-        }
-
-        var node = network.Graph.GetNode(nodeId).Model!.CalcFlow;
-        var throughput = Math.Max(node.MassFlowRate, 0);
-        foreach (var arc in network.Graph.GetIncomingArcs(nodeId))
-            throughput += Math.Max(arc.Model!.OutletFlow.MassFlowRate, 0);
-        foreach (var arc in network.Graph.GetOutgoingArcs(nodeId))
-            throughput += Math.Max(-arc.Model!.InletFlow.MassFlowRate, 0);
-        return node with { MassFlowRate = throughput };
-    }
-
-    private static double Measure(SensorQuantity quantity, Flow flow, double atmosphericPressure) => quantity switch
-    {
-        SensorQuantity.GaugePressure => flow.Pressure - atmosphericPressure,
-        SensorQuantity.AbsolutePressure => flow.Pressure,
-        SensorQuantity.MassFlowRate => flow.MassFlowRate,
-        SensorQuantity.WorkingVolumeFlowRate => flow.MassFlowRate / flow.State.Density,
-        SensorQuantity.StandardVolumeFlowRate => flow.MassFlowRate / flow.State.StandardDensity,
-        SensorQuantity.Temperature => flow.Temperature,
-        SensorQuantity.Density => flow.State.Density,
-        SensorQuantity.KinematicViscosity => flow.State.KinematicViscosity,
-        _ => throw new ArgumentOutOfRangeException(nameof(quantity))
+        DataPointLocation.AtNode { Node: var node } => network.Graph.GetNode(node).Model!.CalcFlow,
+        DataPointLocation.OnArc { Arc: var arc } => network.Graph.GetArc(arc).Model!.InletFlow,
+        _ => throw new ArgumentOutOfRangeException(nameof(location))
     };
 
-    // Whole numbers only: a part of a decimal fraction is not an id.
-    [GeneratedRegex(@"(?<![\d.,])\d+(?!\d|[.,]\d)")]
-    private static partial Regex Integer();
+    private static double Measure(DataPointQuantity quantity, Flow flow, double atmosphericPressure) => quantity switch
+    {
+        DataPointQuantity.GaugePressure => flow.Pressure - atmosphericPressure,
+        DataPointQuantity.AbsolutePressure => flow.Pressure,
+        DataPointQuantity.MassFlowRate => flow.MassFlowRate,
+        DataPointQuantity.WorkingVolumeFlowRate => flow.MassFlowRate / flow.State.Density,
+        DataPointQuantity.StandardVolumeFlowRate => flow.MassFlowRate / flow.State.StandardDensity,
+        DataPointQuantity.Temperature => flow.Temperature,
+        DataPointQuantity.Density => flow.State.Density,
+        DataPointQuantity.KinematicViscosity => flow.State.KinematicViscosity,
+        _ => throw new ArgumentOutOfRangeException(nameof(quantity))
+    };
 }

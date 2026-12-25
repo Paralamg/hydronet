@@ -34,7 +34,7 @@ public sealed class PipelineProject
     }
 
     /// <summary>Читает и проверяет папку проекта.</summary>
-    /// <param name="directory">Папка с файлами <c>схема.yaml</c>, <c>нефти.yaml</c> и другими.</param>
+    /// <param name="directory">Папка с файлами <c>topology.json</c>, <c>models.json</c> и другими.</param>
     /// <exception cref="ProjectException">В файлах есть ошибки или папка не читается; перечислены все ошибки сразу.</exception>
     public static PipelineProject Load(string directory)
     {
@@ -42,13 +42,26 @@ public sealed class PipelineProject
         return result.Project ?? throw new ProjectException(result.Issues);
     }
 
-    /// <summary>Читает и проверяет папку проекта, возвращая все замечания с файлами и строками.</summary>
-    /// <param name="directory">Папка с файлами <c>схема.yaml</c>, <c>нефти.yaml</c> и другими.</param>
-    /// <remarks>Не бросает исключений из-за отсутствия или содержимого файлов.</remarks>
+    /// <summary>Читает и проверяет папку проекта, возвращая все замечания с файлами.</summary>
+    /// <param name="directory">Папка с файлами <c>topology.json</c>, <c>models.json</c> и другими.</param>
+    /// <remarks>
+    /// Не бросает исключений из-за отсутствия или содержимого файлов. Физический смысл и связи проверяются, когда все файлы
+    /// разобраны и обязательные поля заданы.
+    /// </remarks>
     public static ProjectCheckResult Check(string directory)
     {
         Guard.IsNotNullOrWhiteSpace(directory);
         return ProjectReader.Read(directory);
+    }
+
+    /// <summary>Записывает проект в формате, который читает <see cref="Load"/>, без потери точности чисел.</summary>
+    /// <param name="directory">Отсутствующая или пустая папка: существующий проект не перезаписывается.</param>
+    /// <exception cref="IOException">Папка не пуста или запись не удалась.</exception>
+    /// <exception cref="ArgumentException">Имя режима нельзя использовать как имя файла.</exception>
+    public void Save(string directory)
+    {
+        Guard.IsNotNullOrWhiteSpace(directory);
+        ProjectWriter.Write(this, directory);
     }
 
     // The reader has already validated the description and located its issues.

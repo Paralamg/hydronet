@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using HydroNet.Projects.Tests.Files;
 using NUnit.Framework;
@@ -22,47 +21,47 @@ public class CommandLineTests
 
     private ProjectFolder Folder => _created!;
 
-    private string Reports => Path.Combine(Folder.Path, "отчёты");
+    private string Reports => Path.Combine(Folder.Path, "reports");
 
     [Test]
     public void CheckAcceptsExample()
     {
         Assert.That(Run("check", Folder.Path), Is.Zero);
-        Assert.That(_output.ToString(), Does.Contain("трубы: 1").And.Contain("датчики: 2").And.Contain("режимы: 1"));
+        Assert.That(_output.ToString(), Does.Contain("трубы: 2").And.Contain("точки данных: 2").And.Contain("режимы: 1"));
         Assert.That(_error.ToString(), Is.Empty);
     }
 
     [Test]
-    public void CheckPrintsFileLineObject()
+    public void CheckPrintsFileLineAndReason()
     {
-        UseFolder(files => files["схема.yaml"] = files["схема.yaml"].Replace("1000 мм", "1000"));
+        UseFolder(files => files["models.json"] = files["models.json"].Replace("\"head\"", "\"heads\""));
         Assert.That(Run("check", Folder.Path), Is.EqualTo(1));
         Assert.That(_output.ToString().Split(Environment.NewLine),
-            Has.Some.StartsWith("схема.yaml:8: НПС-1 – НПС-2: "));
+            Has.Some.Match(@"^models\.json:\d+: .*arcs\[0\]\.heads"));
         Assert.That(File.Exists(Path.Combine(Reports, "check.md")), Is.True);
     }
 
     [Test]
     public void CheckWarningsKeepSuccess()
     {
-        UseFolder(files => files["присадки.yaml"] = "М: {}");
+        UseFolder(files => files["additives.json"] = "{}");
         Assert.That(Run("check", Folder.Path), Is.Zero);
-        Assert.That(_output.ToString(), Does.Contain("присадка в расчёте не учтена"));
+        Assert.That(_output.ToString(), Does.Contain("additives.json"));
     }
 
     [Test]
     public void CheckWritesReports()
     {
-        UseFolder(files => files["схема.yaml"] = files["схема.yaml"].Replace("1000 мм", "1000"));
-        var target = Path.Combine(Folder.Path, "другая", "папка");
-        Assert.That(Run("check", Folder.Path, "--отчёт", target), Is.EqualTo(1));
-        Assert.That(File.ReadAllText(Path.Combine(target, "check.md")), Does.Contain("НПС-1 – НПС-2"));
+        UseFolder(files => files["models.json"] = files["models.json"].Replace("\"head\"", "\"heads\""));
+        var target = Path.Combine(Folder.Path, "other", "folder");
+        Assert.That(Run("check", Folder.Path, "--report", target), Is.EqualTo(1));
+        Assert.That(File.ReadAllText(Path.Combine(target, "check.md")), Does.Contain("arcs[0].heads"));
         var root = JsonDocument.Parse(File.ReadAllText(Path.Combine(target, "check.json"))).RootElement;
         Assert.That(root.GetProperty("version").GetInt32(), Is.EqualTo(1));
-        Assert.That(root.GetProperty("isValid").GetBoolean(), Is.False);
+        Assert.That(root.GetProperty("is_valid").GetBoolean(), Is.False);
         var issue = root.GetProperty("issues")[0];
         Assert.That(issue.GetProperty("severity").GetString(), Is.EqualTo("error"));
-        Assert.That(issue.GetProperty("line").GetInt32(), Is.EqualTo(8));
+        Assert.That(issue.GetProperty("line").GetInt32(), Is.GreaterThan(1));
         Assert.That(Directory.Exists(Reports), Is.False);
     }
 
@@ -78,51 +77,42 @@ public class CommandLineTests
     [Test]
     public void SteadyPrintsAndWritesReports()
     {
-        Assert.That(Run("steady", Folder.Path, "--режим", "зимний"), Is.Zero, _error.ToString());
-        Assert.That(_output.ToString(), Does.Contain("# Стационарный режим «зимний»").And.Contain("PT-1"));
-        Assert.That(_output.ToString(), Does.Contain(File.ReadAllText(Path.Combine(Reports, "steady-зимний.md"))));
-        var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(Reports, "steady-зимний.json")));
-        Assert.That(json.RootElement.GetProperty("regime").GetString(), Is.EqualTo("зимний"));
-    }
-
-    [Test]
-    public void AcceptsDecomposedUnicodeAndPlainE()
-    {
-        var target = Path.Combine(Folder.Path, "итог");
-        Assert.That(Run("steady", Folder.Path, "--режим".Normalize(NormalizationForm.FormD),
-            "зимний".Normalize(NormalizationForm.FormD), "--отчет", target), Is.Zero, _error.ToString());
-        Assert.That(File.Exists(Path.Combine(target, "steady-зимний.md")), Is.True);
+        Assert.That(Run("steady", Folder.Path, "--regime", "winter"), Is.Zero, _error.ToString());
+        Assert.That(_output.ToString(), Does.Contain("# Стационарный режим «winter»").And.Contain("PT-1"));
+        Assert.That(_output.ToString(), Does.Contain(File.ReadAllText(Path.Combine(Reports, "steady-winter.md"))));
+        var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(Reports, "steady-winter.json")));
+        Assert.That(json.RootElement.GetProperty("regime").GetString(), Is.EqualTo("winter"));
     }
 
     [Test]
     public void SteadyUnknownRegime()
     {
-        Assert.That(Run("steady", Folder.Path, "--режим", "летний"), Is.EqualTo(1));
-        Assert.That(_error.ToString(), Does.Contain("летний").And.Contain("зимний"));
+        Assert.That(Run("steady", Folder.Path, "--regime", "summer"), Is.EqualTo(1));
+        Assert.That(_error.ToString(), Does.Contain("summer").And.Contain("winter"));
     }
 
     [Test]
     public void SteadyPrintsProjectErrors()
     {
-        UseFolder(files => files["схема.yaml"] = files["схема.yaml"].Replace("1000 мм", "1000"));
-        Assert.That(Run("steady", Folder.Path, "--режим", "зимний"), Is.EqualTo(1));
-        Assert.That(_error.ToString(), Does.Contain("схема.yaml:8: НПС-1 – НПС-2: "));
+        UseFolder(files => files["models.json"] = files["models.json"].Replace("\"head\"", "\"heads\""));
+        Assert.That(Run("steady", Folder.Path, "--regime", "winter"), Is.EqualTo(1));
+        Assert.That(_error.ToString(), Does.Contain("models.json:"));
     }
 
     [Test]
     public void SteadyFailureReturnsTwo()
     {
-        UseFolder(files => files["режимы/зимний.yaml"] =
-            files["режимы/зимний.yaml"].Replace("{ частота: 100 % }", "остановлен"));
-        Assert.That(Run("steady", Folder.Path, "--режим", "зимний"), Is.EqualTo(2));
-        Assert.That(_error.ToString(), Does.Contain("НПС-2/вход").And.Not.Contain("   at "));
+        UseFolder(files => files["regimes/winter.json"] =
+            files["regimes/winter.json"].Replace("\"frequency\": 1", "\"frequency\": 0"));
+        Assert.That(Run("steady", Folder.Path, "--regime", "winter"), Is.EqualTo(2));
+        Assert.That(_error.ToString(), Does.Contain("PS2 in").And.Not.Contain("   at "));
         Assert.That(Directory.Exists(Reports), Is.False);
     }
 
     [Test]
     public void SteadyCancelledReturnsTwo()
     {
-        Assert.That(CommandLine.Run(["steady", Folder.Path, "--режим", "зимний"], _output, _error,
+        Assert.That(CommandLine.Run(["steady", Folder.Path, "--regime", "winter"], _output, _error,
             new CancellationToken(true)), Is.EqualTo(2));
         Assert.That(_error.ToString(), Does.Contain("прерван"));
     }
@@ -132,17 +122,17 @@ public class CommandLineTests
     [TestCase("check")]
     [TestCase("check", "")]
     [TestCase("check", "папка", "лишнее")]
-    [TestCase("check", "папка", "--режим", "зимний")]
-    [TestCase("check", "папка", "--отчёт")]
+    [TestCase("check", "папка", "--regime", "winter")]
+    [TestCase("check", "папка", "--report")]
     [TestCase("steady", "папка")]
-    [TestCase("steady", "папка", "--режим")]
-    [TestCase("steady", "папка", "--режим", "--отчёт")]
-    [TestCase("steady", "папка", "--режим", "а", "--режим", "б")]
-    [TestCase("steady", "папка", "--неизвестный", "а")]
+    [TestCase("steady", "папка", "--regime")]
+    [TestCase("steady", "папка", "--regime", "--report")]
+    [TestCase("steady", "папка", "--regime", "а", "--regime", "б")]
+    [TestCase("steady", "папка", "--unknown", "а")]
     public void UnknownCommandOrMissingKey(params string[] args)
     {
         Assert.That(Run(args), Is.EqualTo(1));
-        Assert.That(_error.ToString(), Does.Contain("hydronet steady <папка> --режим <имя>"));
+        Assert.That(_error.ToString(), Does.Contain("hydronet steady <папка> --regime <имя>"));
         Assert.That(_output.ToString(), Is.Empty);
     }
 
@@ -154,12 +144,12 @@ public class CommandLineTests
     }
 
     [TestCase("check")]
-    [TestCase("steady", "--режим", "зимний")]
+    [TestCase("steady", "--regime", "winter")]
     public void ReportFolderNotWritable(string command, params string[] keys)
     {
-        var occupied = Path.Combine(Folder.Path, "схема.yaml");
-        Assert.That(Run([command, Folder.Path, .. keys, "--отчёт", occupied]), Is.EqualTo(1));
-        Assert.That(_error.ToString(), Does.Contain("отчёт").And.Not.Contain("   at "));
+        var occupied = Path.Combine(Folder.Path, "topology.json");
+        Assert.That(Run([command, Folder.Path, .. keys, "--report", occupied]), Is.EqualTo(1));
+        Assert.That(_error.ToString(), Does.Contain("отчёты").And.Not.Contain("   at "));
     }
 
     private void UseFolder(Action<Dictionary<string, string>>? change = null)

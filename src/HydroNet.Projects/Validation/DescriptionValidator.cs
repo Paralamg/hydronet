@@ -3,7 +3,7 @@ using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Fluids.Oil;
 using HydroNet.Projects.Description;
-using HydroNet.Projects.Units;
+using HydroNet.Projects.Files;
 
 namespace HydroNet.Projects.Validation;
 
@@ -16,212 +16,273 @@ public static class DescriptionValidator
     /// <summary>Проверяет описание и режимы. Исключений из-за содержимого описания не бросает.</summary>
     /// <param name="d">Описание трубопровода.</param>
     /// <param name="regimes">Режимы работы.</param>
-    /// <returns>Замечания; пустой список, если описание верно.</returns>
+    /// <returns>
+    /// Замечания; пустой список, если описание верно. Правдоподобие величин проверяется предупреждениями: так видны
+    /// значения не в СИ, например диаметр в миллиметрах.
+    /// </returns>
     public static IReadOnlyList<ProjectIssue> Validate(PipelineDescription d, IReadOnlyList<OperatingRegime> regimes)
     {
         Guard.IsNotNull(d);
         Guard.IsNotNull(regimes);
-        return [.. Validate(d, regimes, new ReadGaps()).Select(located => located.Issue)];
+        return [.. ValidateFiles(d, regimes).Select(issue => issue with { File = null })];
     }
 
-    internal static List<(ProjectIssue Issue, IssueSource Source)> Validate(PipelineDescription description,
-        IReadOnlyList<OperatingRegime> regimes, ReadGaps gaps)
+    /// <summary>The same issues with the project files that hold the objects.</summary>
+    internal static List<ProjectIssue> ValidateFiles(PipelineDescription description, IReadOnlyList<OperatingRegime> regimes)
     {
-        var validation = new Validation(description, gaps);
-        validation.CheckScheme();
+        var validation = new Validation(description);
+        validation.CheckDescription();
         foreach (var regime in regimes)
             validation.CheckRegime(regime);
         return validation.Issues;
     }
 
-    private sealed class Validation(PipelineDescription description, ReadGaps gaps)
+    private sealed class Validation(PipelineDescription description)
     {
-        private readonly HashSet<string> _nodes = [];
-        private readonly Dictionary<string, PipeDescription> _pipes = [];
-        private readonly Dictionary<string, EquipmentDescription> _equipment = [];
-        private readonly Dictionary<string, OilDescription> _oils = [];
-        private readonly HashSet<string> _soundOils = [];
+        private readonly Dictionary<long, NodeDescription> _nodes = [];
+        private readonly Dictionary<long, PipeDescription> _pipes = [];
+        private readonly Dictionary<long, EquipmentDescription> _equipment = [];
+        private readonly Dictionary<long, ProfileDescription> _profiles = [];
+        private readonly HashSet<long> _soundProfiles = [];
+        private readonly Dictionary<long, OilDescription> _oils = [];
+        private readonly HashSet<long> _soundOils = [];
         private readonly HashSet<string> _regimes = [];
 
-        public List<(ProjectIssue Issue, IssueSource Source)> Issues { get; } = [];
+        // Place of the object being checked.
+        private string _file = "", _object = "";
 
-        public void CheckScheme()
+        public List<ProjectIssue> Issues { get; } = [];
+
+        public void CheckDescription()
         {
-            if (!IsPositive(description.AtmosphericPressure))
-                Error("атмосферное давление должно быть конечным и больше нуля", null, new(SourceKind.Scheme));
-
+            At(ProjectFiles.Models, "");
+            Positive(description.AtmosphericPressure, "атмосферное давление");
             foreach (var node in description.Nodes)
-                CheckName(node, _nodes.Add(node), new(SourceKind.Node, node), "узла");
+            {
+                At(ProjectFiles.Topology, Label.Node(node.Id, node.Name));
+                CheckId(node.Id, _nodes.TryAdd(node.Id, node));
+                Require(Enum.IsDefined(node.Type), "неизвестный вид узла");
+            }
 
-            var arcs = new HashSet<string>();
-            var connected = new HashSet<string>();
-            var heights = new Dictionary<string, List<double>>();
+            foreach (var profile in description.Profiles)
+                CheckProfile(profile);
+
+            var arcs = new HashSet<long>();
+            var connected = new HashSet<long>();
+            var heights = new Dictionary<long, List<double>>();
             foreach (var pipe in description.Pipes)
             {
-                CheckArc(pipe.Name, pipe.From, pipe.To, arcs, connected);
-                _pipes.TryAdd(pipe.Name, pipe);
+                CheckArc(pipe.Id, pipe.From, pipe.To, pipe.Name, arcs, connected);
+                _pipes.TryAdd(pipe.Id, pipe);
                 if (!CheckPipe(pipe))
                     continue;
-                AddHeight(heights, pipe.From, pipe.Profile[0].Height);
-                AddHeight(heights, pipe.To, pipe.Profile[^1].Height);
+                var part = pipe.Cut(_profiles[pipe.Profile].Points);
+                AddHeight(heights, pipe.From, part[0].Height);
+                AddHeight(heights, pipe.To, part[^1].Height);
             }
 
             foreach (var equipment in description.Equipment)
             {
-                CheckArc(equipment.Name, equipment.From, equipment.To, arcs, connected);
-                _equipment.TryAdd(equipment.Name, equipment);
+                CheckArc(equipment.Id, equipment.From, equipment.To, equipment.Name, arcs, connected);
+                _equipment.TryAdd(equipment.Id, equipment);
                 CheckEquipment(equipment);
+            }
+
+            foreach (var node in _nodes.Values)
+            {
+                At(ProjectFiles.Topology, Label.Node(node.Id, node.Name));
+                if (!connected.Contains(node.Id))
+                    Warn("к узлу ничего не подключено");
+                if (heights.TryGetValue(node.Id, out var ends) && ends.Max() - ends.Min() > ElevationJump)
+                    Warn($"отметки концов труб в узле расходятся на {Format(ends.Max() - ends.Min())} м");
             }
 
             foreach (var oil in description.Oils)
                 CheckOil(oil);
 
-            var tags = new HashSet<string>();
-            foreach (var sensor in description.Sensors)
-                CheckSensor(sensor, tags);
-
-            foreach (var node in _nodes)
-            {
-                // A dropped pipe could have been the connection.
-                if (!connected.Contains(node) && !gaps.Arcs && gaps.BrokenArcs.Count == 0)
-                    Warn("к узлу ничего не подключено", node, new(SourceKind.Node, node));
-                if (heights.TryGetValue(node, out var ends) && ends.Max() - ends.Min() > ElevationJump)
-                    Warn($"отметки концов труб в узле расходятся на {Format(ends.Max() - ends.Min())} м", node,
-                        new(SourceKind.Node, node));
-            }
+            var points = new HashSet<long>();
+            foreach (var point in description.DataPoints)
+                CheckDataPoint(point, points);
         }
 
         public void CheckRegime(OperatingRegime regime)
         {
-            var source = new IssueSource(SourceKind.Regime, regime.Name, regime.Name);
-            CheckName(regime.Name, _regimes.Add(regime.Name), source, "режима");
+            var file = ProjectFiles.Regime(regime.Name);
+            At(file, Label.Regime(regime.Name));
+            Require(!string.IsNullOrWhiteSpace(regime.Name), "имя режима не задано");
+            Require(_regimes.Add(regime.Name), "имя режима повторяется");
+            Require(description.Nodes.Any(node => node.Type == NodeType.Supply), "в сети нет ни одной подачи");
+            Require(regime.Boundaries.Values.Any(boundary => boundary.Quantity == BoundaryQuantity.AbsolutePressure),
+                "нет ни одного узла с заданным давлением");
 
-            foreach (var (node, boundary) in regime.Boundaries)
+            foreach (var node in _nodes.Values.Where(node => node.Type != NodeType.Junction && !regime.Boundaries.ContainsKey(node.Id)))
             {
-                if (!_nodes.Contains(node) && !gaps.Nodes)
-                    Error($"граница задана в неизвестном узле «{node}»", regime.Name,
-                        new(SourceKind.Boundary, node, regime.Name));
-                CheckBoundary(regime.Name, node, boundary);
+                At(file, Label.Node(node.Id, node.Name));
+                Error($"режим «{regime.Name}» не задаёт давление или расход {(node.Type == NodeType.Supply ? "подачи" : "отбора")}");
             }
 
-            if (!gaps.IncompleteRegimes.Contains(regime.Name))
+            foreach (var (id, boundary) in regime.Boundaries)
             {
-                if (regime.Boundaries.Values.All(boundary => boundary.Supply is null))
-                    Error("в режиме нет ни одной подачи", regime.Name, source);
-                if (regime.Boundaries.Values.All(boundary => boundary.Quantity != BoundaryQuantity.AbsolutePressure))
-                    Error("в режиме нет ни одного узла с заданным давлением", regime.Name, source);
+                var node = _nodes.GetValueOrDefault(id);
+                At(file, Label.Node(id, node?.Name));
+                CheckBoundary(node, boundary);
             }
 
-            foreach (var (name, position) in regime.EquipmentPositions)
-                CheckPosition(regime.Name, name, position);
+            foreach (var (id, position) in regime.EquipmentPositions)
+            {
+                var equipment = _equipment.GetValueOrDefault(id);
+                At(file, Label.Arc(id, equipment?.Name ?? _pipes.GetValueOrDefault(id)?.Name));
+                CheckPosition(id, equipment, position);
+            }
         }
 
-        private void CheckBoundary(string regime, string node, BoundaryCondition boundary)
+        private void CheckBoundary(NodeDescription? node, BoundaryCondition boundary)
         {
-            var source = new IssueSource(SourceKind.Boundary, node, regime);
-            var prefix = $"режим «{regime}»: ";
-            if (!Enum.IsDefined(boundary.Quantity))
-                Error($"{prefix}неизвестная граничная величина", node, source);
-            else if (boundary.Quantity == BoundaryQuantity.AbsolutePressure && !IsPositive(boundary.Value))
-                Error($"{prefix}абсолютное давление должно быть конечным и больше нуля", node, source);
-            else if (boundary.Quantity != BoundaryQuantity.AbsolutePressure && !IsNonNegative(boundary.Value))
-                Error($"{prefix}расход должен быть конечным и неотрицательным", node, source);
-
-            if (boundary.Supply is not { } supply)
+            if (node is null)
+            {
+                Error("режим задаёт границу в неизвестном узле");
                 return;
-            if (!IsPositive(supply.Temperature))
-                Error($"{prefix}температура подачи должна быть конечной и выше абсолютного нуля", node, source);
-            else if (_oils.TryGetValue(supply.Oil, out var oil) && _soundOils.Contains(supply.Oil) &&
-                     PropertiesError(oil, supply.Temperature) is { } reason)
-                Error($"{prefix}свойства нефти «{supply.Oil}» при температуре подачи не определены: {reason}", node, source);
-            else if (oil is not null && _soundOils.Contains(supply.Oil) && supply.Temperature <= oil.PourPoint)
-                Warn($"{prefix}температура подачи не выше температуры застывания нефти «{supply.Oil}», " +
-                     "расчёт трения для неё недостоверен", node, source);
-            if (!_oils.ContainsKey(supply.Oil) && !gaps.HidesOil(supply.Oil))
-                Error($"{prefix}неизвестная нефть «{supply.Oil}»", node, source);
+            }
+
+            if (node.Type == NodeType.Junction)
+            {
+                Error("режим задаёт границу во внутреннем узле; его вид должен быть supply или offtake, а не junction");
+                return;
+            }
+
+            if (!Enum.IsDefined(boundary.Quantity))
+                Error("неизвестная граничная величина");
+            else if (boundary.Quantity == BoundaryQuantity.AbsolutePressure)
+            {
+                if (Positive(boundary.Value, "абсолютное давление"))
+                    Expect(boundary.Value, 1e4, 3e7, "давление", "Па");
+            }
+            else if (NonNegative(boundary.Value, "расход"))
+            {
+                if (boundary.Quantity == BoundaryQuantity.MassFlowRate)
+                    Expect(boundary.Value, 0, 2e4, "расход", "кг/с");
+                else
+                    Expect(boundary.Value, 0, 20, "расход", "м³/с");
+            }
+
+            if (node.Type == NodeType.Offtake)
+                Require(boundary.Supply is null, "у отбора не задаётся нефть и её температура");
+            else if (boundary.Supply is { } supply)
+                CheckSupply(supply);
+            else
+                Error("у подачи не задана нефть и её температура");
         }
 
-        private void CheckPosition(string regime, string name, double position)
+        private void CheckSupply(SupplyDescription supply)
         {
-            var source = new IssueSource(SourceKind.Position, name, regime);
-            var prefix = $"режим «{regime}»: ";
-            switch (_equipment.GetValueOrDefault(name))
+            var isTemperatureSound = Positive(supply.Temperature, "температура подачи");
+            if (!_oils.TryGetValue(supply.Oil, out var oil))
             {
-                case PumpDescription when !IsNonNegative(position):
-                    Error($"{prefix}частота должна быть конечной и неотрицательной", name, source);
+                Error($"неизвестна {Label.Oil(supply.Oil)}");
+                return;
+            }
+
+            if (!isTemperatureSound || !_soundOils.Contains(oil.Id))
+                return;
+            var label = Label.Oil(oil.Id, oil.Name);
+            if (PropertiesError(oil, supply.Temperature) is { } reason)
+                Error($"свойства при температуре подачи не определены, {label}: {reason}");
+            else if (supply.Temperature <= oil.PourPoint)
+                Warn($"температура подачи не выше температуры застывания, {label}: расчёт трения недостоверен");
+            else
+                Expect(supply.Temperature, 200, 500, "температура подачи", "К");
+        }
+
+        private void CheckPosition(long id, EquipmentDescription? equipment, double position)
+        {
+            switch (equipment)
+            {
+                case PumpDescription:
+                    if (NonNegative(position, "частота"))
+                        Expect(position, 0, 2, "частота", "номинальной");
                     break;
-                case ValveDescription when position is not (>= 0 and <= 1):
-                    Error($"{prefix}степень открытия должна лежать в пределах от 0 до 100 %", name, source);
+                case ValveDescription:
+                    Require(position is >= 0 and <= 1, "степень открытия должна лежать в пределах от 0 до 1");
                     break;
-                case PumpDescription or ValveDescription:
+                case null when !_pipes.ContainsKey(id):
+                    Error("режим задаёт положение неизвестной дуги");
                     break;
-                case { }:
-                    Error($"{prefix}положение задаётся только насосам и задвижкам", name, source);
-                    break;
-                case null when !gaps.HidesArc(name):
-                    Error($"положение задано неизвестному оборудованию «{name}»", regime, source);
+                default:
+                    Error("положение задаётся только насосам и задвижкам");
                     break;
             }
         }
 
-        private void CheckArc(string name, string from, string to, HashSet<string> names, HashSet<string> connected)
+        private void CheckArc(long id, long from, long to, string? name, HashSet<long> ids, HashSet<long> connected)
         {
-            var source = new IssueSource(SourceKind.Arc, name);
-            CheckName(name, names.Add(name), source, "трубы или оборудования");
+            At(ProjectFiles.Topology, Label.Arc(id, name));
+            CheckId(id, ids.Add(id));
             connected.Add(from);
             connected.Add(to);
-            foreach (var node in new[] { from, to }.Distinct())
-                if (!_nodes.Contains(node) && !gaps.Nodes)
-                    Error($"неизвестный узел «{node}»", name, source);
-            if (from == to)
-                Error($"начало и конец совпадают: «{from}»", name, source);
+            foreach (var node in new[] { from, to }.Distinct().Where(node => !_nodes.ContainsKey(node)))
+                Error($"неизвестен {Label.Node(node)}");
+            Require(from != to, $"начало и конец совпадают: {Label.Node(from)}");
+            At(ProjectFiles.Models, Label.Arc(id, name));
         }
 
+        private void CheckProfile(ProfileDescription profile)
+        {
+            At(ProjectFiles.Profiles, Label.Profile(profile.Id, profile.Name));
+            CheckId(profile.Id, _profiles.TryAdd(profile.Id, profile));
+            var points = profile.Points;
+            if (points.Count < 2)
+                Error("в профиле должно быть не меньше двух точек");
+            else if (points.Any(point => !double.IsFinite(point.Coordinate) || !double.IsFinite(point.Height)))
+                Error("координаты и отметки профиля должны быть конечными");
+            else if (Enumerable.Range(1, points.Count - 1).FirstOrDefault(i => points[i].Coordinate <= points[i - 1].Coordinate) is > 0 and var i)
+                Error($"координаты профиля должны возрастать, а после {Format(points[i - 1].Coordinate)} м следует " +
+                      $"{Format(points[i].Coordinate)} м");
+            else
+                _soundProfiles.Add(profile.Id);
+        }
+
+        /// <returns>Whether the part of the profile taken by the pipe is known.</returns>
         private bool CheckPipe(PipeDescription pipe)
         {
-            var source = new IssueSource(SourceKind.Arc, pipe.Name);
-            Require(IsPositive(pipe.InnerDiameter), "внутренний диаметр должен быть конечным и больше нуля", pipe.Name, source);
-            Require(IsNonNegative(pipe.Roughness), "шероховатость должна быть конечной и неотрицательной", pipe.Name, source);
-            Require(IsPositive(pipe.FrictionMultiplier), "множитель трения должен быть конечным и больше нуля", pipe.Name, source);
-            Require(IsPositive(pipe.GridStep), "шаг сетки должен быть конечным и больше нуля", pipe.Name, source);
-            if (pipe.Profile.Count < 2)
+            if (Positive(pipe.InnerDiameter, "внутренний диаметр"))
+                Expect(pipe.InnerDiameter, 0.01, 3, "внутренний диаметр", "м");
+            if (NonNegative(pipe.Roughness, "шероховатость"))
+                Expect(pipe.Roughness, 0, 0.01, "шероховатость", "м");
+            Positive(pipe.FrictionMultiplier, "множитель трения");
+            var isStepSound = Positive(pipe.GridStep, "шаг сетки");
+            if (!_profiles.TryGetValue(pipe.Profile, out var profile))
             {
-                Error("в профиле должно быть не меньше двух точек", pipe.Name, source);
+                Error($"неизвестен {Label.Profile(pipe.Profile)}");
                 return false;
             }
 
-            if (pipe.Profile.Any(point => !double.IsFinite(point.Coordinate) || !double.IsFinite(point.Height)))
+            if (!_soundProfiles.Contains(profile.Id))
+                return false;
+            var (first, last) = (profile.Points[0].Coordinate, profile.Points[^1].Coordinate);
+            var (start, end) = (pipe.Start ?? first, pipe.End ?? last);
+            if (!(start >= first && end <= last && start < end))
             {
-                Error("координаты и отметки профиля должны быть конечными", pipe.Name, source);
+                Error($"отрезок профиля {Format(start)}–{Format(end)} м недопустим: начало должно быть меньше конца, " +
+                      $"{Label.Profile(profile.Id, profile.Name)} занимает {Format(first)}–{Format(last)} м");
                 return false;
             }
 
-            for (var i = 1; i < pipe.Profile.Count; i++)
-                if (pipe.Profile[i].Coordinate <= pipe.Profile[i - 1].Coordinate)
-                {
-                    Error($"координаты профиля должны возрастать, а после {Kilometres(pipe.Profile[i - 1].Coordinate)} км " +
-                          $"следует {Kilometres(pipe.Profile[i].Coordinate)} км", pipe.Name, source);
-                    return false;
-                }
-
-            var length = pipe.Profile[^1].Coordinate - pipe.Profile[0].Coordinate;
-            if (IsPositive(pipe.GridStep) && length / pipe.GridStep > MaxSegments)
-                Error($"шаг сетки слишком мал: труба делится больше чем на {Format(MaxSegments)} частей", pipe.Name, source);
+            Require(!isStepSound || (end - start) / pipe.GridStep <= MaxSegments,
+                $"шаг сетки слишком мал: труба делится больше чем на {Format(MaxSegments)} частей");
             return true;
         }
 
         private void CheckEquipment(EquipmentDescription equipment)
         {
-            var source = new IssueSource(SourceKind.Arc, equipment.Name);
             switch (equipment)
             {
                 case PumpDescription pump:
-                    Require(pump.Head.All(double.IsFinite), "коэффициенты напора должны быть конечными", pump.Name, source);
-                    if (pump.Head.All(double.IsFinite))
+                    if (!pump.Head.All(double.IsFinite))
+                        Error("коэффициенты напора должны быть конечными");
+                    else
                         Require(pump.Head.Skip(1).Any(coefficient => coefficient != 0),
-                            "напор должен зависеть от расхода: нужен ненулевой коэффициент после первого", pump.Name, source);
-                    Require(pump.ImpellerReduction is >= 0 and < 1, "обточка должна быть не меньше 0 и меньше 100 %",
-                        pump.Name, source);
+                            "напор должен зависеть от расхода: нужен ненулевой коэффициент после первого");
+                    Require(pump.ImpellerReduction is >= 0 and < 1, "обточка должна быть не меньше 0 и меньше 1");
                     break;
                 case ValveDescription valve:
                     CheckResistance(valve.Diameter, valve.OpenResistance);
@@ -233,88 +294,99 @@ public static class DescriptionValidator
                     CheckResistance(resistance.Diameter, resistance.Resistance);
                     break;
                 default:
-                    Error($"вид оборудования {equipment.GetType().Name} не поддерживается", equipment.Name, source);
+                    Error($"вид оборудования {equipment.GetType().Name} не поддерживается");
                     break;
             }
 
             void CheckResistance(double diameter, double resistance)
             {
-                Require(IsPositive(diameter), "диаметр должен быть конечным и больше нуля", equipment.Name, source);
-                Require(IsPositive(resistance), "сопротивление должно быть конечным и больше нуля", equipment.Name, source);
+                if (Positive(diameter, "диаметр"))
+                    Expect(diameter, 0.01, 3, "диаметр", "м");
+                Positive(resistance, "сопротивление");
             }
         }
 
         private void CheckOil(OilDescription oil)
         {
-            var source = new IssueSource(SourceKind.Oil, oil.Name);
-            var before = Issues.Count;
-            CheckName(oil.Name, _oils.TryAdd(oil.Name, oil), source, "нефти");
-            Require(IsPositive(oil.Density), "плотность должна быть конечной и больше нуля", oil.Name, source);
-            Require(IsPositive(oil.ReferencePressure), "опорное давление должно быть конечным и больше нуля", oil.Name, source);
-            Require(oil.BulkModulus is null || IsPositive(oil.BulkModulus.Value),
-                "модуль упругости должен быть конечным и больше нуля", oil.Name, source);
-            Require(oil.HeatCapacity is null || IsPositive(oil.HeatCapacity.Value),
-                "теплоёмкость должна быть конечной и больше нуля", oil.Name, source);
-            Require(IsPositive(oil.PourPoint), "температура застывания должна быть конечной и выше абсолютного нуля",
-                oil.Name, source);
-            if (Issues.Count > before)
+            At(ProjectFiles.Fluids, Label.Oil(oil.Id, oil.Name));
+            CheckId(oil.Id, _oils.TryAdd(oil.Id, oil));
+            var isSound = Positive(oil.Density, "плотность") & Positive(oil.ReferencePressure, "опорное давление") &
+                          Positive(oil.BulkModulus ?? 1, "модуль упругости") & Positive(oil.HeatCapacity ?? 1, "теплоёмкость") &
+                          Positive(oil.PourPoint, "температура застывания");
+            if (!isSound)
                 return;
             if (PropertiesError(oil, StandardConditions.Temperature) is { } reason)
-                Error($"недопустимые данные вязкости или плотности: {reason}", oil.Name, source);
-            else
-                _soundOils.Add(oil.Name);
-        }
-
-        private void CheckSensor(SensorDescription sensor, HashSet<string> tags)
-        {
-            var source = new IssueSource(SourceKind.Sensor, sensor.Tag);
-            CheckName(sensor.Tag, tags.Add(sensor.Tag), source, "датчика");
-            Require(IsPositive(sensor.Error), "погрешность должна быть конечной и больше нуля", sensor.Tag, source);
-            if (!Enum.IsDefined(sensor.Quantity))
-                Error("неизвестная измеряемая величина", sensor.Tag, source);
-            else if (!UnitParser.TryGetFactor(sensor.Unit, sensor.Quantity.Dimension(), out _, out _))
-                Error($"единица «{sensor.Unit}» не подходит для {UnitParser.Describe(sensor.Quantity.Dimension())}",
-                    sensor.Tag, source);
-
-            switch (sensor.Location)
             {
-                case SensorLocation.AtNode { Node: var node } when !_nodes.Contains(node) && !gaps.Nodes:
-                    Error($"неизвестный узел «{node}»", sensor.Tag, source);
-                    break;
-                case SensorLocation.OnPipe { Pipe: var name } when !_pipes.ContainsKey(name):
-                    if (!gaps.HidesArc(name))
-                        Error($"неизвестная труба «{name}»", sensor.Tag, source);
-                    break;
-                case SensorLocation.OnPipe { Pipe: var name, Position: var position }
-                    when _pipes[name].Profile is { Count: > 0 } profile &&
-                         !(position >= profile[0].Coordinate && position <= profile[^1].Coordinate):
-                    Error($"километр {Kilometres(position)} вне трубы «{name}», допустимо " +
-                          $"{Kilometres(profile[0].Coordinate)}–{Kilometres(profile[^1].Coordinate)}", sensor.Tag, source);
-                    break;
+                Error($"недопустимые данные вязкости или плотности: {reason}");
+                return;
             }
+
+            _soundOils.Add(oil.Id);
+            Expect(oil.Density, 500, 1200, "плотность", "кг/м³");
+            Expect(oil.PourPoint, 150, 400, "температура застывания", "К");
+            Expect(oil.Viscosity switch
+            {
+                ViscosityData.Constant constant => constant.Nu,
+                ViscosityData.Exponential exponential => exponential.Nu0,
+                ViscosityData.Table table => table.Nu20,
+                _ => throw new NotSupportedException($"Данные вязкости {oil.Viscosity.GetType().Name} не поддерживаются.")
+            }, 1e-7, 0.01, "вязкость", "м²/с");
         }
 
-        private void CheckName(string name, bool isNew, IssueSource source, string kind)
+        private void CheckDataPoint(DataPointDescription point, HashSet<long> ids)
         {
-            if (string.IsNullOrWhiteSpace(name))
-                Error($"имя {kind} не задано", name, source);
-            else if (!isNew)
-                Error($"имя {kind} повторяется", name, source);
+            At(ProjectFiles.DataPoints, Label.DataPoint(point.Id, point.Name));
+            CheckId(point.Id, ids.Add(point.Id));
+            Positive(point.Error, "погрешность");
+            if (!Enum.IsDefined(point.Quantity))
+                Error("неизвестная величина");
+            else if (point.Quantity.IsFlow() != point.Location is DataPointLocation.OnArc)
+                Error(point.Quantity.IsFlow()
+                    ? "расход привязывается к дуге: в узле с несколькими дугами он неоднозначен"
+                    : "давление, температура и свойства нефти привязываются к узлу");
+            else if (point.Location is DataPointLocation.AtNode { Node: var node } && !_nodes.ContainsKey(node))
+                Error($"неизвестен {Label.Node(node)}");
+            else if (point.Location is DataPointLocation.OnArc { Arc: var arc } && !_pipes.ContainsKey(arc) && !_equipment.ContainsKey(arc))
+                Error($"неизвестна {Label.Arc(arc)}");
         }
 
-        private void Require(bool condition, string message, string name, IssueSource source)
+        private void At(string file, string name) => (_file, _object) = (file, name);
+
+        private void CheckId(long id, bool isNew)
+        {
+            Require(id > 0, "id должен быть больше нуля");
+            Require(isNew, "id повторяется");
+        }
+
+        private bool Positive(double value, string quantity) =>
+            Require(double.IsFinite(value) && value > 0, $"{quantity}: требуется конечное значение больше нуля");
+
+        private bool NonNegative(double value, string quantity) =>
+            Require(double.IsFinite(value) && value >= 0, $"{quantity}: требуется конечное неотрицательное значение");
+
+        /// <summary>Files have no units, so a value far from practice most likely is not in SI.</summary>
+        private void Expect(double value, double min, double max, string quantity, string unit)
+        {
+            if (value < min || value > max)
+                Warn($"{quantity} {value.ToString("G6", CultureInfo.InvariantCulture)} {unit} выглядит неправдоподобно, " +
+                     "проверьте, что значение в СИ");
+        }
+
+        private bool Require(bool condition, string message)
         {
             if (!condition)
-                Error(message, name, source);
+                Error(message);
+            return condition;
         }
 
-        private void Error(string message, string? name, IssueSource source) =>
-            Issues.Add((new ProjectIssue(IssueSeverity.Error, message, name), source));
+        private void Error(string message) => Add(IssueSeverity.Error, message);
 
-        private void Warn(string message, string name, IssueSource source) =>
-            Issues.Add((new ProjectIssue(IssueSeverity.Warning, message, name), source));
+        private void Warn(string message) => Add(IssueSeverity.Warning, message);
 
-        private static void AddHeight(Dictionary<string, List<double>> heights, string node, double height)
+        private void Add(IssueSeverity severity, string message) =>
+            Issues.Add(new ProjectIssue(severity, message, _object.Length == 0 ? null : _object, _file));
+
+        private static void AddHeight(Dictionary<long, List<double>> heights, long node, double height)
         {
             if (!heights.TryGetValue(node, out var values))
                 heights[node] = values = [];
@@ -326,7 +398,7 @@ public static class DescriptionValidator
         {
             try
             {
-                var passport = oil.ToPassport(1);
+                var passport = oil.ToPassport();
                 new OilPropertiesModel([passport]).EvaluateProperties(new OilMixture([(passport, 1)]),
                     StandardConditions.Pressure, temperature);
                 return null;
@@ -336,12 +408,6 @@ public static class DescriptionValidator
                 return GuardMessage.Clean(error.Message);
             }
         }
-
-        private static bool IsPositive(double value) => double.IsFinite(value) && value > 0;
-
-        private static bool IsNonNegative(double value) => double.IsFinite(value) && value >= 0;
-
-        private static string Kilometres(double metres) => Format(metres / 1000);
 
         private static string Format(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
     }

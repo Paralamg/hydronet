@@ -6,5 +6,5 @@ namespace HydroNet.Projects.Description;
 /// Абсолютное давление, Па, или неотрицательная величина подачи либо отбора: кг/с или м³/с согласно
 /// <paramref name="Quantity"/>.
 /// </param>
-/// <param name="Supply">Подаваемая нефть; <see langword="null"/> — отбор.</param>
+/// <param name="Supply">Подаваемая нефть: обязательна у подачи, <see langword="null"/> у отбора.</param>
 public sealed record BoundaryCondition(BoundaryQuantity Quantity, double Value, SupplyDescription? Supply = null);

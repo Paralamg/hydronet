@@ -9,37 +9,62 @@ namespace HydroNet.Projects.Tests.Validation;
 
 public class DescriptionValidatorTests
 {
+    private const string PipeLabel = "дуга 102 «PS1-KM40»", PumpLabel = "дуга 101 «MNA-1»";
+    private const string InletLabel = "узел 1 «PS1 in»", EndLabel = "узел 4 «PS2 in»", OilLabel = "нефть 1 «light»";
+    private const string PointLabel = "точка данных 1 «PT-1»", RegimeLabel = "режим «winter»";
+
     private static readonly PipelineDescription Description = StationDescription();
     private static readonly PipeDescription MainPipe = Description.Pipes[0];
+    private static readonly PumpDescription MainPump = (PumpDescription)Description.Equipment[0];
     private static readonly OilDescription Oil = Description.Oils[0];
-    private static readonly SensorDescription Sensor = Description.Sensors[0];
+    private static readonly DataPointDescription Point = Description.DataPoints[0];
 
     [Test]
     public void AcceptsStation() =>
         Assert.That(DescriptionValidator.Validate(Description, [WinterRegime()]), Is.Empty);
 
     [Test]
-    public void RejectsUnknownNode() => AssertError(WithPipe(MainPipe with { To = "нет" }), Pipe, "«нет»");
+    public void RejectsUnknownNode() => AssertError(WithPipe(MainPipe with { To = 9 }), PipeLabel, "узел 9");
 
     [Test]
-    public void RejectsPipeFromNodeToItself() => AssertError(WithPipe(MainPipe with { To = MainPipe.From }), Pipe);
+    public void RejectsPipeFromNodeToItself() => AssertError(WithPipe(MainPipe with { To = MainPipe.From }), PipeLabel);
 
     [Test]
-    public void RejectsDuplicateNames() => AssertError(Description with
+    public void RejectsRepeatedIds()
     {
-        Equipment = [((PumpDescription)Description.Equipment[0]) with { Name = Pipe }]
-    }, Pipe, "повтор");
+        AssertError(Description with { Equipment = [MainPump with { Id = FirstPipe, Name = null }] }, "дуга 102", "повтор");
+        AssertError(Description with { Nodes = [.. Description.Nodes, new(Inlet)] }, "узел 1", "повтор");
+        AssertError(Description with { Oils = [Oil, Oil] }, OilLabel, "повтор");
+        AssertError(Description with { DataPoints = [Point, Point] }, PointLabel, "повтор");
+        AssertError(Description with { Profiles = [Description.Profiles[0], Description.Profiles[0]] }, "профиль 1", "повтор");
+    }
 
     [Test]
-    public void RejectsDuplicateNodes() =>
-        AssertError(Description with { Nodes = [.. Description.Nodes, Inlet] }, Inlet, "повтор");
+    public void NodeAndArcMayShareId() =>
+        Assert.That(Errors(Description with { Equipment = [MainPump with { Id = Inlet }] }), Is.Empty);
+
+    [TestCase(0)]
+    [TestCase(-5)]
+    public void RejectsNonPositiveId(long id) =>
+        AssertError(Description with { Equipment = [MainPump with { Id = id, Name = null }] }, $"дуга {id}", "id");
 
     [Test]
     public void RejectsProfileNotIncreasing() =>
-        AssertError(WithPipe(MainPipe with { Profile = [new(0, 0), new(5, 0), new(5, 1)] }), Pipe, "возраста");
+        AssertError(Description.WithProfile(new(0, 0), new(5, 0), new(5, 1)), "профиль 1", "возраста");
 
     [Test]
-    public void RejectsShortProfile() => AssertError(WithPipe(MainPipe with { Profile = [new(0, 0)] }), Pipe);
+    public void RejectsShortProfile() => AssertError(Description.WithProfile(new ElevationPoint(0, 0)), "профиль 1");
+
+    [Test]
+    public void RejectsUnknownProfile() => AssertError(WithPipe(MainPipe with { Profile = 9 }), PipeLabel, "профиль 9");
+
+    [TestCase(-1, 40_000)]
+    [TestCase(0, 100_001)]
+    [TestCase(40_000, 40_000)]
+    [TestCase(40_000, 0)]
+    [TestCase(double.NaN, 40_000)]
+    public void RejectsBadPartOfProfile(double start, double end) =>
+        AssertError(WithPipe(MainPipe with { Start = start, End = end }), PipeLabel, "0–100000");
 
     [TestCase(0)]
     [TestCase(-1)]
@@ -47,43 +72,36 @@ public class DescriptionValidatorTests
     [TestCase(double.PositiveInfinity)]
     public void RejectsInvalidPipeNumbers(double value)
     {
-        AssertError(WithPipe(MainPipe with { InnerDiameter = value }), Pipe, "диаметр");
-        AssertError(WithPipe(MainPipe with { GridStep = value }), Pipe, "шаг");
-        AssertError(WithPipe(MainPipe with { FrictionMultiplier = value }), Pipe, "множитель");
-        AssertError(Description with { Oils = [Oil with { Density = value }] }, Oil.Name, "плотность");
+        AssertError(WithPipe(MainPipe with { InnerDiameter = value }), PipeLabel, "диаметр");
+        AssertError(WithPipe(MainPipe with { GridStep = value }), PipeLabel, "шаг");
+        AssertError(WithPipe(MainPipe with { FrictionMultiplier = value }), PipeLabel, "множитель");
+        AssertError(Description with { Oils = [Oil with { Density = value }] }, OilLabel, "плотность");
     }
 
     [Test]
     public void AcceptsSmoothPipeOnly()
     {
         Assert.That(Errors(WithPipe(MainPipe with { Roughness = 0 })), Is.Empty);
-        AssertError(WithPipe(MainPipe with { Roughness = -1e-4 }), Pipe, "шероховатость");
+        AssertError(WithPipe(MainPipe with { Roughness = -1e-4 }), PipeLabel, "шероховатость");
     }
 
     [Test]
-    public void RejectsTooFineGrid() => AssertError(WithPipe(MainPipe with { GridStep = 1e-3 }), Pipe, "шаг");
+    public void RejectsTooFineGrid() => AssertError(WithPipe(MainPipe with { GridStep = 1e-3 }), PipeLabel, "шаг");
 
     [TestCase(new double[0])]
     [TestCase(new double[] { 250 })]
     [TestCase(new double[] { 250, 0 })]
     [TestCase(new[] { 250, double.NaN })]
-    public void RejectsPumpWithoutSlope(double[] head) => AssertError(Description with
-    {
-        Equipment = [((PumpDescription)Description.Equipment[0]) with { Head = head }]
-    }, Pump, "напор");
+    public void RejectsPumpWithoutSlope(double[] head) =>
+        AssertError(Description with { Equipment = [MainPump with { Head = head }] }, PumpLabel, "напор");
 
     [Test]
     public void RejectsEquipmentWithoutResistance()
     {
-        AssertError(WithEquipment(new ValveDescription("З-1", Inlet, Discharge, 1, 0)), "З-1");
-        AssertError(WithEquipment(new CheckValveDescription("КО-1", Inlet, Discharge, 1, 0)), "КО-1");
-        AssertError(WithEquipment(new ResistanceDescription("Ф-1", Inlet, Discharge, 0, 1)), "Ф-1");
+        AssertError(WithEquipment(new ValveDescription(7, Inlet, Discharge, 1, 0)), "дуга 7");
+        AssertError(WithEquipment(new CheckValveDescription(7, Inlet, Discharge, 1, 0)), "дуга 7");
+        AssertError(WithEquipment(new ResistanceDescription(7, Inlet, Discharge, 0, 1)), "дуга 7");
     }
-
-    [Test]
-    public void RejectsIncreasingViscosity() => AssertError(
-        Description with { Oils = [Oil with { Viscosity = new ViscosityData.Table(5e-6, 12e-6, 30e-6) }] },
-        Oil.Name, "вязкост");
 
     [Test]
     public void ExplainsPropertyErrorsInRussian()
@@ -93,28 +111,31 @@ public class DescriptionValidatorTests
                      new ViscosityData.Table(5e-6, 12e-6, 30e-6), new ViscosityData.Constant(-1),
                      new ViscosityData.Exponential(273.15, 1e-5, -1)
                  })
-            Assert.That(Errors(Description with { Oils = [Oil with { Viscosity = viscosity }] }).Single().Message,
-                Does.Not.Contain("Parameter"));
+        {
+            var error = Errors(Description with { Oils = [Oil with { Viscosity = viscosity }] }).Single();
+            Assert.That(error.Message, Does.Not.Contain("Parameter"));
+            Assert.That(error.Object, Is.EqualTo(OilLabel));
+        }
     }
 
     [Test]
-    public void RejectsSensorOutsidePipe() => AssertError(
-        WithSensor(Sensor with { Location = new SensorLocation.OnPipe(Pipe, 101_000) }), "PT-1", "0–100");
-
-    [Test]
-    public void RejectsSensorAtUnknownPlace()
+    public void RejectsDataPointAtUnknownPlace()
     {
-        AssertError(WithSensor(Sensor with { Location = new SensorLocation.OnPipe("нет", 0) }), "PT-1", "«нет»");
-        AssertError(WithSensor(Sensor with { Location = new SensorLocation.AtNode("нет") }), "PT-1", "«нет»");
+        AssertError(WithPoint(Point with { Location = new DataPointLocation.AtNode(9) }), PointLabel, "узел 9");
+        AssertError(WithPoint(new(1, new DataPointLocation.OnArc(9), DataPointQuantity.MassFlowRate, 1, false, "PT-1")),
+            PointLabel, "дуга 9");
     }
 
     [Test]
-    public void RejectsSensorUnitOfOtherQuantity() =>
-        AssertError(WithSensor(Sensor with { Unit = "м³/ч" }), "PT-1", "м³/ч");
+    public void BindsFlowToArcAndStateToNode()
+    {
+        AssertError(WithPoint(Point with { Quantity = DataPointQuantity.MassFlowRate }), PointLabel, "дуге");
+        AssertError(WithPoint(Point with { Location = new DataPointLocation.OnArc(FirstPipe) }), PointLabel, "узлу");
+    }
 
     [Test]
-    public void RejectsUnknownOil() => AssertError(Description, Inlet, "Тяжёлая",
-        WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5, new("Тяжёлая", 293.15))));
+    public void RejectsUnknownOil() => AssertError(Description, InletLabel, "нефть 9",
+        WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5, new(9, 293.15))));
 
     [TestCase(263.15, 1)]
     [TestCase(243.15, 1)]
@@ -122,8 +143,8 @@ public class DescriptionValidatorTests
     public void WarnsAboutSupplyBelowPourPoint(double temperature, int expected)
     {
         var issues = DescriptionValidator.Validate(Description, [WinterRegime()
-            .With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5, new("Лёгкая", temperature)))]);
-        Assert.That(issues.Count(issue => issue is { Severity: IssueSeverity.Warning, Object: Inlet } &&
+            .With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5, new(Light, temperature)))]);
+        Assert.That(issues.Count(issue => issue is { Severity: IssueSeverity.Warning, Object: InletLabel } &&
                                           issue.Message.Contains("застывания")), Is.EqualTo(expected));
         Assert.That(issues, Has.Count.EqualTo(expected));
     }
@@ -131,47 +152,64 @@ public class DescriptionValidatorTests
     [Test]
     public void RejectsInvalidBoundaryValue()
     {
-        AssertError(Description, End, "расход",
-            WinterRegime().With(End, new(BoundaryQuantity.MassFlowRate, -1)));
-        AssertError(Description, Inlet, "давление",
-            WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 0, new("Лёгкая", 293.15))));
+        AssertError(Description, EndLabel, "расход", WinterRegime().With(End, new(BoundaryQuantity.MassFlowRate, -1)));
+        AssertError(Description, InletLabel, "давление",
+            WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 0, new(Light, 293.15))));
     }
 
     [Test]
-    public void RejectsBoundaryAtUnknownNode() => AssertError(Description, Winter, "«нет»",
-        WinterRegime().With("нет", new(BoundaryQuantity.MassFlowRate, 1)));
+    public void BoundaryMustMatchNodeType()
+    {
+        AssertError(Description, "узел 9", "неизвестн", WinterRegime().With(9, new(BoundaryQuantity.MassFlowRate, 1)));
+        AssertError(Description, "узел 3", "junction", WinterRegime().With(Middle, new(BoundaryQuantity.MassFlowRate, 1)));
+        AssertError(Description, EndLabel, "нефть",
+            WinterRegime().With(End, new(BoundaryQuantity.MassFlowRate, 1, new(Light, 293.15))));
+        AssertError(Description, InletLabel, "нефть", WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5)));
+    }
 
     [Test]
-    public void RejectsRegimeWithoutPressure() => AssertError(Description, Winter, "давлени",
-        WinterRegime().With(Inlet, new(BoundaryQuantity.MassFlowRate, 1, new("Лёгкая", 293.15))));
+    public void EverySupplyAndOfftakeNeedsBoundary() => AssertError(Description, EndLabel, "winter",
+        WinterRegime() with { Boundaries = WinterRegime().Boundaries.Where(pair => pair.Key != End).ToDictionary() });
 
     [Test]
-    public void RejectsRegimeWithoutSupply() => AssertError(Description, Winter, "подач",
+    public void RejectsRegimeWithoutPressure() => AssertError(Description, RegimeLabel, "давлени",
+        WinterRegime().With(Inlet, new(BoundaryQuantity.MassFlowRate, 1, new(Light, 293.15))));
+
+    [Test]
+    public void RejectsRegimeWithoutSupply() => AssertError(Description.WithType(Inlet, NodeType.Offtake), RegimeLabel, "подач",
         WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5)));
 
     [Test]
-    public void RejectsPositionOfUnknownEquipment() =>
-        AssertError(Description, Winter, "МНА-9", WinterRegime().WithPosition("МНА-9", 1));
-
-    [Test]
-    public void RejectsValveOpeningAboveOne() => AssertError(
-        WithEquipment(new ValveDescription("З-1", Inlet, Discharge, 1)), "З-1", "открыти",
-        WinterRegime().WithPosition("З-1", 1.2));
-
-    [Test]
-    public void AcceptsPumpFrequencyAboveOne() =>
-        Assert.That(Errors(Description, WinterRegime().WithPosition(Pump, 1.05)), Is.Empty);
-
-    [Test]
-    public void RejectsPositionOfCheckValve() => AssertError(
-        WithEquipment(new CheckValveDescription("КО-1", Inlet, Discharge, 1, 2)), "КО-1", null,
-        WinterRegime().WithPosition("КО-1", 1));
-
-    [Test]
-    public void RejectsDuplicateRegimes()
+    public void RejectsBadPositions()
     {
-        var issues = DescriptionValidator.Validate(Description, [WinterRegime(), WinterRegime()]);
-        Assert.That(issues.Single(issue => issue.Severity == IssueSeverity.Error).Object, Is.EqualTo(Winter));
+        AssertError(Description, "дуга 9", "неизвестн", WinterRegime().WithPosition(9, 1));
+        AssertError(Description, PipeLabel, null, WinterRegime().WithPosition(FirstPipe, 1));
+        AssertError(Description, PumpLabel, "частота", WinterRegime().WithPosition(Pump, -1));
+        AssertError(WithEquipment(new ValveDescription(7, Inlet, Discharge, 1)), "дуга 7", "открыти",
+            WinterRegime().WithPosition(7, 1.2));
+        AssertError(WithEquipment(new CheckValveDescription(7, Inlet, Discharge, 1, 2)), "дуга 7", null,
+            WinterRegime().WithPosition(7, 1));
+        Assert.That(Errors(Description, WinterRegime().WithPosition(Pump, 1.05)), Is.Empty);
+    }
+
+    [Test]
+    public void RejectsDuplicateRegimes() => Assert.That(
+        DescriptionValidator.Validate(Description, [WinterRegime(), WinterRegime()]).Single().Object, Is.EqualTo(RegimeLabel));
+
+    [Test]
+    public void WarnsAboutImplausibleUnits()
+    {
+        // The usual slips: millimetres, degrees Celsius, centistokes, megapascals, cubic metres per hour, per cent.
+        AssertWarning(WithPipe(MainPipe with { InnerDiameter = 1000 }), WinterRegime(), PipeLabel, "диаметр");
+        AssertWarning(WithPipe(MainPipe with { Roughness = 0.1 }), WinterRegime(), PipeLabel, "шероховатость");
+        AssertWarning(Description with { Oils = [Oil with { Viscosity = new ViscosityData.Constant(12) }] }, WinterRegime(),
+            OilLabel, "вязкость");
+        AssertWarning(Description with { Oils = [Oil with { Density = 0.85 }] }, WinterRegime(), OilLabel, "плотность");
+        AssertWarning(Description with { Oils = [Oil with { PourPoint = 10 }] }, WinterRegime(), OilLabel, "застывания");
+        AssertWarning(Description, WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 0.7, new(Light, 293.15))),
+            InletLabel, "давление");
+        AssertWarning(Description, WinterRegime().With(End, new(BoundaryQuantity.WorkingVolumeFlowRate, 2500)), EndLabel, "расход");
+        AssertWarning(Description, WinterRegime().WithPosition(Pump, 50), PumpLabel, "частота");
     }
 
     [TestCase(5, 1)]
@@ -179,55 +217,39 @@ public class DescriptionValidatorTests
     [TestCase(0.9, 0)]
     public void WarnsAboutElevationJump(double height, int expected)
     {
-        var next = MainPipe with { Name = "вторая", From = End, To = "НПС-3", Profile = [new(0, height), new(1000, 0)] };
         var issues = DescriptionValidator.Validate(Description with
         {
-            Nodes = [.. Description.Nodes, "НПС-3"], Pipes = [MainPipe, next]
+            Nodes = [.. Description.Nodes, new(5)],
+            Pipes = [.. Description.Pipes, new PipeDescription(104, End, 5, 1, 1e-4, 2)],
+            Profiles = [.. Description.Profiles, new(2, [new(0, height), new(1000, 0)])]
         }, [WinterRegime()]);
-        Assert.That(issues.Count(issue => issue is { Severity: IssueSeverity.Warning, Object: End }), Is.EqualTo(expected));
+        Assert.That(issues.Count(issue => issue is { Severity: IssueSeverity.Warning, Object: EndLabel }), Is.EqualTo(expected));
         Assert.That(issues, Has.Count.EqualTo(expected));
     }
 
     [Test]
     public void WarnsAboutUnconnectedNode()
     {
-        var issues = DescriptionValidator.Validate(
-            Description with { Nodes = [.. Description.Nodes, "лишний"] }, [WinterRegime()]);
-        Assert.That(issues.Single(), Has.Property("Severity").EqualTo(IssueSeverity.Warning)
-            .And.Property("Object").EqualTo("лишний"));
+        var project = new PipelineProject(Description with { Nodes = [.. Description.Nodes, new(5)] }, [WinterRegime()]);
+        Assert.That(project.Warnings.Single().Object, Is.EqualTo("узел 5"));
     }
 
     [Test]
-    public void CollectsAllIssues()
+    public void ProjectConstructorThrowsAllErrors()
     {
-        var broken = Description with
+        var broken = WithPipe(MainPipe with { InnerDiameter = 0 }) with
         {
-            Pipes = [MainPipe with { InnerDiameter = 0 }],
-            Oils = [Oil with { Density = 0 }],
-            Sensors = [Sensor with { Error = -1 }]
+            Oils = [Oil with { Density = 0 }], DataPoints = [Point with { Error = -1 }]
         };
-        Assert.That(Errors(broken).Select(issue => issue.Object), Is.EquivalentTo(new[] { Pipe, "Лёгкая", "PT-1" }));
-    }
-
-    [Test]
-    public void ProjectConstructorThrows()
-    {
-        var broken = WithPipe(MainPipe with { InnerDiameter = 0, Roughness = -1 });
         var error = Assert.Throws<ProjectException>(() => _ = new PipelineProject(broken, [WinterRegime()]))!;
-        Assert.That(error.Issues, Has.Count.EqualTo(2));
-        Assert.That(error.Message, Does.Contain(Pipe));
+        Assert.That(error.Issues.Select(issue => issue.Object), Is.EquivalentTo(new[] { PipeLabel, OilLabel, PointLabel }));
+        Assert.That(error.Issues.Select(issue => issue.File), Is.All.Null);
+        Assert.That(error.Message, Does.Contain(PipeLabel));
     }
 
-    [Test]
-    public void ProjectKeepsWarnings()
-    {
-        var project = new PipelineProject(Description with { Nodes = [.. Description.Nodes, "лишний"] }, [WinterRegime()]);
-        Assert.That(project.Warnings.Single().Object, Is.EqualTo("лишний"));
-    }
+    private static PipelineDescription WithPipe(PipeDescription pipe) => Description with { Pipes = [pipe, Description.Pipes[1]] };
 
-    private static PipelineDescription WithPipe(PipeDescription pipe) => Description with { Pipes = [pipe], Sensors = [] };
-
-    private static PipelineDescription WithSensor(SensorDescription sensor) => Description with { Sensors = [sensor] };
+    private static PipelineDescription WithPoint(DataPointDescription point) => Description with { DataPoints = [point] };
 
     private static PipelineDescription WithEquipment(EquipmentDescription equipment) =>
         Description with { Equipment = [.. Description.Equipment, equipment] };
@@ -236,13 +258,20 @@ public class DescriptionValidatorTests
         [.. DescriptionValidator.Validate(description, [regime ?? WinterRegime()])
             .Where(issue => issue.Severity == IssueSeverity.Error)];
 
-    private static void AssertError(PipelineDescription description, string name, string? fragment = null,
+    private static void AssertError(PipelineDescription description, string label, string? fragment = null,
         OperatingRegime? regime = null)
     {
         var errors = Errors(description, regime);
-        Assert.That(errors, Has.Length.EqualTo(1), string.Join("; ", errors.Select(error => error.Message)));
-        Assert.That(errors[0].Object, Is.EqualTo(name));
+        Assert.That(errors, Has.Length.EqualTo(1), string.Join("; ", errors.Select(error => error.ToString())));
+        Assert.That(errors[0].Object, Is.EqualTo(label));
         if (fragment is not null)
             Assert.That(errors[0].Message, Does.Contain(fragment));
+    }
+
+    private static void AssertWarning(PipelineDescription description, OperatingRegime regime, string label, string fragment)
+    {
+        var issue = DescriptionValidator.Validate(description, [regime]).Single();
+        Assert.That((issue.Severity, issue.Object), Is.EqualTo((IssueSeverity.Warning, label)));
+        Assert.That(issue.Message, Does.Contain(fragment));
     }
 }

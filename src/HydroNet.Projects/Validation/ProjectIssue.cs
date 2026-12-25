@@ -13,13 +13,13 @@ public enum IssueSeverity
 /// <summary>Замечание к описанию трубопровода.</summary>
 /// <param name="Severity">Важность.</param>
 /// <param name="Message">Текст на русском.</param>
-/// <param name="Object">Имя объекта или <see langword="null"/>.</param>
+/// <param name="Object">Вид, номер и имя объекта или <see langword="null"/>.</param>
 /// <param name="File">Файл относительно папки проекта; <see langword="null"/>, если описание собрано в коде.</param>
-/// <param name="Line">Номер строки, начиная с 1, или <see langword="null"/>.</param>
+/// <param name="Line">Номер строки, начиная с 1, если файл не удалось разобрать, иначе <see langword="null"/>.</param>
 public sealed record ProjectIssue(IssueSeverity Severity, string Message, string? Object = null, string? File = null,
     int? Line = null)
 {
-    /// <summary>Строка вида <c>схема.yaml:8: НПС-1 – НПС-2: сообщение</c>; отсутствующие части пропускаются.</summary>
+    /// <summary>Строка вида <c>models.json: дуга 102 «PS1-KM40»: сообщение</c>; отсутствующие части пропускаются.</summary>
     public override string ToString()
     {
         var place = File is null ? "" : Line is { } line ? $"{File}:{line}: " : $"{File}: ";

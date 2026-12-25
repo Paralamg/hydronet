@@ -1,4 +1,3 @@
-using System.Text;
 using HydroNet.Projects;
 using HydroNet.Projects.Steady;
 using HydroNet.Projects.Validation;
@@ -9,13 +8,13 @@ namespace HydroNet.Cli;
 public static class CommandLine
 {
     private const int Success = 0, DataError = 1, CalculationFailed = 2;
-    private const string RegimeKey = "--режим", ReportKey = "--отчёт";
+    private const string RegimeKey = "--regime", ReportKey = "--report";
 
     private const string Usage = """
-        hydronet check <папка> [--отчёт <папка>]                   проверить файлы проекта
-        hydronet steady <папка> --режим <имя> [--отчёт <папка>]    стационарный расчёт
+        hydronet check <папка> [--report <папка>]                   проверить файлы проекта
+        hydronet steady <папка> --regime <имя> [--report <папка>]    стационарный расчёт
 
-        Отчёты по умолчанию пишутся в <папка>/отчёты.
+        Отчёты по умолчанию пишутся в <папка>/reports.
         Код завершения: 0 — успех, 1 — ошибка данных, 2 — расчёт не выполнен.
         """;
 
@@ -95,7 +94,7 @@ public static class CommandLine
     private static bool WriteReports(Arguments arguments, string name, string markdown, string json, TextWriter output,
         TextWriter error)
     {
-        var folder = arguments.Report ?? Path.Combine(arguments.Project, "отчёты");
+        var folder = arguments.Report ?? Path.Combine(arguments.Project, "reports");
         try
         {
             Directory.CreateDirectory(folder);
@@ -129,10 +128,9 @@ public static class CommandLine
                 continue;
             }
 
-            // The terminal may pass Unicode form D; ё is often typed as е.
-            var key = args[i].Normalize(NormalizationForm.FormC).Replace("отчет", "отчёт");
+            var key = args[i];
             if (key != ReportKey && !(key == RegimeKey && command == "steady"))
-                return Fail($"Неизвестный ключ «{args[i]}» команды {command}.", out reason);
+                return Fail($"Неизвестный ключ «{key}» команды {command}.", out reason);
             if (i + 1 == args.Length || args[i + 1].StartsWith("--") || args[i + 1].Length == 0)
                 return Fail($"Не задано значение ключа «{key}».", out reason);
             if ((key == ReportKey ? report : regime) is not null)

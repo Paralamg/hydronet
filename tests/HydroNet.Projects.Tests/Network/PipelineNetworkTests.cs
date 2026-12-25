@@ -12,98 +12,45 @@ namespace HydroNet.Projects.Tests.Network;
 public class PipelineNetworkTests
 {
     [Test]
-    public void SplitsPipeAtSensor()
-    {
-        var network = PipelineNetwork.Build(Station(), Winter);
-        var sections = Sections(network);
-        Assert.That(sections, Has.Length.EqualTo(2));
-        Assert.That(network.Graph.GetArc(sections[0].Id).End.Id, Is.EqualTo(network.SensorNodeIds["PT-1"]));
-        Assert.That(network.Graph.GetArc(sections[1].Id).Start.Id, Is.EqualTo(network.SensorNodeIds["PT-1"]));
-        Assert.That(sections.Sum(pipe => pipe.ProfileCoordinates[^1]), Is.EqualTo(100_000).Within(1e-6));
-        Assert.That(sections[0].Heights[^1], Is.EqualTo(100).Within(1e-9)); // 40 of 60 km up to 150 m
-        Assert.That(sections[1].Heights[0], Is.EqualTo(100).Within(1e-9));
-    }
-
-    [Test]
-    public void KeepsRoutePositionsOfPipeWithOffset()
-    {
-        var description = StationDescription();
-        var pipe = description.Pipes[0];
-        var shifted = pipe with { Profile = [.. pipe.Profile.Select(p => new ElevationPoint(p.Coordinate + 500_000, p.Height))] };
-        var network = Build(description with { Pipes = [shifted], Sensors = [At("PT-1", 540_000)] });
-        Assert.That(Sections(network).Select(section => section.Coordinates[^1]),
-            Is.EqualTo(new double[] { 40_000, 60_000 }).Within(1e-6));
-    }
-
-    [TestCase(0, Discharge)]
-    [TestCase(0.5, Discharge)]
-    [TestCase(99_999.5, End)]
-    [TestCase(100_000, End)]
-    public void SensorAtPipeEndUsesNode(double position, string node)
-    {
-        var network = Build(StationDescription() with { Sensors = [At("PT-1", position)] });
-        Assert.That(Sections(network), Has.Length.EqualTo(1));
-        Assert.That(network.SensorNodeIds["PT-1"], Is.EqualTo(network.NodeIds[node]));
-    }
-
-    [TestCase(40_000)]
-    [TestCase(40_000.4)]
-    public void SensorsAtSamePositionShareNode(double second)
-    {
-        var network = Build(StationDescription() with { Sensors = [At("PT-1", 40_000), At("PT-2", second)] });
-        Assert.That(Sections(network), Has.Length.EqualTo(2));
-        Assert.That(network.SensorNodeIds["PT-1"], Is.EqualTo(network.SensorNodeIds["PT-2"]));
-    }
-
-    [Test]
-    public void SensorAtNodeUsesIt()
-    {
-        var sensor = At("FT-1", 0) with { Location = new SensorLocation.AtNode(Discharge) };
-        var network = Build(StationDescription() with { Sensors = [sensor] });
-        Assert.That(network.SensorNodeIds["FT-1"], Is.EqualTo(network.NodeIds[Discharge]));
-    }
-
-    [Test]
-    public void IdsDoNotDependOnOrder()
-    {
-        var description = StationDescription() with
-        {
-            Nodes = [Inlet, Discharge, End, "НПС-3"],
-            Pipes = [StationDescription().Pipes[0],
-                new PipeDescription("вторая", End, "НПС-3", 1, 0, [new(0, 0), new(1000, 0)])],
-            Sensors = [At("PT-1", 40_000), At("PT-2", 70_000)]
-        };
-        var first = Build(description);
-        var second = Build(Reversed(description));
-        Assert.That(second.NodeIds, Is.EquivalentTo(first.NodeIds));
-        Assert.That(second.SensorNodeIds, Is.EquivalentTo(first.SensorNodeIds));
-        Assert.That(second.ArcIds.Keys, Is.EquivalentTo(first.ArcIds.Keys));
-        foreach (var (name, ids) in first.ArcIds)
-            Assert.That(second.ArcIds[name], Is.EqualTo(ids));
-        Assert.That(second.Graph.Nodes.Select(node => node.Id), Is.EqualTo(first.Graph.Nodes.Select(node => node.Id)));
-        Assert.That(second.Graph.Arcs.Select(arc => (arc.Id, arc.Start.Id, arc.End.Id)),
-            Is.EqualTo(first.Graph.Arcs.Select(arc => (arc.Id, arc.Start.Id, arc.End.Id))));
-    }
-
-    [Test]
-    public void IdsAreUniqueAcrossNodesAndArcs()
+    public void KeepsIdsOfDescription()
     {
         var graph = PipelineNetwork.Build(Station(), Winter).Graph;
-        var ids = graph.Nodes.Select(node => node.Id).Concat(graph.Arcs.Select(arc => arc.Id)).ToArray();
-        Assert.That(ids, Is.Unique);
-        Assert.That(ids.Min(), Is.EqualTo(100_001));
-        Assert.That(ids.Max(), Is.EqualTo(100_000 + ids.Length));
+        Assert.That(graph.Nodes.Select(node => node.Id), Is.EqualTo(new[] { Inlet, Discharge, Middle, End }));
+        Assert.That(graph.Arcs.Select(arc => (arc.Id, arc.Start.Id, arc.End.Id)), Is.EqualTo(new[]
+        {
+            (Pump, Inlet, Discharge), (FirstPipe, Discharge, Middle), (SecondPipe, Middle, End)
+        }));
     }
 
     [Test]
-    public void NamesObjectsById()
+    public void PipesSharePartsOfProfile()
     {
         var network = PipelineNetwork.Build(Station(), Winter);
-        Assert.That(network.NameOf(network.NodeIds[End]), Is.EqualTo(End));
-        Assert.That(network.ArcIds[Pipe].Select(network.NameOf), Is.All.EqualTo(Pipe));
-        Assert.That(network.NameOf(network.ArcIds[Pump].Single()), Is.EqualTo(Pump));
-        Assert.That(network.NameOf(network.SensorNodeIds["PT-1"]), Is.EqualTo("НПС-1 – НПС-2, 40 км"));
-        Assert.That(network.NameOf(1), Is.Null);
+        var (first, second) = (Model<PipeModel>(network, FirstPipe), Model<PipeModel>(network, SecondPipe));
+        Assert.That((first.ProfileCoordinates[^1], second.ProfileCoordinates[^1]), Is.EqualTo((40_000, 60_000)));
+        Assert.That(first.Heights[^1], Is.EqualTo(100).Within(1e-9)); // 40 of 60 km up to 150 m
+        Assert.That(second.Heights[0], Is.EqualTo(100).Within(1e-9));
+        Assert.That(second.Heights[^1], Is.EqualTo(0).Within(1e-9));
+    }
+
+    [Test]
+    public void PipeWithoutLimitsTakesWholeProfile()
+    {
+        var description = StationDescription().WithProfile(new(500_000, 10), new(540_000, 20));
+        var network = Build(description with
+        {
+            Pipes = [.. description.Pipes.Select(pipe => pipe with { Start = null, End = null })]
+        });
+        foreach (var id in new[] { FirstPipe, SecondPipe }) // parallel lines may share the whole profile
+            Assert.That(Model<PipeModel>(network, id).ProfileCoordinates[^1], Is.EqualTo(40_000));
+    }
+
+    [Test]
+    public void GraphDoesNotDependOnOrder()
+    {
+        var (first, second) = (Build(StationDescription()).Graph, Build(StationDescription().Reversed()).Graph);
+        Assert.That(second.Nodes.Select(node => node.Id), Is.EqualTo(first.Nodes.Select(node => node.Id)));
+        Assert.That(second.Arcs.Select(arc => arc.Id), Is.EqualTo(first.Arcs.Select(arc => arc.Id)));
     }
 
     [Test]
@@ -111,24 +58,24 @@ public class PipelineNetworkTests
     {
         var description = StationDescription() with
         {
-            Equipment = [.. StationDescription().Equipment, new ValveDescription("З-1", Inlet, Discharge, 0.5),
-                new ValveDescription("З-2", Inlet, Discharge, 0.5), new PumpDescription("МНА-2", Inlet, Discharge, [250, -1])]
+            Equipment = [.. StationDescription().Equipment, new ValveDescription(7, Inlet, Discharge, 0.5),
+                new ValveDescription(8, Inlet, Discharge, 0.5), new PumpDescription(9, Inlet, Discharge, [250, -1])]
         };
-        var network = Build(description, WinterRegime().WithPosition(Pump, 0).WithPosition("З-1", 0).WithPosition("МНА-2", 0.9));
-        Assert.That(((PumpModel)Model(network, Pump)).IsClosed, Is.True);
-        Assert.That(((ValveModel)Model(network, "З-1")).IsClosed, Is.True);
-        Assert.That(((ValveModel)Model(network, "З-2")).Opening, Is.EqualTo(1));
-        Assert.That(((PumpModel)Model(network, "МНА-2")).RelativeFrequency, Is.EqualTo(0.9));
+        var network = Build(description, WinterRegime().WithPosition(Pump, 0).WithPosition(7, 0).WithPosition(9, 0.9));
+        Assert.That(Model<PumpModel>(network, Pump).IsClosed, Is.True);
+        Assert.That(Model<ValveModel>(network, 7).IsClosed, Is.True);
+        Assert.That(Model<ValveModel>(network, 8).Opening, Is.EqualTo(1));
+        Assert.That(Model<PumpModel>(network, 9).RelativeFrequency, Is.EqualTo(0.9));
     }
 
     [Test]
     public void CreatesBoundaries()
     {
-        var network = PipelineNetwork.Build(Station(), Winter);
-        var inlet = (ProducerModel)network.Graph.GetNode(network.NodeIds[Inlet]).Model!;
+        var graph = PipelineNetwork.Build(Station(), Winter).Graph;
+        var inlet = (ProducerModel)graph.GetNode(Inlet).Model!;
         Assert.That((inlet.Flow.Pressure, inlet.Flow.Temperature), Is.EqualTo((701_325, 293.15)));
-        Assert.That(network.Graph.GetNode(network.NodeIds[Discharge]).Model, Is.TypeOf<JunctionModel>());
-        var outlet = (ConsumerModel)network.Graph.GetNode(network.NodeIds[End]).Model!;
+        Assert.That(graph.GetNode(Discharge).Model, Is.TypeOf<JunctionModel>());
+        var outlet = (ConsumerModel)graph.GetNode(End).Model!;
         Assert.That(outlet.Flow.MassFlowRate, Is.EqualTo(-850 * 2500 / 3600.0).Within(1e-9)); // standard density
     }
 
@@ -144,30 +91,29 @@ public class PipelineNetworkTests
     [Test]
     public void UnknownRegimeNamesAvailable()
     {
-        var error = Assert.Throws<ArgumentException>(() => PipelineNetwork.Build(Station(), "летний"))!;
-        Assert.That(error.Message, Does.Contain(Winter).And.Contain("летний"));
+        var error = Assert.Throws<ArgumentException>(() => PipelineNetwork.Build(Station(), "summer"))!;
+        Assert.That(error.Message, Does.Contain(Winter).And.Contain("summer"));
     }
 
     [Test]
-    public void FindsRegimeByDecomposedName() =>
-        Assert.That(PipelineNetwork.Build(Station(), Winter.Normalize(NormalizationForm.FormD)).Graph.Nodes, Is.Not.Empty);
-
-    internal static PipelineDescription Reversed(PipelineDescription description) => description with
+    public void FindsRegimeByDecomposedName()
     {
-        Nodes = [.. description.Nodes.Reverse()], Pipes = [.. description.Pipes.Reverse()],
-        Equipment = [.. description.Equipment.Reverse()], Oils = [.. description.Oils.Reverse()],
-        Sensors = [.. description.Sensors.Reverse()]
-    };
+        var project = new PipelineProject(StationDescription(), [WinterRegime() with { Name = "зимний" }]);
+        Assert.That(PipelineNetwork.Build(project, "зимний".Normalize(NormalizationForm.FormD)).Graph.Nodes, Is.Not.Empty);
+    }
 
-    private static SensorDescription At(string tag, double position) =>
-        new(tag, new SensorLocation.OnPipe(Pipe, position), SensorQuantity.GaugePressure, "МПа", 15_000, false);
+    [TestCase("У дуги 101 нельзя обратить производную.", "У дуги 101 «MNA-1» нельзя обратить производную.")]
+    [TestCase("В компоненте (узлы 2, 3, 4) нет давления.", "В компоненте (узлы 2 «PS1 out», 3, 4 «PS2 in») нет давления.")]
+    [TestCase("узлы 2, 3 и ещё 4", "узлы 2 «PS1 out», 3 и ещё 4")]
+    [TestCase("Лимит итераций: 101. Узел 1 не найден за 2 прохода.", "Лимит итераций: 101. Узел 1 «PS1 in» не найден за 2 прохода.")]
+    [TestCase("Поправка дала 4.5 Па в точке 2 дуги 102.", "Поправка дала 4.5 Па в точке 2 дуги 102 «PS1-KM40».")]
+    [TestCase("Переключаются клапаны: 101, 103.", "Переключаются клапаны: 101 «MNA-1», 103 «KM40-PS2».")]
+    [TestCase("Насос 101 остановлен.", "Насос 101 «MNA-1» остановлен.")]
+    public void AddsNamesToSolverMessages(string message, string expected) =>
+        Assert.That(PipelineNetwork.Build(Station(), Winter).AddNames(message), Is.EqualTo(expected));
 
     private static PipelineNetwork Build(PipelineDescription description, OperatingRegime? regime = null) =>
         PipelineNetwork.Build(new PipelineProject(description, [regime ?? WinterRegime()]), Winter);
 
-    private static PipeModel[] Sections(PipelineNetwork network) =>
-        [.. network.ArcIds[Pipe].Select(id => (PipeModel)network.Graph.GetArc(id).Model!)];
-
-    private static ArcModel Model(PipelineNetwork network, string name) =>
-        (ArcModel)network.Graph.GetArc(network.ArcIds[name].Single()).Model!;
+    private static T Model<T>(PipelineNetwork network, long id) => (T)network.Graph.GetArc(id).Model!;
 }

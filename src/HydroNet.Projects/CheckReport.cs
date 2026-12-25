@@ -19,7 +19,7 @@ public static class CheckReport
         return text.ToString();
     }
 
-    /// <summary>Отчёт для программ: JSON с номером версии формата <c>version</c>, итогом <c>isValid</c> и замечаниями.</summary>
+    /// <summary>Отчёт для программ: JSON с номером версии формата <c>version</c>, итогом <c>is_valid</c> и замечаниями.</summary>
     /// <param name="r">Результат <see cref="PipelineProject.Check"/>.</param>
     public static string ToJson(ProjectCheckResult r)
     {
@@ -36,7 +36,7 @@ public static class CheckReport
         return r.Project is { Description: var description, Regimes: var regimes }
             ? $"Ошибок нет, предупреждения: {warnings}; узлы: {description.Nodes.Count}, трубы: {description.Pipes.Count}, " +
               $"оборудование: {description.Equipment.Count}, нефти: {description.Oils.Count}, " +
-              $"датчики: {description.Sensors.Count}, режимы: {regimes.Count}."
+              $"точки данных: {description.DataPoints.Count}, режимы: {regimes.Count}."
             : $"Ошибки: {r.Issues.Count - warnings}, предупреждения: {warnings}.";
     }
 

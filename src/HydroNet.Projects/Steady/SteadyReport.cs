@@ -19,28 +19,28 @@ public static class SteadyReport
         text.Append($"Давления избыточные, атмосферное — {Number(r.AtmosphericPressure, 0)} Па. Знак расхода: подача в узел и " +
                     "течение от начала к концу положительны.\n");
 
-        Table(text, "Узлы", ["Узел", "Давление, МПа", "Температура, °C", "Внешний расход, т/ч"],
+        Table(text, "Узлы", ["Id", "Узел", "Давление, МПа", "Температура, °C", "Внешний расход, т/ч"],
             r.Nodes.Select(node => new[]
             {
-                node.Name, Gauge(node.Pressure), Number(node.Temperature - 273.15, 1), TonnesPerHour(node.ExternalMassFlowRate)
+                $"{node.Id}", node.Name ?? "", Gauge(node.Pressure), Number(node.Temperature - 273.15, 1), TonnesPerHour(node.ExternalMassFlowRate)
             }));
         Table(text, "Трубы",
-            ["Труба", "Расход, м³/ч", "Расход, т/ч", "Давление в начале, МПа", "Давление в конце, МПа",
+            ["Id", "Труба", "Расход, м³/ч", "Расход, т/ч", "Давление в начале, МПа", "Давление в конце, МПа",
                 "Наименьшее давление, МПа", "Место наименьшего, км"],
             r.Pipes.Select(pipe => new[]
             {
-                pipe.Name, Number(pipe.WorkingVolumeFlowRate * 3600, 1), TonnesPerHour(pipe.MassFlowRate),
+                $"{pipe.Id}", pipe.Name ?? "", Number(pipe.WorkingVolumeFlowRate * 3600, 1), TonnesPerHour(pipe.MassFlowRate),
                 Gauge(pipe.InletPressure), Gauge(pipe.OutletPressure), Gauge(pipe.MinPressure),
                 Number(pipe.MinPressurePosition / 1000, 1)
             }));
-        Table(text, "Оборудование", ["Объект", "Расход, т/ч", "Изменение давления, МПа", "Состояние"],
+        Table(text, "Оборудование", ["Id", "Объект", "Расход, т/ч", "Изменение давления, МПа", "Состояние"],
             r.Equipment.Select(equipment => new[]
             {
-                equipment.Name, TonnesPerHour(equipment.MassFlowRate), Number(equipment.PressureChange / 1e6, 3),
+                $"{equipment.Id}", equipment.Name ?? "", TonnesPerHour(equipment.MassFlowRate), Number(equipment.PressureChange / 1e6, 3),
                 equipment.IsClosed ? "остановлен или закрыт" : "в работе"
             }));
-        Table(text, "Датчики", ["Тег", "Величина", "Значение", "Единица"],
-            r.Sensors.Select(sensor => new[] { sensor.Tag }.Concat(Describe(sensor)).ToArray()));
+        Table(text, "Точки данных", ["Id", "Имя", "Величина", "Значение", "Единица"],
+            r.DataPoints.Select(point => (string[])[$"{point.Id}", point.Name ?? "", .. Describe(point)]));
 
         if (r.Notes.Count > 0)
         {
@@ -63,21 +63,21 @@ public static class SteadyReport
         Guard.IsNotNull(r);
         return JsonSerializer.Serialize(new
         {
-            Version = 1, r.Regime, r.AtmosphericPressure, r.Nodes, r.Pipes, r.Equipment, r.Sensors, r.Notes
+            Version = 1, r.Regime, r.AtmosphericPressure, r.Nodes, r.Pipes, r.Equipment, r.DataPoints, r.Notes
         }, ReportJson.Options);
     }
 
-    private static string[] Describe(SensorValue sensor) => sensor.Quantity switch
+    private static string[] Describe(DataPointValue point) => point.Quantity switch
     {
-        SensorQuantity.GaugePressure => ["давление избыточное", Number(sensor.Value / 1e6, 3), "МПа"],
-        SensorQuantity.AbsolutePressure => ["давление абсолютное", Number(sensor.Value / 1e6, 3), "МПа"],
-        SensorQuantity.MassFlowRate => ["массовый расход", TonnesPerHour(sensor.Value), "т/ч"],
-        SensorQuantity.WorkingVolumeFlowRate => ["объёмный расход рабочий", Number(sensor.Value * 3600, 1), "м³/ч"],
-        SensorQuantity.StandardVolumeFlowRate => ["объёмный расход приведённый", Number(sensor.Value * 3600, 1), "м³/ч"],
-        SensorQuantity.Temperature => ["температура", Number(sensor.Value - 273.15, 1), "°C"],
-        SensorQuantity.Density => ["плотность", Number(sensor.Value, 1), "кг/м³"],
-        SensorQuantity.KinematicViscosity => ["вязкость", Number(sensor.Value * 1e6, 2), "сСт"],
-        _ => throw new ArgumentOutOfRangeException(nameof(sensor))
+        DataPointQuantity.GaugePressure => ["давление избыточное", Number(point.Value / 1e6, 3), "МПа"],
+        DataPointQuantity.AbsolutePressure => ["давление абсолютное", Number(point.Value / 1e6, 3), "МПа"],
+        DataPointQuantity.MassFlowRate => ["массовый расход", TonnesPerHour(point.Value), "т/ч"],
+        DataPointQuantity.WorkingVolumeFlowRate => ["объёмный расход рабочий", Number(point.Value * 3600, 1), "м³/ч"],
+        DataPointQuantity.StandardVolumeFlowRate => ["объёмный расход приведённый", Number(point.Value * 3600, 1), "м³/ч"],
+        DataPointQuantity.Temperature => ["температура", Number(point.Value - 273.15, 1), "°C"],
+        DataPointQuantity.Density => ["плотность", Number(point.Value, 1), "кг/м³"],
+        DataPointQuantity.KinematicViscosity => ["вязкость", Number(point.Value * 1e6, 2), "сСт"],
+        _ => throw new ArgumentOutOfRangeException(nameof(point))
     };
 
     private static void Table(StringBuilder text, string title, string[] header, IEnumerable<string[]> rows)

@@ -6,7 +6,6 @@ using HydroNet.Network;
 using HydroNet.Projects.Description;
 using HydroNet.Projects.Steady;
 using HydroNet.Projects.Tests.Files;
-using HydroNet.Projects.Tests.Network;
 using HydroNet.Solvers.Hydraulic;
 using HydroNet.Solvers.Initialization;
 using HydroNet.Solvers.Transport;
@@ -23,7 +22,7 @@ public class SteadyCalculationTests
     public void MatchesPoiseuille()
     {
         // Laminar flow, Re = 150: dp = 128 * mu * L * Q / (pi * d^4).
-        var result = SteadyCalculation.Run(SinglePipe(), "базовый");
+        var result = SteadyCalculation.Run(SinglePipe(), "base");
         var expected = 128 * (850 * 1e-4) * 100 * (1 / 850.0) / (Math.PI * Math.Pow(0.1, 4)); // 4074.4 Pa
         Assert.That(result.Pipes[0].InletPressure - result.Pipes[0].OutletPressure, Is.EqualTo(expected).Within(0.1).Percent);
         Assert.That(result.Pipes[0].MassFlowRate, Is.EqualTo(1).Within(1e-6));
@@ -43,30 +42,27 @@ public class SteadyCalculationTests
         graph.AddNode(new JunctionModel(2));
         graph.AddNode(new JunctionModel(3));
         graph.AddNode(ConsumerModel.FromMassFlowRate(4, massFlow));
-        graph.AddArc(new PumpModel(5, [250, 0, -4e-6]), 1, 2);
+        graph.AddArc(new PumpModel(5, [250, 0, -4e-6]), 1, 2); // m3/h, while the description uses m3/s
         graph.AddArc(new PipeModel(6, new PipeGeometry(40_000, 1, 1e-4, 500, [new(0, 0), new(40_000, 100)])), 2, 3);
         graph.AddArc(new PipeModel(7, new PipeGeometry(60_000, 1, 1e-4, 500,
             [new(0, 100), new(20_000, 150), new(60_000, 0)])), 3, 4);
         new StaticSolver(new GraphInitializer(properties), new HydraulicSolver(), new TransportSolver(properties)).Solve(graph);
 
-        foreach (var (name, id) in new[] { (Inlet, 1), (Discharge, 2), (End, 4) })
-            Assert.That(Node(result, name).Pressure, Is.EqualTo(graph.GetNode(id).Model!.CalcFlow.Pressure).Within(1), name);
-        Assert.That(result.Sensors.Single().Value + 101_325, Is.EqualTo(graph.GetNode(3).Model!.CalcFlow.Pressure).Within(1));
+        foreach (var id in new[] { Inlet, Discharge, Middle, End })
+            Assert.That(Node(result, id).Pressure, Is.EqualTo(graph.GetNode(id).Model!.CalcFlow.Pressure).Within(1), $"{id}");
+        Assert.That(result.DataPoints.Single().Value + 101_325, Is.EqualTo(Node(result, Middle).Pressure).Within(1e-6));
     }
 
     [Test]
     public void FilesGiveSameResultAsCode()
     {
         // The example has more profile points and a heat capacity.
-        var description = StationDescription();
-        var pipe = description.Pipes[0] with
-        {
-            Profile = [new(0, 100), new(20_000, 130), new(40_000, 180), new(60_000, 250), new(80_000, 160), new(100_000, 100)]
-        };
-        var oil = description.Oils[0] with { HeatCapacity = 2000 };
-        var code = SteadyCalculation.Run(new PipelineProject(description with { Pipes = [pipe], Oils = [oil] }, [WinterRegime()]), Winter);
+        var description = StationDescription().WithProfile(
+            new(0, 100), new(20_000, 130), new(40_000, 180), new(60_000, 250), new(80_000, 160), new(100_000, 100));
+        description = description with { Oils = [description.Oils[0] with { HeatCapacity = 2000 }] };
+        var code = Run(description, WinterRegime());
         var files = SteadyCalculation.Run(PipelineProject.Load(ProjectFolder.ExamplePath), Winter);
-        Assert.That(files.Nodes.Select(node => node.Name), Is.EqualTo(code.Nodes.Select(node => node.Name)));
+        Assert.That(files.Nodes.Select(node => (node.Id, node.Name)), Is.EqualTo(code.Nodes.Select(node => (node.Id, node.Name))));
         Assert.That(files.Nodes.Select(node => node.Pressure), Is.EqualTo(code.Nodes.Select(node => node.Pressure)).Within(1e-3));
     }
 
@@ -92,26 +88,26 @@ public class SteadyCalculationTests
     {
         // Two equal mass flows of 850 and 900 kg/m3 meet: the mixture has the mean specific volume.
         var viscosity = new ViscosityData.Constant(1e-5);
-        PipeDescription Branch(string name, string from, string to) => new(name, from, to, 0.5, 0, [new(0, 0), new(1000, 0)]);
-        var description = new PipelineDescription(["А", "Б", "В", "Г"],
-            [Branch("1", "А", "В"), Branch("2", "Б", "В"), Branch("3", "В", "Г")], [],
-            [new("Л", 850, viscosity, 260), new("Т", 900, viscosity, 260)], []);
-        var regime = new OperatingRegime("смесь", new Dictionary<string, BoundaryCondition>
+        var description = new PipelineDescription(
+            [new(1, NodeType.Supply), new(2, NodeType.Supply), new(3), new(4, NodeType.Offtake)],
+            [new(1, 1, 3, 0.5, 0, 1), new(2, 2, 3, 0.5, 0, 1), new(3, 3, 4, 0.5, 0, 1)], [],
+            [new(1, [new(0, 0), new(1000, 0)])], [new(1, 850, viscosity, 260), new(2, 900, viscosity, 260)], []);
+        var regime = new OperatingRegime("mix", new Dictionary<long, BoundaryCondition>
         {
-            ["А"] = new(BoundaryQuantity.MassFlowRate, 50, new("Л", 293.15)),
-            ["Б"] = new(BoundaryQuantity.AbsolutePressure, 1e6, new("Т", 293.15)),
-            ["Г"] = new(BoundaryQuantity.StandardVolumeFlowRate, 0.1)
-        }, new Dictionary<string, double>());
-        var result = SteadyCalculation.Run(new PipelineProject(description, [regime]), "смесь");
+            [1] = new(BoundaryQuantity.MassFlowRate, 50, new(1, 293.15)),
+            [2] = new(BoundaryQuantity.AbsolutePressure, 1e6, new(2, 293.15)),
+            [4] = new(BoundaryQuantity.StandardVolumeFlowRate, 0.1)
+        }, new Dictionary<long, double>());
         // 50/850 + (m - 50)/900 = 0.1
-        Assert.That(-Node(result, "Г").ExternalMassFlowRate, Is.EqualTo(50 + 900 * (0.1 - 50 / 850.0)).Within(1e-6).Percent);
+        Assert.That(-Node(Run(description, regime), 4).ExternalMassFlowRate,
+            Is.EqualTo(50 + 900 * (0.1 - 50 / 850.0)).Within(1e-6).Percent);
     }
 
     [Test]
     public void SupplyByVolumeUsesItsOwnDensity()
     {
         var regime = WinterRegime()
-            .With(Inlet, new(BoundaryQuantity.WorkingVolumeFlowRate, Offtake, new("Лёгкая", 293.15)))
+            .With(Inlet, new(BoundaryQuantity.WorkingVolumeFlowRate, Offtake, new(Light, 293.15)))
             .With(End, new(BoundaryQuantity.AbsolutePressure, 3e6));
         var node = Node(Run(StationDescription(), regime), Inlet);
         Assert.That(node.ExternalMassFlowRate / (850 * (1 + (node.Pressure - 101_325) / 1.5e9)),
@@ -129,75 +125,65 @@ public class SteadyCalculationTests
     [TestCase(500_000)]
     public void FindsPressureMinimumAtSummit(double offset)
     {
-        var description = StationDescription();
-        var pipe = description.Pipes[0];
-        var shifted = pipe with { Profile = [.. pipe.Profile.Select(p => new ElevationPoint(p.Coordinate + offset, p.Height))] };
-        var sensor = description.Sensors[0] with { Location = new SensorLocation.OnPipe(Pipe, offset + 40_000) };
-        var state = Run(description with { Pipes = [shifted], Sensors = [sensor] }, WinterRegime()).Pipes.Single();
-        Assert.That(state.MinPressurePosition, Is.EqualTo(offset + 60_000).Within(500));
-        Assert.That(state.MinPressure, Is.LessThan(state.OutletPressure).And.LessThan(state.InletPressure).And.GreaterThan(0));
+        var description = StationDescription().WithProfile(new(offset, 0), new(offset + 60_000, 150), new(offset + 100_000, 0));
+        var pipes = Run(description with
+        {
+            Pipes = [.. description.Pipes.Select(pipe => pipe with { Start = pipe.Start + offset, End = pipe.End + offset })]
+        }, WinterRegime()).Pipes;
+        Assert.That(pipes[0].MinPressurePosition, Is.EqualTo(offset + 40_000).Within(1e-6));
+        Assert.That(pipes[1].MinPressurePosition, Is.EqualTo(offset + 60_000).Within(1e-6));
+        Assert.That(pipes[1].MinPressure, Is.LessThan(pipes[1].OutletPressure).And.LessThan(pipes[1].InletPressure).And.GreaterThan(0));
     }
 
     [Test]
-    public void SensorShowsGaugePressure()
+    public void DataPointsShowAllQuantities()
     {
-        var gauge = StationDescription().Sensors[0];
-        var absolute = gauge with { Tag = "PT-2", Quantity = SensorQuantity.AbsolutePressure };
-        var sensors = Run(StationDescription() with { Sensors = [gauge, absolute] }, WinterRegime()).Sensors;
-        Assert.That(sensors.Select(sensor => sensor.Tag), Is.EqualTo(new[] { "PT-1", "PT-2" }));
-        Assert.That(sensors[1].Value - sensors[0].Value, Is.EqualTo(101_325).Within(1e-6));
-    }
-
-    [Test]
-    public void SensorsShowAllQuantities()
-    {
-        SensorDescription Sensor(string tag, SensorLocation place, SensorQuantity quantity, string unit) =>
-            new(tag, place, quantity, unit, 0.01, true);
-        var middle = new SensorLocation.OnPipe(Pipe, 40_000);
+        DataPointDescription AtNode(long id, DataPointQuantity quantity) =>
+            new(id, new DataPointLocation.AtNode(Middle), quantity, 0.01, true);
+        DataPointDescription OnArc(long id, long arc, DataPointQuantity quantity) =>
+            new(id, new DataPointLocation.OnArc(arc), quantity, 0.01, true);
         var result = Run(StationDescription() with
         {
-            Sensors =
+            DataPoints =
             [
-                Sensor("G", middle, SensorQuantity.MassFlowRate, "т/ч"),
-                Sensor("Gend", new SensorLocation.OnPipe(Pipe, 100_000), SensorQuantity.MassFlowRate, "т/ч"),
-                Sensor("Gin", new SensorLocation.AtNode(Inlet), SensorQuantity.MassFlowRate, "т/ч"),
-                Sensor("Gout", new SensorLocation.AtNode(Discharge), SensorQuantity.MassFlowRate, "т/ч"),
-                Sensor("Q", new SensorLocation.AtNode(End), SensorQuantity.WorkingVolumeFlowRate, "м³/ч"),
-                Sensor("Q20", middle, SensorQuantity.StandardVolumeFlowRate, "м³/ч"),
-                Sensor("T", middle, SensorQuantity.Temperature, "°C"),
-                Sensor("D", middle, SensorQuantity.Density, "кг/м³"),
-                Sensor("V", middle, SensorQuantity.KinematicViscosity, "сСт")
+                AtNode(1, DataPointQuantity.GaugePressure), AtNode(2, DataPointQuantity.AbsolutePressure),
+                AtNode(3, DataPointQuantity.Temperature), AtNode(4, DataPointQuantity.Density),
+                AtNode(5, DataPointQuantity.KinematicViscosity), OnArc(6, Pump, DataPointQuantity.MassFlowRate),
+                OnArc(7, SecondPipe, DataPointQuantity.StandardVolumeFlowRate),
+                OnArc(8, SecondPipe, DataPointQuantity.WorkingVolumeFlowRate)
             ]
         }, WinterRegime());
-        var values = result.Sensors.ToDictionary(sensor => sensor.Tag, sensor => sensor.Value);
-        var mass = -Node(result, End).ExternalMassFlowRate;
-        foreach (var tag in new[] { "G", "Gend", "Gin", "Gout" })
-            Assert.That(values[tag], Is.EqualTo(mass).Within(1e-6), tag);
-        Assert.That(values["Q"], Is.EqualTo(Offtake).Within(1e-4).Percent);
-        Assert.That(values["Q20"], Is.EqualTo(mass / 850).Within(1e-9));
-        Assert.That(values["T"], Is.EqualTo(293.15).Within(1e-6));
-        Assert.That(values["D"], Is.InRange(850, 860));
-        Assert.That(values["V"], Is.EqualTo(12e-6).Within(0.01).Percent);
+        var values = result.DataPoints.ToDictionary(point => point.Id, point => point.Value);
+        var (middle, mass) = (Node(result, Middle), -Node(result, End).ExternalMassFlowRate);
+        Assert.That(values[1], Is.EqualTo(middle.Pressure - 101_325).Within(1e-6));
+        Assert.That(values[2], Is.EqualTo(middle.Pressure));
+        Assert.That(values[3], Is.EqualTo(293.15).Within(1e-6));
+        Assert.That(values[4], Is.EqualTo(850 * (1 + (middle.Pressure - 101_325) / 1.5e9)).Within(1e-3).Percent);
+        Assert.That(values[5], Is.EqualTo(12e-6).Within(0.01).Percent);
+        Assert.That(values[6], Is.EqualTo(mass).Within(1e-6));
+        Assert.That(values[7], Is.EqualTo(mass / 850).Within(1e-9));
+        Assert.That(values[8], Is.EqualTo(mass / values[4]).Within(1e-3).Percent);
     }
 
+
     [Test]
-    public void PipeSensorKeepsDirectionOfReversedFlow()
+    public void FlowAgainstArcIsNegative()
     {
-        var description = StationDescription();
-        var reversed = description.Pipes[0] with { From = End, To = Discharge, Profile = [new(0, 0), new(100_000, 0)] };
-        var sensor = description.Sensors[0] with { Quantity = SensorQuantity.MassFlowRate, Unit = "т/ч" };
-        var result = Run(description with { Pipes = [reversed], Sensors = [sensor] }, WinterRegime());
-        Assert.That(result.Sensors[0].Value, Is.EqualTo(Node(result, End).ExternalMassFlowRate).Within(1e-6).And.LessThan(0));
+        var description = StationDescription().WithProfile(new(0, 0), new(100_000, 0));
+        var reversed = description.Pipes[1] with { From = End, To = Middle };
+        var point = new DataPointDescription(2, new DataPointLocation.OnArc(SecondPipe), DataPointQuantity.MassFlowRate, 1, false);
+        var result = Run(description with { Pipes = [description.Pipes[0], reversed], DataPoints = [point] }, WinterRegime());
+        Assert.That(result.DataPoints[0].Value, Is.EqualTo(Node(result, End).ExternalMassFlowRate).Within(1e-6).And.LessThan(0));
     }
 
     [Test]
     public void ResultDoesNotDependOnOrder()
     {
         var first = Run(StationDescription(), WinterRegime());
-        var second = Run(PipelineNetworkTests.Reversed(StationDescription()), WinterRegime());
+        var second = Run(StationDescription().Reversed(), WinterRegime());
         Assert.That(second.Nodes, Is.EqualTo(first.Nodes));
         Assert.That(second.Pipes, Is.EqualTo(first.Pipes));
-        Assert.That(second.Sensors, Is.EqualTo(first.Sensors));
+        Assert.That(second.DataPoints, Is.EqualTo(first.DataPoints));
     }
 
     [Test]
@@ -205,7 +191,7 @@ public class SteadyCalculationTests
     {
         var error = Assert.Throws<SteadyCalculationException>(() =>
             Run(StationDescription(), WinterRegime().WithPosition(Pump, 0)))!;
-        Assert.That(error.Message, Does.Contain($"«{End}»").Or.Contain($"«{Discharge}»"));
+        Assert.That(error.Message, Does.Contain("4 «PS2 in»").Or.Contain("2 «PS1 out»"));
         Assert.That(error.InnerException, Is.Not.Null);
     }
 
@@ -213,11 +199,8 @@ public class SteadyCalculationTests
     public void ReportsStoppedPumpBetweenGivenPressures()
     {
         var regime = WinterRegime().With(End, new(BoundaryQuantity.AbsolutePressure, 1e6)).WithPosition(Pump, 0);
-        var description = StationDescription();
-        var flat = description.Pipes[0] with { Profile = [new(0, 0), new(100_000, 0)] };
-        var result = Run(description with { Pipes = [flat] }, regime);
-        var pump = result.Equipment.Single();
-        Assert.That((pump.Name, pump.IsClosed), Is.EqualTo((Pump, true)));
+        var pump = Run(StationDescription().WithProfile(new(0, 0), new(100_000, 0)), regime).Equipment.Single();
+        Assert.That((pump.Id, pump.Name, pump.IsClosed), Is.EqualTo((Pump, "MNA-1", true)));
         Assert.That(pump.MassFlowRate, Is.Zero);
         Assert.That(pump.PressureChange, Is.EqualTo(1e6 - 701_325).Within(1));
     }
@@ -225,46 +208,45 @@ public class SteadyCalculationTests
     [Test]
     public void TooHighSummitFailsWithNames()
     {
-        var description = StationDescription();
-        var high = description.Pipes[0] with { Profile = [new(0, 0), new(60_000, 600), new(100_000, 0)] };
-        var error = Assert.Throws<SteadyCalculationException>(() => Run(description with { Pipes = [high] }, WinterRegime()))!;
-        Assert.That(error.Message, Does.Contain("«НПС-1 – НПС-2"));
+        var error = Assert.Throws<SteadyCalculationException>(() =>
+            Run(StationDescription().WithProfile(new(0, 0), new(60_000, 600), new(100_000, 0)), WinterRegime()))!;
+        Assert.That(error.Message, Does.Contain("«"));
     }
 
     [Test]
     public void OfftakeFeedingNetworkFails()
     {
-        var description = StationDescription() with { Equipment = [new ResistanceDescription("Ф-1", Inlet, Discharge, 1, 1)] };
+        var description = StationDescription() with { Equipment = [new ResistanceDescription(Pump, Inlet, Discharge, 1, 1)] };
         var regime = WinterRegime().With(End, new(BoundaryQuantity.AbsolutePressure, 5e6));
         var error = Assert.Throws<SteadyCalculationException>(() => Run(description, regime))!;
-        Assert.That(error.Message, Does.Contain($"«{End}»").And.Contain("отбор"));
+        Assert.That(error.Message, Does.Contain("4 «PS2 in»").And.Contain("отбор"));
     }
 
     [Test]
     public void ReverseFlowThroughRunningPumpFails()
     {
-        var regime = WinterRegime().With(End, new(BoundaryQuantity.AbsolutePressure, 5e6, new("Лёгкая", 293.15)));
-        var error = Assert.Throws<SteadyCalculationException>(() => Run(StationDescription(), regime))!;
-        Assert.That(error.Message, Does.Contain($"«{Pump}»").And.Contain("обратн"));
+        var regime = WinterRegime().With(End, new(BoundaryQuantity.AbsolutePressure, 5e6, new(Light, 293.15)));
+        var error = Assert.Throws<SteadyCalculationException>(() => Run(StationDescription().WithType(End, NodeType.Supply), regime))!;
+        Assert.That(error.Message, Does.Contain("101 «MNA-1»").And.Contain("обратн"));
     }
 
     [Test]
     public void NotesSupplyThatReceivesOil()
     {
-        var description = StationDescription() with { Equipment = [new ResistanceDescription("Ф-1", Inlet, Discharge, 1, 1)] };
-        var regime = WinterRegime().With(End, new(BoundaryQuantity.AbsolutePressure, 5e6, new("Лёгкая", 293.15)));
-        Assert.That(Run(description, regime).Notes, Has.Some.Contains($"«{Inlet}»"));
+        var description = StationDescription() with { Equipment = [new ResistanceDescription(Pump, Inlet, Discharge, 1, 1)] };
+        var regime = WinterRegime().With(End, new(BoundaryQuantity.AbsolutePressure, 5e6, new(Light, 293.15)));
+        Assert.That(Run(description.WithType(End, NodeType.Supply), regime).Notes, Has.Some.Contains("1 «PS1 in»"));
     }
 
     [Test]
     public void FindsSummitBetweenGridPoints()
     {
-        var pipe = StationDescription().Pipes[0] with
+        var description = StationDescription()
+            .WithProfile(new(0, 0), new(60_000, 150), new(60_200, 200), new(60_400, 150), new(100_000, 0));
+        PipeState Calculate(double step) => Run(description with
         {
-            Profile = [new(0, 0), new(60_000, 150), new(60_200, 200), new(60_400, 150), new(100_000, 0)]
-        };
-        PipeState Calculate(double step) =>
-            Run(StationDescription() with { Pipes = [pipe with { GridStep = step }] }, WinterRegime()).Pipes.Single();
+            Pipes = [.. description.Pipes.Select(pipe => pipe with { GridStep = step })]
+        }, WinterRegime()).Pipes[1];
         var (coarse, fine) = (Calculate(500), Calculate(100));
         Assert.That(coarse.MinPressurePosition, Is.EqualTo(60_200).Within(1e-6));
         Assert.That(coarse.MinPressure, Is.EqualTo(fine.MinPressure).Within(100));
@@ -273,13 +255,9 @@ public class SteadyCalculationTests
     [Test]
     public void TooHighSummitBetweenGridPointsFails()
     {
-        var pipe = StationDescription().Pipes[0] with
-        {
-            Profile = [new(0, 0), new(60_000, 150), new(60_200, 320), new(60_400, 150), new(100_000, 0)]
-        };
-        var error = Assert.Throws<SteadyCalculationException>(() =>
-            Run(StationDescription() with { Pipes = [pipe] }, WinterRegime()))!;
-        Assert.That(error.Message, Does.Contain($"«{Pipe}»").And.Contain("60.2"));
+        var error = Assert.Throws<SteadyCalculationException>(() => Run(StationDescription()
+            .WithProfile(new(0, 0), new(60_000, 150), new(60_200, 320), new(60_400, 150), new(100_000, 0)), WinterRegime()))!;
+        Assert.That(error.Message, Does.Contain("103 «KM40-PS2»").And.Contain("60.2"));
     }
 
     [Test]
@@ -288,22 +266,22 @@ public class SteadyCalculationTests
         var description = StationDescription();
         description = description with
         {
-            Nodes = [.. description.Nodes, "тупик"],
-            Equipment = [.. description.Equipment, new ValveDescription("З-1", End, "тупик", 0.5)]
+            Nodes = [.. description.Nodes, new(5)],
+            Equipment = [.. description.Equipment, new ValveDescription(7, End, 5, 0.5)]
         };
         try
         {
-            Assert.That(Run(description, WinterRegime().WithPosition("З-1", 0)).Nodes, Has.Count.EqualTo(4));
+            Assert.That(Run(description, WinterRegime().WithPosition(7, 0)).Nodes, Has.Count.EqualTo(5));
         }
         catch (SteadyCalculationException error)
         {
-            Assert.That(error.Message, Does.Contain("«тупик»"));
+            Assert.That(error.Message, Does.Contain("5"));
         }
     }
 
     [Test]
     public void UnknownRegimeIsArgumentError() =>
-        Assert.Throws<ArgumentException>(() => SteadyCalculation.Run(Station(), "летний"));
+        Assert.Throws<ArgumentException>(() => SteadyCalculation.Run(Station(), "summer"));
 
     [Test]
     public void HonoursCancellation() => Assert.Throws<OperationCanceledException>(() =>
@@ -316,13 +294,17 @@ public class SteadyCalculationTests
     [Test]
     public void NotesProjectWarnings()
     {
-        using var folder = new ProjectFolder(files => files["присадки.yaml"] = "М: {}");
+        using var folder = new ProjectFolder(files => files["additives.json"] = "{}");
         Assert.That(SteadyCalculation.Run(PipelineProject.Load(folder.Path), Winter).Notes,
-            Has.Some.Contains("присадка в расчёте не учтена"));
+            Has.Some.Contains("additives.json"));
     }
+
+    [Test]
+    public void NotesMissingAdditives() =>
+        Assert.That(SteadyCalculation.Run(Station(), Winter).Notes, Has.Some.Contains("присадка не учтена"));
 
     private static SteadyResult Run(PipelineDescription description, OperatingRegime regime) =>
         SteadyCalculation.Run(new PipelineProject(description, [regime]), regime.Name);
 
-    private static NodeState Node(SteadyResult result, string name) => result.Nodes.Single(node => node.Name == name);
+    private static NodeState Node(SteadyResult result, long id) => result.Nodes.Single(node => node.Id == id);
 }
