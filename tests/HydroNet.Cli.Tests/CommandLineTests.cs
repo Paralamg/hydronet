@@ -117,6 +117,14 @@ public class CommandLineTests
         Assert.That(_error.ToString(), Does.Contain("прерван"));
     }
 
+    [Test]
+    public void CheckCancelledReturnsTwo()
+    {
+        Assert.That(CommandLine.Run(["check", Folder.Path], _output, _error, new CancellationToken(true)), Is.EqualTo(2));
+        Assert.That(_error.ToString(), Does.Contain("прерван"));
+        Assert.That(Directory.Exists(Reports), Is.False);
+    }
+
     [TestCase]
     [TestCase("calibrate", "папка")]
     [TestCase("check")]

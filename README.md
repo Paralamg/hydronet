@@ -66,7 +66,7 @@ dotnet run --project src/HydroNet.Cli -- check examples/section
 dotnet run --project src/HydroNet.Cli -- steady examples/section --regime winter
 ```
 
-The exit code is 0 on success, 1 on a data error and 2 when the calculation fails. The file format and [the same calculation from C#](#то-же-из-c) are described in the [Russian section](#описание-трубопровода-файлами).
+The exit code is 0 on success, 1 on a data error and 2 when the calculation fails or the command is interrupted. The file format and [the same calculation from C#](#то-же-из-c) are described in the [Russian section](#описание-трубопровода-файлами).
 
 ### Transient oil batches
 
@@ -268,7 +268,7 @@ dotnet run --project src/HydroNet.Cli -- check examples/section
 dotnet run --project src/HydroNet.Cli -- steady examples/section --regime winter
 ```
 
-`check` проверяет файлы в два этапа: сначала запись и обязательные поля, затем связи и физический смысл. `steady` рассчитывает режим и значения в точках данных. Обе команды пишут отчёты Markdown и JSON в папку `reports` проекта, другую папку задаёт ключ `--report`. Код завершения: 0 — успех, 1 — ошибка данных, 2 — расчёт не выполнен.
+`check` проверяет файлы в два этапа: сначала запись и обязательные поля, затем связи и физический смысл. `steady` рассчитывает режим и значения в точках данных. Обе команды пишут отчёты Markdown и JSON в папку `reports` проекта, другую папку задаёт ключ `--report`. Код завершения: 0 — успех, 1 — ошибка данных, 2 — расчёт не выполнен или команда прервана.
 
 **Единицы.** Все величины в СИ, единицы в файлах не пишутся: м, Па, К, кг/с, м³/с, кг/м³, м²/с, Дж/(кг·К), доли вместо процентов. Давления абсолютные, кроме точек данных `gauge_pressure`. О неправдоподобных значениях `check` предупреждает: так видны, например, миллиметры вместо метров.
 

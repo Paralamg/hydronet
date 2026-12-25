@@ -12,18 +12,21 @@ internal sealed class ProjectReader
     private static readonly byte[] ByteOrderMark = [0xEF, 0xBB, 0xBF];
 
     private readonly string _directory;
+    private readonly CancellationToken _token;
     private readonly List<ProjectIssue> _issues = [];
     private bool _hasErrors;
 
     // Place of the object being read.
     private string _file = "", _object = "";
 
-    private ProjectReader(string directory) => _directory = directory;
+    private ProjectReader(string directory, CancellationToken token) => (_directory, _token) = (directory, token);
 
-    public static ProjectCheckResult Read(string directory) => new ProjectReader(directory).Read();
+    public static ProjectCheckResult Read(string directory, CancellationToken token) =>
+        new ProjectReader(directory, token).Read();
 
     private ProjectCheckResult Read()
     {
+        _token.ThrowIfCancellationRequested();
         if (!Directory.Exists(_directory))
             return new ProjectCheckResult(null, [new(IssueSeverity.Error, $"папка проекта «{_directory}» не найдена")]);
 
@@ -50,6 +53,7 @@ internal sealed class ProjectReader
         if (_hasErrors)
             return new ProjectCheckResult(null, _issues);
 
+        _token.ThrowIfCancellationRequested();
         var description = new PipelineDescription(nodes, pipes, equipment, profiles, oils, points,
             models!.AtmosphericPressure ?? 101325);
         _issues.AddRange(DescriptionValidator.ValidateFiles(description, regimes));
@@ -81,25 +85,31 @@ internal sealed class ProjectReader
 
     private T? Parse<T>(string file) where T : Document
     {
+        _token.ThrowIfCancellationRequested();
         At(file, "");
+        ReadOnlySpan<byte> bytes = [];
         try
         {
-            ReadOnlySpan<byte> bytes = File.ReadAllBytes(Path.Combine(_directory, file));
+            bytes = File.ReadAllBytes(Path.Combine(_directory, file));
             if (bytes.StartsWith(ByteOrderMark))
                 bytes = bytes[ByteOrderMark.Length..];
             if (JsonSerializer.Deserialize<T>(bytes, ProjectJson.Options) is not { } document)
                 Fail("файл пуст");
             else if (Need(document.Version, "version") != Document.CurrentVersion)
             {
-                if (document.Version is not null)
-                    Fail($"version {document.Version} не поддерживается, требуется {Document.CurrentVersion}");
+                if (document.Version is { } version)
+                    FailVersion(version);
             }
             else
                 return document;
         }
         catch (JsonException error)
         {
-            Fail(Explain(error), (int?)error.LineNumber + 1);
+            // Another version may have other fields, so an unknown field would be a misleading reason.
+            if (FindVersion(bytes) is { } version and not Document.CurrentVersion)
+                FailVersion(version);
+            else
+                Fail(Explain(error), (int?)error.LineNumber + 1);
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -108,6 +118,34 @@ internal sealed class ProjectReader
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Fail($"файл не читается: {error.Message}");
+        }
+
+        return null;
+    }
+
+    private void FailVersion(int version) =>
+        Fail($"version {version} не поддерживается, требуется {Document.CurrentVersion}");
+
+    /// <summary>Finds the version in a file that does not match the format.</summary>
+    private static int? FindVersion(ReadOnlySpan<byte> json)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(json);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                return null;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var isVersion = reader.ValueTextEquals("version"u8);
+                reader.Read();
+                if (isVersion)
+                    return reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var version) ? version : null;
+                reader.Skip();
+            }
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            // Broken before the version: the original error is the best explanation.
         }
 
         return null;

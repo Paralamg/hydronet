@@ -15,15 +15,15 @@ public static class CommandLine
         hydronet steady <папка> --regime <имя> [--report <папка>]    стационарный расчёт
 
         Отчёты по умолчанию пишутся в <папка>/reports.
-        Код завершения: 0 — успех, 1 — ошибка данных, 2 — расчёт не выполнен.
+        Код завершения: 0 — успех, 1 — ошибка данных, 2 — расчёт не выполнен или команда прервана.
         """;
 
     /// <summary>Выполняет команду.</summary>
     /// <param name="args">Аргументы командной строки без имени программы.</param>
     /// <param name="output">Вывод результата.</param>
     /// <param name="error">Вывод ошибок.</param>
-    /// <param name="token">Токен отмены расчёта.</param>
-    /// <returns>0 — успех, 1 — ошибка данных или ключей, 2 — расчёт не выполнен или прерван.</returns>
+    /// <param name="token">Токен отмены.</param>
+    /// <returns>0 — успех, 1 — ошибка данных или ключей, 2 — расчёт не выполнен или команда прервана.</returns>
     public static int Run(string[] args, TextWriter output, TextWriter error, CancellationToken token)
     {
         if (args is ["--help" or "-h"])
@@ -44,18 +44,18 @@ public static class CommandLine
         {
             return arguments.Regime is { } regime
                 ? Steady(arguments, regime, output, error, token)
-                : Check(arguments, output, error);
+                : Check(arguments, output, error, token);
         }
         catch (OperationCanceledException)
         {
-            error.WriteLine("Расчёт прерван.");
+            error.WriteLine("Выполнение прервано.");
             return CalculationFailed;
         }
     }
 
-    private static int Check(Arguments arguments, TextWriter output, TextWriter error)
+    private static int Check(Arguments arguments, TextWriter output, TextWriter error, CancellationToken token)
     {
-        var result = PipelineProject.Check(arguments.Project);
+        var result = PipelineProject.Check(arguments.Project, token);
         foreach (var issue in result.Issues)
             output.WriteLine(issue);
         output.WriteLine(CheckReport.Summary(result));
@@ -71,7 +71,7 @@ public static class CommandLine
         SteadyResult result;
         try
         {
-            result = SteadyCalculation.Run(PipelineProject.Load(arguments.Project), regime, token: token);
+            result = SteadyCalculation.Run(PipelineProject.Load(arguments.Project, token), regime, token: token);
         }
         catch (Exception failure) when (failure is ProjectException or ArgumentException)
         {

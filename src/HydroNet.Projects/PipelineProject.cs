@@ -35,23 +35,27 @@ public sealed class PipelineProject
 
     /// <summary>Читает и проверяет папку проекта.</summary>
     /// <param name="directory">Папка с файлами <c>topology.json</c>, <c>models.json</c> и другими.</param>
+    /// <param name="token">Токен отмены, проверяется между файлами.</param>
     /// <exception cref="ProjectException">В файлах есть ошибки или папка не читается; перечислены все ошибки сразу.</exception>
-    public static PipelineProject Load(string directory)
+    /// <exception cref="OperationCanceledException">Чтение отменено.</exception>
+    public static PipelineProject Load(string directory, CancellationToken token = default)
     {
-        var result = Check(directory);
+        var result = Check(directory, token);
         return result.Project ?? throw new ProjectException(result.Issues);
     }
 
     /// <summary>Читает и проверяет папку проекта, возвращая все замечания с файлами.</summary>
     /// <param name="directory">Папка с файлами <c>topology.json</c>, <c>models.json</c> и другими.</param>
+    /// <param name="token">Токен отмены, проверяется между файлами.</param>
     /// <remarks>
     /// Не бросает исключений из-за отсутствия или содержимого файлов. Физический смысл и связи проверяются, когда все файлы
     /// разобраны и обязательные поля заданы.
     /// </remarks>
-    public static ProjectCheckResult Check(string directory)
+    /// <exception cref="OperationCanceledException">Чтение отменено.</exception>
+    public static ProjectCheckResult Check(string directory, CancellationToken token = default)
     {
         Guard.IsNotNullOrWhiteSpace(directory);
-        return ProjectReader.Read(directory);
+        return ProjectReader.Read(directory, token);
     }
 
     /// <summary>Записывает проект в формате, который читает <see cref="Load"/>, без потери точности чисел.</summary>

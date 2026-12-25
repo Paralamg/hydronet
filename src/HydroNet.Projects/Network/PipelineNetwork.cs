@@ -9,6 +9,7 @@ using HydroNet.Models.Nodes;
 using HydroNet.Models.Pipes;
 using HydroNet.Network;
 using HydroNet.Projects.Description;
+using HydroNet.Projects.Steady;
 using HydroNet.Projects.Validation;
 
 namespace HydroNet.Projects.Network;
@@ -42,12 +43,15 @@ public sealed partial class PipelineNetwork
             .First(supply => supply is not null)!.Oil;
         foreach (var node in description.Nodes.OrderBy(node => node.Id))
             Graph.AddNode(regime.Boundaries.TryGetValue(node.Id, out var boundary)
-                ? CreateBoundary(node.Id, boundary, defaultOil)
+                ? Create(Label.Node(node.Id, node.Name), "давление или расход на границе",
+                    () => CreateBoundary(node.Id, boundary, defaultOil))
                 : new JunctionModel(node.Id));
 
         var profiles = description.Profiles.ToDictionary(profile => profile.Id, profile => profile.Points);
-        var arcs = description.Pipes.Select(pipe => (pipe.From, pipe.To, Model: CreatePipe(pipe, profiles[pipe.Profile])))
-            .Concat(description.Equipment.Select(equipment => (equipment.From, equipment.To, Model: CreateEquipment(equipment))));
+        var arcs = description.Pipes.Select(pipe => (pipe.From, pipe.To, Model: Create(Label.Arc(pipe.Id, pipe.Name),
+                "размеры или профиль", () => CreatePipe(pipe, profiles[pipe.Profile]))))
+            .Concat(description.Equipment.Select(equipment => (equipment.From, equipment.To, Model: Create(
+                Label.Arc(equipment.Id, equipment.Name), "размеры, характеристика или положение", () => CreateEquipment(equipment)))));
         foreach (var (from, to, model) in arcs.OrderBy(arc => arc.Model.Id))
             Graph.AddArc(model, from, to);
     }
@@ -60,6 +64,7 @@ public sealed partial class PipelineNetwork
     /// стационарный расчёт. Затраты пропорциональны размеру сети и сетки труб.
     /// </remarks>
     /// <exception cref="ArgumentException">Режима нет; в сообщении перечислены имеющиеся.</exception>
+    /// <exception cref="SteadyCalculationException">Величина описания слишком велика или мала для расчёта.</exception>
     public static PipelineNetwork Build(PipelineProject project, string regime)
     {
         Guard.IsNotNull(project);
@@ -100,6 +105,20 @@ public sealed partial class PipelineNetwork
                 ? Label.Numbered(id, names.GetValueOrDefault(id))
                 : number.Value);
     });
+
+    /// <summary>The validator only warns about implausible values, but the models may refuse extreme ones.</summary>
+    private T Create<T>(string label, string values, Func<T> create)
+    {
+        try
+        {
+            return create();
+        }
+        catch (ArgumentException error)
+        {
+            throw new SteadyCalculationException($"Режим «{Label.OneLine(Regime.Name)}» не рассчитан. " +
+                $"{label}: {values} вне пределов, допустимых для расчёта.", error);
+        }
+    }
 
     private NodeModel CreateBoundary(long id, BoundaryCondition boundary, long defaultOil)
     {

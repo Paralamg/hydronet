@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using CommunityToolkit.Diagnostics;
 using HydroNet.Projects.Description;
+using HydroNet.Projects.Validation;
 
 namespace HydroNet.Projects.Steady;
 
@@ -15,7 +16,7 @@ public static class SteadyReport
     {
         Guard.IsNotNull(r);
         var text = new StringBuilder();
-        text.Append($"# Стационарный режим «{r.Regime}»\n\n");
+        text.Append($"# Стационарный режим «{Label.OneLine(r.Regime)}»\n\n");
         text.Append($"Давления избыточные, атмосферное — {Number(r.AtmosphericPressure, 0)} Па. Знак расхода: подача в узел и " +
                     "течение от начала к концу положительны.\n");
 
@@ -93,7 +94,7 @@ public static class SteadyReport
     }
 
     private static void Row(StringBuilder text, string[] cells) =>
-        text.Append($"| {string.Join(" | ", cells.Select(cell => cell.Replace("|", "\\|")))} |\n");
+        text.Append($"| {string.Join(" | ", cells.Select(cell => Label.OneLine(cell).Replace("|", "\\|")))} |\n");
 
     private static string TonnesPerHour(double massFlowRate) => Number(massFlowRate * 3.6, 1);
 

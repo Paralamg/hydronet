@@ -373,6 +373,22 @@ public class ProjectReaderTests
     public void ArcWithoutIdIsReportedOnce() =>
         Assert.That(SingleError(Replace(Topology, "\"id\": 101,", "")).File, Is.EqualTo(Topology));
 
+    [TestCase("{ \"version\": 2, \"streams\": [] }")]
+    [TestCase("{ \"streams\": [{ \"version\": 1 }], \"version\": 2 }")]
+    public void NewerVersionIsNamedBeforeItsNewFields(string text)
+    {
+        var issue = SingleError(files => files[Topology] = text);
+        Assert.That((issue.File, issue.Message), Is.EqualTo((Topology, "version 2 не поддерживается, требуется 1")));
+    }
+
+    [Test]
+    public void HonoursCancellation()
+    {
+        var token = new CancellationToken(true);
+        Assert.Throws<OperationCanceledException>(() => PipelineProject.Check(ExamplePath, token));
+        Assert.Throws<OperationCanceledException>(() => PipelineProject.Load(ExamplePath, token));
+    }
+
     [Test]
     public void FailedSaveLeavesNothing()
     {

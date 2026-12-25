@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using HydroNet.Projects.Description;
 using HydroNet.Projects.Steady;
+using HydroNet.Projects.Validation;
 using NUnit.Framework;
 using static HydroNet.Projects.Tests.TestProjects;
 
@@ -44,6 +45,22 @@ public class SteadyReportTests
         Assert.That(text, Does.Contain(@"PS1\|in"));
         Assert.That(text, Does.Not.Contain("| -0"));
         Assert.That(SteadyReport.ToMarkdown(Result with { DataPoints = [] }), Does.Not.Contain("Точки данных"));
+    }
+
+    [TestCase("MNA\n1")]
+    [TestCase("MNA\r\n1")]
+    [TestCase("MNA\t1")]
+    public void MarkdownKeepsNamesOnOneLine(string name)
+    {
+        var text = SteadyReport.ToMarkdown(Result with { Regime = name, Equipment = [Result.Equipment[0] with { Name = name }] });
+        Assert.That(text, Does.Contain("| 101 | MNA 1 |").And.Contain("«MNA 1»"));
+
+        var description = StationDescription();
+        var check = CheckReport.ToMarkdown(new ProjectCheckResult(null, DescriptionValidator.Validate(description with
+        {
+            Equipment = [(PumpDescription)description.Equipment[0] with { Name = name, ImpellerReduction = 2 }]
+        }, [WinterRegime()])));
+        Assert.That(check, Does.Contain("дуга 101 «MNA 1»"));
     }
 
     [Test]

@@ -284,6 +284,15 @@ public class SteadyCalculationTests
         Assert.Throws<ArgumentException>(() => SteadyCalculation.Run(Station(), "summer"));
 
     [Test]
+    public void ExtremeFlowIsExplainedInRussian()
+    {
+        // The volume flow is finite, but the mass flow is not.
+        var regime = WinterRegime().With(End, new(BoundaryQuantity.WorkingVolumeFlowRate, 1e308));
+        var error = Assert.Throws<SteadyCalculationException>(() => Run(StationDescription(), regime))!;
+        Assert.That(error.Message, Does.Contain("winter").And.Contain("PS2 in").And.Contain("расход").And.Not.Contain("Parameter"));
+    }
+
+    [Test]
     public void HonoursCancellation() => Assert.Throws<OperationCanceledException>(() =>
         SteadyCalculation.Run(Station(), Winter, token: new CancellationToken(true)));
 
