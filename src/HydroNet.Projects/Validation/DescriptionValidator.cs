@@ -134,6 +134,9 @@ public static class DescriptionValidator
             else if (_oils.TryGetValue(supply.Oil, out var oil) && _soundOils.Contains(supply.Oil) &&
                      PropertiesError(oil, supply.Temperature) is { } reason)
                 Error($"{prefix}свойства нефти «{supply.Oil}» при температуре подачи не определены: {reason}", node, source);
+            else if (oil is not null && _soundOils.Contains(supply.Oil) && supply.Temperature <= oil.PourPoint)
+                Warn($"{prefix}температура подачи не выше температуры застывания нефти «{supply.Oil}», " +
+                     "расчёт трения для неё недостоверен", node, source);
             if (!_oils.ContainsKey(supply.Oil) && !gaps.HidesOil(supply.Oil))
                 Error($"{prefix}неизвестная нефть «{supply.Oil}»", node, source);
         }

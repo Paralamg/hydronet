@@ -116,6 +116,18 @@ public class DescriptionValidatorTests
     public void RejectsUnknownOil() => AssertError(Description, Inlet, "Тяжёлая",
         WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5, new("Тяжёлая", 293.15))));
 
+    [TestCase(263.15, 1)]
+    [TestCase(243.15, 1)]
+    [TestCase(264.15, 0)]
+    public void WarnsAboutSupplyBelowPourPoint(double temperature, int expected)
+    {
+        var issues = DescriptionValidator.Validate(Description, [WinterRegime()
+            .With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5, new("Лёгкая", temperature)))]);
+        Assert.That(issues.Count(issue => issue is { Severity: IssueSeverity.Warning, Object: Inlet } &&
+                                          issue.Message.Contains("застывания")), Is.EqualTo(expected));
+        Assert.That(issues, Has.Count.EqualTo(expected));
+    }
+
     [Test]
     public void RejectsInvalidBoundaryValue()
     {

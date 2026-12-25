@@ -20,6 +20,10 @@ public static partial class SteadyCalculation
 {
     private const double FlowAccuracy = 1e-8;
     private const int MaxRepeats = 20;
+    private const double Gravity = 9.81; // the value used by the pipe law
+
+    // Residual flows of the solver are far below this value.
+    private const double MinReverseFlow = 1e-3;
 
     /// <summary>Рассчитывает установившийся режим и показания датчиков.</summary>
     /// <param name="project">Проверенное описание трубопровода.</param>
@@ -30,6 +34,8 @@ public static partial class SteadyCalculation
     /// Массовый расход границы с объёмным расходом зависит от найденных давления и состава, поэтому сеть решается
     /// повторно, пока он меняется больше чем на 1e-8 своей величины, но не больше 20 раз. Для подачи берётся плотность
     /// подаваемой нефти, для отбора — плотность смеси в узле.
+    /// Режим, в котором узел отбора подаёт нефть в сеть или работающий насос пропускает её назад, считается
+    /// неосуществимым: состав такой нефти не задан, а обратного хода модель насоса не описывает.
     /// </remarks>
     /// <exception cref="ArgumentException">Режима нет в проекте.</exception>
     /// <exception cref="SteadyCalculationException">Режим неосуществим или расчёт не сошёлся.</exception>
@@ -50,8 +56,29 @@ public static partial class SteadyCalculation
                 AddNames(GuardMessage.Clean(error.Message), network), error);
         }
 
-        return CreateResult(project, network);
+        var result = CreateResult(project, network);
+        RejectImpossibleFlows(result, project.Description, network.Regime);
+        return result;
     }
+
+    private static void RejectImpossibleFlows(SteadyResult result, PipelineDescription description, OperatingRegime regime)
+    {
+        var problems = result.Nodes
+            .Where(node => node.ExternalMassFlowRate > MinReverseFlow && regime.Boundaries[node.Name].Supply is null)
+            .Select(node => $"узел «{node.Name}» задан как отбор, но при таком давлении подаёт в сеть " +
+                            $"{TonnesPerHour(node.ExternalMassFlowRate)} т/ч")
+            .Concat(result.Equipment
+                .Where(equipment => equipment.MassFlowRate < -MinReverseFlow &&
+                                    description.Equipment.Any(item => item is PumpDescription && item.Name == equipment.Name))
+                .Select(pump => $"через работающий насос «{pump.Name}» идёт обратный поток " +
+                                $"{TonnesPerHour(-pump.MassFlowRate)} т/ч"))
+            .ToArray();
+        if (problems.Length > 0)
+            throw new SteadyCalculationException($"Режим «{regime.Name}» неосуществим: {string.Join("; ", problems)}.");
+    }
+
+    private static string TonnesPerHour(double massFlowRate) =>
+        (massFlowRate * 3.6).ToString("0.###", CultureInfo.InvariantCulture);
 
     private static void Solve(PipelineNetwork network, StaticOptions? options, CancellationToken token)
     {
@@ -125,8 +152,16 @@ public static partial class SteadyCalculation
                 new SensorValue(sensor.Tag, sensor.Quantity,
                     Measure(sensor.Quantity, FlowAt(sensor, network), description.AtmosphericPressure)))],
             ["теплообмен с грунтом не учтён, температура вдоль труб не меняется",
-                .. project.Warnings.Select(warning => (warning with { File = null }).ToString())]);
+                .. ReceivingSupplies(network), .. project.Warnings.Select(warning => (warning with { File = null }).ToString())]);
     }
+
+    private static IEnumerable<string> ReceivingSupplies(PipelineNetwork network) =>
+        network.Regime.Boundaries
+            .Where(pair => pair.Value.Supply is not null)
+            .Select(pair => (Name: pair.Key, Flow: network.Graph.GetNode(network.NodeIds[pair.Key]).Model!.CalcFlow.MassFlowRate))
+            .Where(supply => supply.Flow < -MinReverseFlow)
+            .OrderBy(supply => supply.Name, StringComparer.Ordinal)
+            .Select(supply => $"узел «{supply.Name}» задан как подача, но принимает из сети {TonnesPerHour(-supply.Flow)} т/ч");
 
     private static PipeState PipeOf(PipeDescription pipe, PipelineNetwork network)
     {
@@ -134,17 +169,47 @@ public static partial class SteadyCalculation
         var (inlet, outlet) = (sections[0].InletFlow, sections[^1].OutletFlow);
         var (minPressure, minPosition) = (double.PositiveInfinity, 0.0);
         var start = pipe.Profile[0].Coordinate;
+        var next = 0;
         foreach (var section in sections)
         {
-            var (coordinates, pressures) = (section.ProfileCoordinates, section.Pressures);
+            var (coordinates, pressures, heights) = (section.ProfileCoordinates, section.Pressures, section.Heights);
             for (var i = 0; i < pressures.Count; i++)
-                if (pressures[i] < minPressure)
-                    (minPressure, minPosition) = (pressures[i], start + coordinates[i]);
+            {
+                Consider(pressures[i], start + coordinates[i]);
+                if (i + 1 == pressures.Count)
+                    break;
+
+                // The solver samples heights at grid points only. Between them the friction loss is linear, so the
+                // pressure at a skipped profile point follows from its height.
+                var (left, right) = (start + coordinates[i], start + coordinates[i + 1]);
+                while (next < pipe.Profile.Count && pipe.Profile[next].Coordinate <= left)
+                    next++;
+                for (; next < pipe.Profile.Count && pipe.Profile[next].Coordinate < right; next++)
+                {
+                    var (position, height) = pipe.Profile[next];
+                    var share = (position - left) / (right - left);
+                    var density = section.InletFlow.DensityAt((pressures[i] + pressures[i + 1]) / 2).Value;
+                    var gridHeight = heights[i] + share * (heights[i + 1] - heights[i]);
+                    Consider(pressures[i] + share * (pressures[i + 1] - pressures[i]) + density * Gravity * (gridHeight - height),
+                        position);
+                }
+            }
+
             start += coordinates[^1];
         }
 
+        if (minPressure <= 0)
+            throw new SteadyCalculationException($"Режим «{network.Regime.Name}» неосуществим: в трубе «{pipe.Name}» на километре " +
+                $"{(minPosition / 1000).ToString("0.###", CultureInfo.InvariantCulture)} абсолютное давление не больше нуля.");
+
         return new PipeState(pipe.Name, inlet.MassFlowRate, inlet.MassFlowRate / inlet.DensityAt(inlet.Pressure).Value,
             inlet.Pressure, outlet.Pressure, minPressure, minPosition);
+
+        void Consider(double pressure, double position)
+        {
+            if (pressure < minPressure)
+                (minPressure, minPosition) = (pressure, position);
+        }
     }
 
     /// <summary>State at a sensor: inside a pipe the oil and the signed flow of the pipe, at a node its mixture and throughput.</summary>

@@ -33,17 +33,25 @@ internal sealed class YamlSection(YamlMap map, string file, string? name, List<P
         var canonical = Canonical(key);
         if (_known.Add(canonical))
             _allowed.Add(key);
+        var line = map.Line;
         foreach (var (candidate, value) in map.Entries)
-            if (Canonical(candidate.Value) == canonical && value is not YamlText { Value: "" })
+        {
+            if (Canonical(candidate.Value) != canonical)
+                continue;
+            if (value is not YamlText { Value: "" })
                 return value;
+            line = candidate.Line;
+        }
+
         if (required)
-            Fail($"не задано «{key}»", map.Line);
+            Fail($"не задано «{key}»", line);
         return null;
     }
 
+    /// <summary>A key without a value is an unfinished entry, so a default must not replace it silently.</summary>
     public YamlText? Text(string key, bool required = true)
     {
-        switch (Item(key, required))
+        switch (Item(key, required || Has(key)))
         {
             case YamlText text:
                 return text;

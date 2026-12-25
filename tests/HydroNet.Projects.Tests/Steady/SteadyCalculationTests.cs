@@ -232,6 +232,57 @@ public class SteadyCalculationTests
     }
 
     [Test]
+    public void OfftakeFeedingNetworkFails()
+    {
+        var description = StationDescription() with { Equipment = [new ResistanceDescription("Ф-1", Inlet, Discharge, 1, 1)] };
+        var regime = WinterRegime().With(End, new(BoundaryQuantity.AbsolutePressure, 5e6));
+        var error = Assert.Throws<SteadyCalculationException>(() => Run(description, regime))!;
+        Assert.That(error.Message, Does.Contain($"«{End}»").And.Contain("отбор"));
+    }
+
+    [Test]
+    public void ReverseFlowThroughRunningPumpFails()
+    {
+        var regime = WinterRegime().With(End, new(BoundaryQuantity.AbsolutePressure, 5e6, new("Лёгкая", 293.15)));
+        var error = Assert.Throws<SteadyCalculationException>(() => Run(StationDescription(), regime))!;
+        Assert.That(error.Message, Does.Contain($"«{Pump}»").And.Contain("обратн"));
+    }
+
+    [Test]
+    public void NotesSupplyThatReceivesOil()
+    {
+        var description = StationDescription() with { Equipment = [new ResistanceDescription("Ф-1", Inlet, Discharge, 1, 1)] };
+        var regime = WinterRegime().With(End, new(BoundaryQuantity.AbsolutePressure, 5e6, new("Лёгкая", 293.15)));
+        Assert.That(Run(description, regime).Notes, Has.Some.Contains($"«{Inlet}»"));
+    }
+
+    [Test]
+    public void FindsSummitBetweenGridPoints()
+    {
+        var pipe = StationDescription().Pipes[0] with
+        {
+            Profile = [new(0, 0), new(60_000, 150), new(60_200, 200), new(60_400, 150), new(100_000, 0)]
+        };
+        PipeState Calculate(double step) =>
+            Run(StationDescription() with { Pipes = [pipe with { GridStep = step }] }, WinterRegime()).Pipes.Single();
+        var (coarse, fine) = (Calculate(500), Calculate(100));
+        Assert.That(coarse.MinPressurePosition, Is.EqualTo(60_200).Within(1e-6));
+        Assert.That(coarse.MinPressure, Is.EqualTo(fine.MinPressure).Within(100));
+    }
+
+    [Test]
+    public void TooHighSummitBetweenGridPointsFails()
+    {
+        var pipe = StationDescription().Pipes[0] with
+        {
+            Profile = [new(0, 0), new(60_000, 150), new(60_200, 320), new(60_400, 150), new(100_000, 0)]
+        };
+        var error = Assert.Throws<SteadyCalculationException>(() =>
+            Run(StationDescription() with { Pipes = [pipe] }, WinterRegime()))!;
+        Assert.That(error.Message, Does.Contain($"«{Pipe}»").And.Contain("60.2"));
+    }
+
+    [Test]
     public void ClosedValveCutsOffDeadEnd()
     {
         var description = StationDescription();

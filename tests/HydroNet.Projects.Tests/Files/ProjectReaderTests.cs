@@ -293,6 +293,13 @@ public class ProjectReaderTests
         Assert.That(SingleError(Replace(Regime, "частота: 100 %", "открытие: 100 %")).Object, Is.EqualTo(Pump));
 
     [Test]
+    public void RejectsBlankValues()
+    {
+        Assert.That(SingleError(Replace(Regime, "частота: 100 %", "частота: ")).Object, Is.EqualTo(Pump));
+        Assert.That(SingleError(Replace(Scheme, "множитель трения: 1.0", "множитель трения:")).Line, Is.EqualTo(12));
+    }
+
+    [Test]
     public void BrokenObjectsHideTheirReferences()
     {
         Assert.That(SingleError(Replace(Oils, "850 кг/м³", "850")).Object, Is.EqualTo("Лёгкая"));
@@ -391,6 +398,7 @@ public class ProjectReaderTests
     [TestCase("0;100\n40;abc\n100;100\n", 2)]
     [TestCase("0;abc\n40;1\n100;100\n", 1)]
     [TestCase("0;100;1\n100;100\n", 1)]
+    [TestCase("0 км;100 м\n20;130\n100;100\n", 1)]
     public void DoesNotTakeBadPointForHeader(string text, int line) =>
         Assert.That(SingleError(files => files[Profile] = text).Line, Is.EqualTo(line));
 

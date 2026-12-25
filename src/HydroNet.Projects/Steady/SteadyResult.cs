@@ -32,9 +32,9 @@ public sealed record NodeState(string Name, double Pressure, double Temperature,
 /// <param name="WorkingVolumeFlowRate">Объёмный расход при давлении и температуре в начале трубы, м³/с, с тем же знаком.</param>
 /// <param name="InletPressure">Абсолютное давление в начале, Па.</param>
 /// <param name="OutletPressure">Абсолютное давление в конце, Па.</param>
-/// <param name="MinPressure">Наименьшее абсолютное давление в точках расчётной сетки, Па.</param>
+/// <param name="MinPressure">Наименьшее абсолютное давление в точках расчётной сетки и профиля, Па.</param>
 /// <param name="MinPressurePosition">
-/// Место наименьшего давления по шкале <see cref="PipeDescription.Profile"/>, м, с точностью до шага сетки.
+/// Место наименьшего давления по шкале <see cref="PipeDescription.Profile"/>, м.
 /// </param>
 public sealed record PipeState(string Name, double MassFlowRate, double WorkingVolumeFlowRate, double InletPressure,
     double OutletPressure, double MinPressure, double MinPressurePosition);

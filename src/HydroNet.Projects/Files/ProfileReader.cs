@@ -24,7 +24,7 @@ internal static class ProfileReader
             var (kilometre, height) = (0.0, 0.0);
             var hasKilometre = UnitParser.TryParseNumber(fields[0], out kilometre);
             var hasHeight = fields.Length > 1 && UnitParser.TryParseNumber(fields[1], out height);
-            var isHeader = isFirst && fields.Length == 2 && !hasKilometre && !hasHeight;
+            var isHeader = isFirst && fields.Length == 2 && fields.All(IsTitle);
             isFirst = false;
             if (isHeader)
                 continue;
@@ -44,6 +44,9 @@ internal static class ProfileReader
         }
 
         return errors == 0 ? points : null;
+
+        // A field like "0 км" is a spoilt number, not a title.
+        static bool IsTitle(string field) => field.Trim() is [var first, ..] && !char.IsDigit(first) && !"+-−.,".Contains(first);
 
         void Report(string message) =>
             issues.Add(new ProjectIssue(IssueSeverity.Error, message, pipe, file, number));
