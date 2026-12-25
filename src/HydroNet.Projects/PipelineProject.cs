@@ -1,5 +1,6 @@
 using CommunityToolkit.Diagnostics;
 using HydroNet.Projects.Description;
+using HydroNet.Projects.Files;
 using HydroNet.Projects.Validation;
 
 namespace HydroNet.Projects;
@@ -23,6 +24,36 @@ public sealed class PipelineProject
         Regimes = regimes;
         Warnings = issues;
     }
+
+    private PipelineProject(PipelineDescription description, IReadOnlyList<OperatingRegime> regimes,
+        IReadOnlyList<ProjectIssue> warnings)
+    {
+        Description = description;
+        Regimes = regimes;
+        Warnings = warnings;
+    }
+
+    /// <summary>Читает и проверяет папку проекта.</summary>
+    /// <param name="directory">Папка с файлами <c>схема.yaml</c>, <c>нефти.yaml</c> и другими.</param>
+    /// <exception cref="ProjectException">В файлах есть ошибки или папка не читается; перечислены все ошибки сразу.</exception>
+    public static PipelineProject Load(string directory)
+    {
+        var result = Check(directory);
+        return result.Project ?? throw new ProjectException(result.Issues);
+    }
+
+    /// <summary>Читает и проверяет папку проекта, возвращая все замечания с файлами и строками.</summary>
+    /// <param name="directory">Папка с файлами <c>схема.yaml</c>, <c>нефти.yaml</c> и другими.</param>
+    /// <remarks>Не бросает исключений из-за отсутствия или содержимого файлов.</remarks>
+    public static ProjectCheckResult Check(string directory)
+    {
+        Guard.IsNotNullOrWhiteSpace(directory);
+        return ProjectReader.Read(directory);
+    }
+
+    // The reader has already validated the description and located its issues.
+    internal static PipelineProject FromChecked(PipelineDescription description, IReadOnlyList<OperatingRegime> regimes,
+        IReadOnlyList<ProjectIssue> warnings) => new(description, regimes, warnings);
 
     /// <summary>Описание трубопровода.</summary>
     public PipelineDescription Description { get; }
