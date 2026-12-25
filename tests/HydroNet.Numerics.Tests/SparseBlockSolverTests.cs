@@ -258,6 +258,30 @@ public class SparseBlockSolverTests
             Is.EqualTo(new[] { 1.0, 1 }).Within(1e-10));
     }
 
+    // Below about 1e-308 doubles lose relative precision, so the backward error of a correct solution exceeds 1e-12.
+    [TestCase(double.Epsilon)]
+    [TestCase(4.24e-314)]
+    [TestCase(1e-300)]
+    public void AcceptsUnderflowingRightSide(double scale)
+    {
+        // One scalar block and one factorized block.
+        var solver = new SparseBlockSolver(3, [0, 1, 3, 5], [0, 1, 2, 1, 2]);
+
+        var x = solver.Solve([7, 6, -5, -5, 7], [scale, scale, -scale]);
+
+        var expected = new[] { scale / 7, 2 * scale / 17, -scale / 17 };
+        for (var i = 0; i < 3; i++)
+            Assert.That(x[i], Is.EqualTo(expected[i]).Within(1e-14 * scale + double.Epsilon));
+    }
+
+    [Test]
+    public void RejectsSingularBlockWithUnderflowingRightSide()
+    {
+        var solver = new SparseBlockSolver(2, [0, 2, 4], [0, 1, 0, 1]);
+
+        Assert.Throws<InvalidOperationException>(() => solver.Solve([1, 1, 1, 1], [1e-310, 2e-310]));
+    }
+
     [Test]
     public void NegativeDegreeIsRejected()
     {
