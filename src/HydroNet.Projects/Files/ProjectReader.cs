@@ -153,6 +153,8 @@ internal sealed class ProjectReader
             arcIds.Add(id);
             if (!arcModels.TryGetValue(id, out var model))
             {
+                if (!IsComplete(models.Arcs, arc => arc.Id))
+                    continue;
                 At(ProjectFiles.Models, Label.Arc(id));
                 Fail("дуга есть в topology.json, но её модель не задана");
                 continue;
@@ -166,11 +168,17 @@ internal sealed class ProjectReader
         }
 
         var nodeSet = nodeIds.ToHashSet();
-        foreach (var (id, model) in nodeModels.Where(pair => !nodeSet.Contains(pair.Key)))
-            Orphan(Label.Node(id, model.Name));
-        foreach (var (id, model) in arcModels.Where(pair => !arcIds.Contains(pair.Key)))
-            Orphan(Label.Arc(id, model.Name));
+        if (topology.Nodes is not null)
+            foreach (var (id, model) in nodeModels.Where(pair => !nodeSet.Contains(pair.Key)))
+                Orphan(Label.Node(id, model.Name));
+        if (IsComplete(topology.Arcs, link => link.Id))
+            foreach (var (id, model) in arcModels.Where(pair => !arcIds.Contains(pair.Key)))
+                Orphan(Label.Arc(id, model.Name));
         return (nodes, pipes, equipment);
+
+        // A missing list or id is reported already. Links to it would only repeat the error for every object.
+        static bool IsComplete<T>(IReadOnlyList<T>? items, Func<T, long?> id) where T : class =>
+            items is not null && items.All(item => item is not null && id(item) is not null);
 
         void Orphan(string name)
         {

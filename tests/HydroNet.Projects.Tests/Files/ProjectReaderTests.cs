@@ -340,6 +340,53 @@ public class ProjectReaderTests
         Assert.That(Directory.Exists(target), Is.False);
     }
 
+    [TestCase("\"type\": \"pump\",", "\"type\": \"pump\", \"diameter\": 1e999,")]
+    [TestCase("\"inner_diameter\": 1,", "\"inner_diameter\": 1e999,")]
+    [TestCase("-51.84", "-1e999")]
+    public void RejectsNumberOutOfRange(string from, string to)
+    {
+        var issue = SingleError(Replace(ModelsFile, from, to, first: true));
+        Assert.That((issue.File, issue.Line is > 1), Is.EqualTo((ModelsFile, true)));
+        Assert.That(issue.Message, Does.Contain("недопустимое значение"));
+    }
+
+    [Test]
+    public void RejectsProfileNumberOutOfRange() =>
+        Assert.That(SingleError(Replace(Profiles, "[100000, 100]", "[1e999, 100]")).File, Is.EqualTo(Profiles));
+
+    [TestCase(Topology, "\"arcs\"", "arcs")]
+    [TestCase(Topology, "\"nodes\"", "nodes")]
+    [TestCase(ModelsFile, "\"arcs\"", "arcs")]
+    public void MissingListIsReportedOnce(string file, string key, string field)
+    {
+        // Renaming the list would be an unknown field, so give an explicit null and drop the content.
+        var issue = SingleError(files =>
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(files[file])!;
+            root[key.Trim('"')] = null;
+            files[file] = root.ToJsonString();
+        });
+        Assert.That((issue.File, issue.Message), Is.EqualTo((file, $"не задано поле {field}")));
+    }
+
+    [Test]
+    public void ArcWithoutIdIsReportedOnce() =>
+        Assert.That(SingleError(Replace(Topology, "\"id\": 101,", "")).File, Is.EqualTo(Topology));
+
+    [Test]
+    public void FailedSaveLeavesNothing()
+    {
+        _folder = new ProjectFolder();
+        var target = Path.Combine(_folder.Path, "saved");
+        var project = new PipelineProject(StationDescription(),
+            [WinterRegime(), WinterRegime() with { Name = new string('x', 300) }]);
+        Assert.That(() => project.Save(target), Throws.InstanceOf<IOException>());
+        Assert.That(Directory.Exists(target), Is.False);
+        Directory.CreateDirectory(target);
+        Assert.That(() => project.Save(target), Throws.InstanceOf<IOException>());
+        Assert.That(Directory.EnumerateFileSystemEntries(target), Is.Empty);
+    }
+
     private static string Oil(string viscosity) =>
         $$"""{ "version": 1, "oils": [{ "id": 1, "density": 850, "viscosity": {{viscosity}}, "pour_point": 263.15 }] }""";
 

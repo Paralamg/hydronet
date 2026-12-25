@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Fluids.Oil;
@@ -46,7 +47,7 @@ public static class DescriptionValidator
         private readonly HashSet<long> _soundProfiles = [];
         private readonly Dictionary<long, OilDescription> _oils = [];
         private readonly HashSet<long> _soundOils = [];
-        private readonly HashSet<string> _regimes = [];
+        private readonly HashSet<string> _regimes = new(StringComparer.OrdinalIgnoreCase);
 
         // Place of the object being checked.
         private string _file = "", _object = "";
@@ -56,7 +57,8 @@ public static class DescriptionValidator
         public void CheckDescription()
         {
             At(ProjectFiles.Models, "");
-            Positive(description.AtmosphericPressure, "атмосферное давление");
+            if (Positive(description.AtmosphericPressure, "атмосферное давление"))
+                Expect(description.AtmosphericPressure, 5e4, 1.1e5, "атмосферное давление", "Па");
             foreach (var node in description.Nodes)
             {
                 At(ProjectFiles.Topology, Label.Node(node.Id, node.Name));
@@ -110,7 +112,8 @@ public static class DescriptionValidator
             var file = ProjectFiles.Regime(regime.Name);
             At(file, Label.Regime(regime.Name));
             Require(!string.IsNullOrWhiteSpace(regime.Name), "имя режима не задано");
-            Require(_regimes.Add(regime.Name), "имя режима повторяется");
+            // Names become file names, and many file systems ignore the case and the Unicode form.
+            Require(_regimes.Add(regime.Name.Normalize(NormalizationForm.FormC)), "имя режима повторяется без учёта регистра");
             Require(description.Nodes.Any(node => node.Type == NodeType.Supply), "в сети нет ни одной подачи");
             Require(regime.Boundaries.Values.Any(boundary => boundary.Quantity == BoundaryQuantity.AbsolutePressure),
                 "нет ни одного узла с заданным давлением");
@@ -185,12 +188,10 @@ public static class DescriptionValidator
             if (!isTemperatureSound || !_soundOils.Contains(oil.Id))
                 return;
             var label = Label.Oil(oil.Id, oil.Name);
-            if (PropertiesError(oil, supply.Temperature) is { } reason)
-                Error($"свойства при температуре подачи не определены, {label}: {reason}");
-            else if (supply.Temperature <= oil.PourPoint)
+            if (ViscosityAt(oil, supply.Temperature, out _) is { } reason)
+                Error($"свойства при температуре подачи {Format(supply.Temperature)} К не определены, {label}: {reason}");
+            else if (Expect(supply.Temperature, 200, 500, "температура подачи", "К") && supply.Temperature <= oil.PourPoint)
                 Warn($"температура подачи не выше температуры застывания, {label}: расчёт трения недостоверен");
-            else
-                Expect(supply.Temperature, 200, 500, "температура подачи", "К");
         }
 
         private void CheckPosition(long id, EquipmentDescription? equipment, double position)
@@ -238,7 +239,15 @@ public static class DescriptionValidator
                 Error($"координаты профиля должны возрастать, а после {Format(points[i - 1].Coordinate)} м следует " +
                       $"{Format(points[i].Coordinate)} м");
             else
+            {
                 _soundProfiles.Add(profile.Id);
+                // Positions are measured along the pipe, so the height cannot change more than the position.
+                var steep = Enumerable.Range(1, points.Count - 1).FirstOrDefault(k =>
+                    Math.Abs(points[k].Height - points[k - 1].Height) > points[k].Coordinate - points[k - 1].Coordinate);
+                if (steep > 0)
+                    Warn($"после координаты {Format(points[steep - 1].Coordinate)} м отметка меняется больше, чем координата, " +
+                         "проверьте, что координаты в метрах");
+            }
         }
 
         /// <returns>Whether the part of the profile taken by the pipe is known.</returns>
@@ -259,7 +268,7 @@ public static class DescriptionValidator
             if (!_soundProfiles.Contains(profile.Id))
                 return false;
             var (first, last) = (profile.Points[0].Coordinate, profile.Points[^1].Coordinate);
-            var (start, end) = (pipe.Start ?? first, pipe.End ?? last);
+            var (start, end) = pipe.Range(profile.Points);
             if (!(start >= first && end <= last && start < end))
             {
                 Error($"отрезок профиля {Format(start)}–{Format(end)} м недопустим: начало должно быть меньше конца, " +
@@ -280,8 +289,12 @@ public static class DescriptionValidator
                     if (!pump.Head.All(double.IsFinite))
                         Error("коэффициенты напора должны быть конечными");
                     else
-                        Require(pump.Head.Skip(1).Any(coefficient => coefficient != 0),
-                            "напор должен зависеть от расхода: нужен ненулевой коэффициент после первого");
+                    {
+                        if (Require(pump.Head.Skip(1).Any(coefficient => coefficient != 0),
+                                "напор должен зависеть от расхода: нужен ненулевой коэффициент после первого") &&
+                            Math.Abs(pump.Head.Skip(1).Sum()) < 1e-3 * Math.Abs(pump.Head[0]))
+                            Warn("напор почти не меняется при расходе до 1 м³/с, проверьте, что коэффициенты заданы для м³/с");
+                    }
                     Require(pump.ImpellerReduction is >= 0 and < 1, "обточка должна быть не меньше 0 и меньше 1");
                     break;
                 case ValveDescription valve:
@@ -315,7 +328,7 @@ public static class DescriptionValidator
                           Positive(oil.PourPoint, "температура застывания");
             if (!isSound)
                 return;
-            if (PropertiesError(oil, StandardConditions.Temperature) is { } reason)
+            if (ViscosityAt(oil, StandardConditions.Temperature, out var viscosity) is { } reason)
             {
                 Error($"недопустимые данные вязкости или плотности: {reason}");
                 return;
@@ -324,13 +337,8 @@ public static class DescriptionValidator
             _soundOils.Add(oil.Id);
             Expect(oil.Density, 500, 1200, "плотность", "кг/м³");
             Expect(oil.PourPoint, 150, 400, "температура застывания", "К");
-            Expect(oil.Viscosity switch
-            {
-                ViscosityData.Constant constant => constant.Nu,
-                ViscosityData.Exponential exponential => exponential.Nu0,
-                ViscosityData.Table table => table.Nu20,
-                _ => throw new NotSupportedException($"Данные вязкости {oil.Viscosity.GetType().Name} не поддерживаются.")
-            }, 1e-7, 0.01, "вязкость", "м²/с");
+            // The calculated value also reveals a wrong reference temperature.
+            Expect(viscosity, 1e-7, 0.01, "вязкость при 20 °C", "м²/с");
         }
 
         private void CheckDataPoint(DataPointDescription point, HashSet<long> ids)
@@ -365,11 +373,13 @@ public static class DescriptionValidator
             Require(double.IsFinite(value) && value >= 0, $"{quantity}: требуется конечное неотрицательное значение");
 
         /// <summary>Files have no units, so a value far from practice most likely is not in SI.</summary>
-        private void Expect(double value, double min, double max, string quantity, string unit)
+        private bool Expect(double value, double min, double max, string quantity, string unit)
         {
-            if (value < min || value > max)
-                Warn($"{quantity} {value.ToString("G6", CultureInfo.InvariantCulture)} {unit} выглядит неправдоподобно, " +
-                     "проверьте, что значение в СИ");
+            if (value >= min && value <= max)
+                return true;
+            Warn($"{quantity} {value.ToString("G6", CultureInfo.InvariantCulture)} {unit} выглядит неправдоподобно, " +
+                 "проверьте, что значение в СИ");
+            return false;
         }
 
         private bool Require(bool condition, string message)
@@ -394,13 +404,15 @@ public static class DescriptionValidator
         }
 
         // The property models own the rules for viscosity data, so ask them instead of repeating the rules.
-        private static string? PropertiesError(OilDescription oil, double temperature)
+        /// <returns>Why the properties are undefined, or <see langword="null"/>.</returns>
+        private static string? ViscosityAt(OilDescription oil, double temperature, out double viscosity)
         {
+            viscosity = 0;
             try
             {
                 var passport = oil.ToPassport();
-                new OilPropertiesModel([passport]).EvaluateProperties(new OilMixture([(passport, 1)]),
-                    StandardConditions.Pressure, temperature);
+                viscosity = new OilPropertiesModel([passport]).EvaluateProperties(new OilMixture([(passport, 1)]),
+                    StandardConditions.Pressure, temperature).KinematicViscosity;
                 return null;
             }
             catch (ArgumentException error)

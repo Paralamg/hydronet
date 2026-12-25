@@ -18,7 +18,28 @@ internal static class ProjectWriter
         if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
             throw new IOException($"Папка «{directory}» не пуста.");
 
-        Directory.CreateDirectory(Path.Combine(directory, ProjectFiles.RegimeFolder));
+        var isNew = !Directory.Exists(directory);
+        // Files appear in the project folder only after all of them are written.
+        var staging = Path.Combine(directory, $".saving-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(staging, ProjectFiles.RegimeFolder));
+            WriteFiles(project, staging);
+            Directory.Move(Path.Combine(staging, ProjectFiles.RegimeFolder), Path.Combine(directory, ProjectFiles.RegimeFolder));
+            foreach (var file in ProjectFiles.All)
+                File.Move(Path.Combine(staging, file), Path.Combine(directory, file));
+        }
+        finally
+        {
+            if (Directory.Exists(staging))
+                Directory.Delete(staging, recursive: true);
+            if (isNew && Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any())
+                Directory.Delete(directory);
+        }
+    }
+
+    private static void WriteFiles(PipelineProject project, string directory)
+    {
         var description = project.Description;
         Save(ProjectFiles.Topology, new TopologyDocument
         {
@@ -57,7 +78,7 @@ internal static class ProjectWriter
 
         void Save<T>(string file, T document)
         {
-            using var stream = File.Create(Path.Combine(directory, file));
+            using var stream = new FileStream(Path.Combine(directory, file), FileMode.CreateNew);
             JsonSerializer.Serialize(stream, document, ProjectJson.Options);
             stream.WriteByte((byte)'\n');
         }

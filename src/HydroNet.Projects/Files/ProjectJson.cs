@@ -20,9 +20,22 @@ internal static class ProjectJson
         AllowDuplicateProperties = false,
         Converters =
         {
-            new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false), new PointsConverter()
+            new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false), new PointsConverter(),
+            new FiniteNumberConverter()
         }
     };
+
+    /// <summary>Rejects numbers beyond the range of double, which would otherwise turn into infinity.</summary>
+    private sealed class FiniteNumberConverter : JsonConverter<double>
+    {
+        public override double Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.Number && reader.GetDouble() is var value && double.IsFinite(value)
+                ? value
+                : throw new JsonException();
+
+        public override void Write(Utf8JsonWriter writer, double value, JsonSerializerOptions options) =>
+            writer.WriteNumberValue(value);
+    }
 
     /// <summary>Profile points as <c>[position, elevation]</c>, one per line: profiles are the largest part of a project.</summary>
     private sealed class PointsConverter : JsonConverter<IReadOnlyList<ElevationPoint>>
@@ -52,7 +65,9 @@ internal static class ProjectJson
         private static double Number(ref Utf8JsonReader reader)
         {
             Expect(reader.Read() && reader.TokenType == JsonTokenType.Number);
-            return reader.GetDouble();
+            var value = reader.GetDouble();
+            Expect(double.IsFinite(value));
+            return value;
         }
 
         private static void Expect(bool condition)

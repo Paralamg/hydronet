@@ -46,6 +46,21 @@ public class PipelineNetworkTests
     }
 
     [Test]
+    public void CutsPipesFromLongProfileInTheirOwnTime()
+    {
+        // Every pipe reads its own part only. Counting reads is reliable, unlike measuring time.
+        const int pipes = 200, pointsPerPipe = 10;
+        var route = new CountingList([.. Enumerable.Range(0, pipes * pointsPerPipe + 1).Select(i => new ElevationPoint(i, i % 7))]);
+        for (var i = 0; i < pipes; i++)
+        {
+            var part = new PipeDescription(1, 1, 2, 1, 0, 1, i * pointsPerPipe + 0.5, (i + 1) * pointsPerPipe - 0.5).Cut(route);
+            Assert.That(part, Has.Count.EqualTo(pointsPerPipe + 1));
+        }
+
+        Assert.That(route.Reads, Is.LessThan(pipes * 60));
+    }
+
+    [Test]
     public void GraphDoesNotDependOnOrder()
     {
         var (first, second) = (Build(StationDescription()).Graph, Build(StationDescription().Reversed()).Graph);
@@ -116,4 +131,28 @@ public class PipelineNetworkTests
         PipelineNetwork.Build(new PipelineProject(description, [regime ?? WinterRegime()]), Winter);
 
     private static T Model<T>(PipelineNetwork network, long id) => (T)network.Graph.GetArc(id).Model!;
+
+    private sealed class CountingList(ElevationPoint[] points) : IReadOnlyList<ElevationPoint>
+    {
+        public int Reads { get; private set; }
+
+        public int Count => points.Length;
+
+        public ElevationPoint this[int index]
+        {
+            get
+            {
+                Reads++;
+                return points[index];
+            }
+        }
+
+        public IEnumerator<ElevationPoint> GetEnumerator()
+        {
+            for (var i = 0; i < Count; i++)
+                yield return this[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 }

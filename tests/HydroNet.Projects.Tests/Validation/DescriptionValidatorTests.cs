@@ -196,6 +196,50 @@ public class DescriptionValidatorTests
     public void RejectsDuplicateRegimes() => Assert.That(
         DescriptionValidator.Validate(Description, [WinterRegime(), WinterRegime()]).Single().Object, Is.EqualTo(RegimeLabel));
 
+    [TestCase("winter", "Winter")]
+    [TestCase("\u0439", "\u0438\u0306")] // a composed and a decomposed letter
+    public void RejectsRegimesWithSameFileName(string first, string second)
+    {
+        var issues = DescriptionValidator.Validate(Description,
+            [WinterRegime() with { Name = first }, WinterRegime() with { Name = second }]);
+        Assert.That(issues.Single().Message, Does.Contain("повтор"));
+    }
+
+    [TestCase(0)]
+    [TestCase(1e6)]
+    public void AcceptsRoundingAtProfileEnds(double offset)
+    {
+        var end = offset + (0.1 + 0.2) * 1000; // 300.00000000000006 for a profile that ends at 300 m
+        var description = Description.WithProfile(new(offset, 0), new(offset + 300, 3)) with
+        {
+            Pipes = [MainPipe with { Start = offset - 1e-9, End = end }, Description.Pipes[1] with { Start = null, End = end }]
+        };
+        Assert.That(Errors(description), Is.Empty);
+        Assert.That(description.Pipes[0].Cut(description.Profiles[0].Points),
+            Is.EqualTo(new ElevationPoint[] { new(offset, 0), new(offset + 300, 3) }));
+    }
+
+    [Test]
+    public void WarnsAboutHiddenUnitSlips()
+    {
+        AssertWarning(Description with { AtmosphericPressure = 101.325 }, WinterRegime(), null, "атмосферное давление");
+        // Celsius instead of kelvins in the reference temperature: 12 cSt turn into 0.003 cSt.
+        AssertWarning(Description with { Oils = [Oil with { Viscosity = new ViscosityData.Exponential(20, 12e-6, 0.03) }] },
+            WinterRegime(), OilLabel, "вязкость");
+        AssertWarning(Description with { Equipment = [MainPump with { Head = [250, 0, -4e-6] }] }, WinterRegime(), PumpLabel, "напор");
+        AssertWarning(Description.WithProfile(new(0, 100), new(60, 250), new(100, 100)) with
+        {
+            Pipes = [MainPipe with { Start = 0, End = 40 }, Description.Pipes[1] with { Start = 40, End = 100 }]
+        }, WinterRegime(), "профиль 1", "координат");
+        var celsius = WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5, new(Light, 20)));
+        AssertWarning(Description with { Oils = [Oil with { Viscosity = new ViscosityData.Constant(12e-6) }] }, celsius,
+            InletLabel, "СИ");
+        // The viscosity table is undefined there, so this is an error that names the temperature in kelvins.
+        var error = DescriptionValidator.Validate(Description, [celsius]).Single();
+        Assert.That(error.Severity, Is.EqualTo(IssueSeverity.Error));
+        Assert.That(error.Message, Does.Contain("20 К"));
+    }
+
     [Test]
     public void WarnsAboutImplausibleUnits()
     {
@@ -268,7 +312,7 @@ public class DescriptionValidatorTests
             Assert.That(errors[0].Message, Does.Contain(fragment));
     }
 
-    private static void AssertWarning(PipelineDescription description, OperatingRegime regime, string label, string fragment)
+    private static void AssertWarning(PipelineDescription description, OperatingRegime regime, string? label, string fragment)
     {
         var issue = DescriptionValidator.Validate(description, [regime]).Single();
         Assert.That((issue.Severity, issue.Object), Is.EqualTo((IssueSeverity.Warning, label)));
