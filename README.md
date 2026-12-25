@@ -50,6 +50,24 @@ solver.Solve(graph);
 Console.WriteLine($"{source.CalcFlow.Pressure} Pa");
 ```
 
+### Pipeline projects
+
+Two projects sit on top of the solver core. The core does not depend on them.
+
+| Project | Responsibility |
+|---|---|
+| `HydroNet.Projects` | Pipeline description, units, files, validation, steady calculation by object names |
+| `HydroNet.Cli` | The `hydronet` command: keys, printing, exit code |
+
+A pipeline is a folder of YAML and CSV files with Russian keys and engineering units; [examples/uchastok](examples/uchastok) is a fictional one. `check` validates the files, `steady` solves one operating regime. Both write Markdown and JSON reports.
+
+```sh
+dotnet run --project src/HydroNet.Cli -- check examples/uchastok
+dotnet run --project src/HydroNet.Cli -- steady examples/uchastok --режим зимний
+```
+
+The exit code is 0 on success, 1 on a data error and 2 when the calculation fails. The file format and [the same calculation from C#](#то-же-из-c) are described in the [Russian section](#описание-трубопровода-файлами).
+
 ### Transient oil batches
 
 Start with a graph that has a steady hydraulic profile, a wave pipe with arc ID 7, and a producer `source`. Register both oil passports in the graph's `OilPropertiesModel` before the steady solve. The initial fill below places `firstOil` over the first quarter of the pipe and `secondOil` over the rest. Both oils are `OilMixture` instances.
@@ -223,6 +241,129 @@ solver.Solve(graph);
 Console.WriteLine($"{source.CalcFlow.Pressure} Pa");
 ```
 
+
+### Описание трубопровода файлами
+
+Поверх расчётного ядра стоят два проекта. Ядро от них не зависит.
+
+| Проект | Ответственность |
+|---|---|
+| `HydroNet.Projects` | Описание трубопровода, единицы, файлы, проверка, стационарный расчёт с именами объектов |
+| `HydroNet.Cli` | Команда `hydronet`: ключи, печать, код завершения |
+
+Трубопровод описывается папкой. Начните с копии вымышленного участка [examples/uchastok](examples/uchastok).
+
+```text
+участок/
+  схема.yaml        узлы, трубы, насосы, задвижки, обратные клапаны, сопротивления
+  профиль/*.csv     километр;отметка
+  нефти.yaml        паспорта нефтей
+  датчики.yaml      место, величина, единица и погрешность датчика; файл необязателен
+  режимы/*.yaml     границы и положение оборудования; имя файла — имя режима
+```
+
+```sh
+dotnet run --project src/HydroNet.Cli -- check examples/uchastok
+dotnet run --project src/HydroNet.Cli -- steady examples/uchastok --режим зимний
+```
+
+`check` проверяет файлы и показывает все ошибки сразу в виде `файл:строка: объект: причина`. `steady` рассчитывает режим и показания датчиков. Обе команды пишут отчёты Markdown и JSON в папку `отчёты` проекта, другую папку задаёт ключ `--отчёт`. Код завершения: 0 — успех, 1 — ошибка данных, 2 — расчёт не выполнен.
+
+```yaml
+# схема.yaml
+атмосферное давление: 101325 Па       # необязательно
+узлы: [НПС-1/вход, НПС-1/выход, НПС-2/вход]
+трубы:
+  НПС-1 – НПС-2:
+    от: НПС-1/выход
+    до: НПС-2/вход
+    внутренний диаметр: 1000 мм
+    шероховатость: 0.1 мм
+    профиль: НПС-1 – НПС-2.csv        # из папки профиль/
+    шаг: 500 м                        # необязательно, по умолчанию 500 м
+    множитель трения: 1.0             # необязательно, по умолчанию 1
+насосы:
+  НПС-1/МНА-1: { от: НПС-1/вход, до: НПС-1/выход, напор: [250, 0, -4.0e-6], обточка: 0 % }
+задвижки: {}                          # от, до, диаметр, сопротивление открытой (0.05)
+обратные клапаны: {}                  # от, до, диаметр, сопротивление
+сопротивления: {}                     # от, до, диаметр, сопротивление
+```
+
+```yaml
+# нефти.yaml
+Лёгкая:
+  плотность: 850 кг/м³
+  опорное давление: 101325 Па         # абсолютное, необязательно
+  модуль упругости: 1500 МПа          # необязательно: нет — несжимаемая
+  вязкость: { 0 °C: 30 сСт, 20 °C: 12 сСт, 50 °C: 5 сСт }
+  теплоёмкость: 2000 Дж/(кг·К)        # необязательно: нет — по формуле Крэга
+  температура застывания: -10 °C
+```
+
+```yaml
+# режимы/зимний.yaml
+границы:
+  НПС-1/вход: { подача: Лёгкая, температура: 20 °C, давление избыточное: 0.6 МПа }
+  НПС-2/вход: { отбор: 2500 м³/ч, расход: рабочий }
+оборудование:
+  НПС-1/МНА-1: { частота: 100 % }     # или «остановлен»; у задвижки «открытие: 0–100 %»
+```
+
+```yaml
+# датчики.yaml
+PT-1:
+  труба: НПС-1 – НПС-2                # или узел: НПС-1/выход, тогда без километра
+  километр: 40
+  величина: давление избыточное
+  единица: МПа
+  погрешность: 0.015                  # в единицах датчика или в % показания
+  файл: PT-1.csv                      # необязательно, пока не читается
+```
+
+- Единица обязательна у каждой размерной величины. Допустимы Па, кПа, МПа, бар, кгс/см²; мм, см, м, км; м³/ч, м³/с; кг/с, кг/ч, т/ч; °C, К; сСт, мм²/с, м²/с; кг/м³; Дж/(кг·К), кДж/(кг·К); %, доля. Вместо `²` и `³` можно писать `2` и `3`.
+- Дробь отделяется точкой или запятой. Внутри `{ }` и `[ ]` запятая разделяет элементы: пишите там точку. В списке `напор` программа не отличит `250,5` от двух чисел.
+- `напор` — коэффициенты H(Q) по возрастанию степени, Q в м³/ч, H в м.
+- `вязкость` — одно значение, две точки (закон Филонова — Рейнольдса) или ровно 0, 20 и 50 °C.
+- На границе задаётся ровно одно: `давление избыточное`, `давление абсолютное` или расход. Расход подачи пишется в ключе `величина`, расход отбора — в ключе `отбор`; отбор с заданным давлением — `отбор: по давлению`. Для объёмного расхода укажите `расход: рабочий` или `расход: приведённый` (20 °C, 101 325 Па).
+- В режиме нужны хотя бы одна подача и одно заданное давление. Оборудование, не названное в режиме, работает: насос на 100 %, задвижка открыта.
+- Длина трубы — разность крайних километров профиля, километр датчика отсчитывается по той же шкале. Высоты берутся в точках расчётной сетки, поэтому `шаг` должен быть мельче перевалов, важных для наименьшего давления.
+- Датчики измеряют `давление избыточное`, `давление абсолютное`, `массовый расход`, `объёмный расход рабочий`, `объёмный расход приведённый`, `температура`, `плотность`, `вязкость`. Расходомер в узле показывает расход через узел, на трубе — расход трубы со знаком от начала к концу.
+- Файлы сохраняйте в UTF-8, в Excel — «CSV UTF-8».
+
+Теплообмен с грунтом и присадка пока не учитываются, отчёт об этом напоминает.
+
+### То же из C#
+
+Файлы не обязательны: команды — оболочка над библиотекой `HydroNet.Projects`. В коде все величины в СИ, давления абсолютные.
+
+```csharp
+using System;
+using System.Collections.Generic;
+using HydroNet.Fluids.Oil;
+using HydroNet.Projects;
+using HydroNet.Projects.Description;
+using HydroNet.Projects.Steady;
+
+var description = new PipelineDescription(
+    Nodes: ["вход", "выход", "конец"],
+    Pipes: [new PipeDescription("труба", "выход", "конец", InnerDiameter: 1, Roughness: 1e-4,
+        Profile: [new(0, 100), new(60_000, 250), new(100_000, 100)])],
+    Equipment: [new PumpDescription("насос", "вход", "выход", Head: [250, 0, -4e-6])],
+    Oils: [new OilDescription("Лёгкая", 850, new ViscosityData.Constant(12e-6), PourPoint: 263.15, BulkModulus: 1.5e9)],
+    Sensors: [new SensorDescription("PT-1", new SensorLocation.OnPipe("труба", 40_000),
+        SensorQuantity.GaugePressure, "МПа", Error: 15_000, IsErrorRelative: false)]);
+var regime = new OperatingRegime("зимний", new Dictionary<string, BoundaryCondition>
+{
+    ["вход"] = new(BoundaryQuantity.AbsolutePressure, 701_325, new SupplyDescription("Лёгкая", 293.15)),
+    ["конец"] = new(BoundaryQuantity.WorkingVolumeFlowRate, 2500 / 3600.0)
+}, new Dictionary<string, double>());
+
+var project = new PipelineProject(description, [regime]);   // ProjectException со всеми ошибками описания
+var result = SteadyCalculation.Run(project, "зимний");      // SteadyCalculationException, если режим неосуществим
+Console.WriteLine(SteadyReport.ToMarkdown(result));
+```
+
+`PipelineProject.Load("участок")` читает папку, `PipelineProject.Check("участок")` возвращает замечания без исключения, `CheckReport` строит из них отчёт. `PipelineNetwork.Build` даёт граф для собственных расчётов и связь номеров с именами.
 
 ### Партии при нестационарном расчёте
 

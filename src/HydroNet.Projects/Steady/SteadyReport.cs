@@ -1,8 +1,6 @@
 using System.Globalization;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using CommunityToolkit.Diagnostics;
 using HydroNet.Projects.Description;
 
@@ -11,14 +9,6 @@ namespace HydroNet.Projects.Steady;
 /// <summary>Отчёты о стационарном режиме. Числа не зависят от языка системы.</summary>
 public static class SteadyReport
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
-    };
-
     /// <summary>Отчёт для чтения: таблицы Markdown в инженерных единицах, давления избыточные.</summary>
     /// <param name="r">Результат расчёта.</param>
     public static string ToMarkdown(SteadyResult r)
@@ -74,7 +64,7 @@ public static class SteadyReport
         return JsonSerializer.Serialize(new
         {
             Version = 1, r.Regime, r.AtmosphericPressure, r.Nodes, r.Pipes, r.Equipment, r.Sensors, r.Notes
-        }, JsonOptions);
+        }, ReportJson.Options);
     }
 
     private static string[] Describe(SensorValue sensor) => sensor.Quantity switch
