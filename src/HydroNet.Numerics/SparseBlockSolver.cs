@@ -22,6 +22,8 @@ namespace HydroNet.Numerics;
 /// переданы), больший — если оценка числа обусловленности κ₁(D⁻¹A) после выравнивания строк (D — суммы модулей
 /// строк) больше 10¹². Оценка ‖(D⁻¹A)⁻¹‖₁ — метод Хагера–Хайэма: несколько решений с готовыми факторами A и Aᵀ на
 /// каждую численную факторизацию. Память — O(nnz) для шаблона и заполнения факторов блоков.
+/// Правая часть блока с нормой меньше 2⁻⁹⁰⁰ перед решением умножается на степень двойки, а решение делится обратно:
+/// денормализованные числа теряют относительную точность, и проверка η отвергала бы верное решение.
 /// Экземпляр не потокобезопасен.
 /// </remarks>
 public sealed class SparseBlockSolver
@@ -29,6 +31,9 @@ public sealed class SparseBlockSolver
     private const double MaxBackwardError = 1e-12;
     private const double MinCancellationRatio = 1e-12, MaxConditionNumber = 1e12;
     private const string SingularMessage = "Матрица коэффициентов численно вырождена.";
+    // 2^-900 and 2^500: the smallest double, 2^-1074, becomes 2^-574, far from the subnormal range.
+    private const double TinyRightSide = 1.1830521861667747e-271;
+    private const int TinyShift = 500;
     private const int ParallelBlocks = 64, ParallelRows = 4096;
 
     private readonly int[] _rowPointers;
@@ -229,6 +234,9 @@ public sealed class SparseBlockSolver
             if (pivot == 0 || magnitudes is not null && Math.Abs(pivot) <= MinCancellationRatio * magnitudes[entry])
                 throw new InvalidOperationException(SingularMessage);
             var b = rightSide[row];
+            var shift = Shift(Math.Abs(b));
+            if (shift != 0)
+                b = Math.ScaleB(b, shift);
             var x = b / pivot;
             if (!double.IsFinite(x))
                 throw new InvalidOperationException("Решение линейной системы содержит NaN или бесконечность.");
@@ -237,9 +245,12 @@ public sealed class SparseBlockSolver
             var error = scale == 0 ? 0 : Math.Abs(pivot * x - b) / scale;
             if (!double.IsFinite(error) || error > MaxBackwardError)
                 throw new InvalidOperationException("Недопустимая обратная ошибка решения линейной системы.");
-            solution[row] = x;
+            solution[row] = shift == 0 ? x : Math.ScaleB(x, -shift);
         }
     }
+
+    /// <summary>Показатель степени двойки, на которую умножается правая часть с нормой <paramref name="norm"/>.</summary>
+    private static int Shift(double norm) => norm is > 0 and < TinyRightSide ? TinyShift : 0;
 
     private static int Find(int[] parent, int i)
     {
@@ -319,8 +330,17 @@ public sealed class SparseBlockSolver
             var (sources, local, rows) = (_sources, _values, _rows);
             for (var k = 0; k < sources.Length; k++)
                 local[k] = values[sources[k]];
+            var norm = 0.0;
             for (var i = 0; i < rows.Length; i++)
+            {
                 _rightSide[i] = rightSide[rows[i]];
+                norm = Math.Max(norm, Math.Abs(_rightSide[i]));
+            }
+
+            var shift = Shift(norm);
+            if (shift != 0)
+                for (var i = 0; i < rows.Length; i++)
+                    _rightSide[i] = Math.ScaleB(_rightSide[i], shift);
 
             // Only strict partial pivoting may reject a block: the cheaper pivot choices pass it on.
             _pivoting = null;
@@ -337,7 +357,7 @@ public sealed class SparseBlockSolver
             }
 
             for (var i = 0; i < rows.Length; i++)
-                solution[rows[i]] = _solution[i];
+                solution[rows[i]] = shift == 0 ? _solution[i] : Math.ScaleB(_solution[i], -shift);
         }
 
         /// <summary>Решает систему с готовыми факторами; возвращает причину отказа или <see langword="null"/>.</summary>
