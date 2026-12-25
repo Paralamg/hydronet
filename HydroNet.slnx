@@ -8,17 +8,21 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/HydroNet.Abstractions/HydroNet.Abstractions.csproj" />
+    <Project Path="src/HydroNet.Cli/HydroNet.Cli.csproj" />
     <Project Path="src/HydroNet.Fluids/HydroNet.Fluids.csproj" />
     <Project Path="src/HydroNet.Models/HydroNet.Models.csproj" />
     <Project Path="src/HydroNet.Network/HydroNet.Network.csproj" />
     <Project Path="src/HydroNet.Numerics/HydroNet.Numerics.csproj" />
+    <Project Path="src/HydroNet.Projects/HydroNet.Projects.csproj" />
     <Project Path="src/HydroNet.Solvers/HydroNet.Solvers.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/HydroNet.Cli.Tests/HydroNet.Cli.Tests.csproj" />
     <Project Path="tests/HydroNet.Fluids.Tests/HydroNet.Fluids.Tests.csproj" />
     <Project Path="tests/HydroNet.Models.Tests/HydroNet.Models.Tests.csproj" />
     <Project Path="tests/HydroNet.Network.Tests/HydroNet.Network.Tests.csproj" />
     <Project Path="tests/HydroNet.Numerics.Tests/HydroNet.Numerics.Tests.csproj" />
+    <Project Path="tests/HydroNet.Projects.Tests/HydroNet.Projects.Tests.csproj" />
     <Project Path="tests/HydroNet.Scaling.Tests/HydroNet.Scaling.Tests.csproj" />
     <Project Path="tests/HydroNet.Solvers.Tests/HydroNet.Solvers.Tests.csproj" />
   </Folder>

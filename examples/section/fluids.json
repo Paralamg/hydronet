@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "oils": [
+    {
+      "id": 1,
+      "name": "light",
+      "density": 850,
+      "reference_pressure": 101325,
+      "bulk_modulus": 1500000000,
+      "viscosity": {
+        "type": "table",
+        "values": [
+          3E-05,
+          1.2E-05,
+          5E-06
+        ]
+      },
+      "heat_capacity": 2000,
+      "pour_point": 263.15
+    }
+  ]
+}

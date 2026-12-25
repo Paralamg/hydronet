@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "pressure": 701325,
+      "oil": 1,
+      "temperature": 293.15
+    },
+    {
+      "id": 4,
+      "working_volume_flow": 0.6944444444444444
+    }
+  ],
+  "arcs": [
+    {
+      "id": 101,
+      "frequency": 1
+    }
+  ]
+}
