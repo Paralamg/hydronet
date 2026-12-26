@@ -1,6 +1,7 @@
 using CommunityToolkit.Diagnostics;
 using HydroNet.Abstractions.Fluids;
 using HydroNet.Abstractions.Models;
+using HydroNet.Network;
 using HydroNet.Solvers.Initialization;
 
 namespace HydroNet.Solvers.Transport;
@@ -9,6 +10,9 @@ namespace HydroNet.Solvers.Transport;
 internal sealed class DynamicMixing(IFluidPropertiesModel model, InitialFill? initial = null)
 {
     private readonly TransportSolver _solver = new(model);
+    private TransportBuffers? _buffers;
+    private List<Flow>?[] _inputs = [];
+    private Flow?[] _supplies = [];
 
     public void Solve(FlowOrientation orientation, Flow?[] startExits, Flow?[] endExits,
         double tolerance, CancellationToken token)
@@ -17,18 +21,18 @@ internal sealed class DynamicMixing(IFluidPropertiesModel model, InitialFill? in
         var graph = orientation.Graph;
         Guard.IsEqualTo(startExits.Length, graph.Arcs.Count);
         Guard.IsEqualTo(endExits.Length, graph.Arcs.Count);
-        var indices = graph.Nodes.Select((node, i) => (node, i)).ToDictionary(x => x.node, x => x.i);
-        var inputs = new List<Flow>?[graph.Nodes.Count];
+        var buffers = Prepare(graph);
+        var inputs = _inputs;
         for (int a = 0; a < graph.Arcs.Count; a++)
         {
             token.ThrowIfCancellationRequested();
             if (startExits[a] is { } start)
-                Add(indices[graph.Arcs[a].Start], start);
+                Add(orientation.Starts[a], start);
             if (endExits[a] is { } end)
-                Add(indices[graph.Arcs[a].End], end);
+                Add(orientation.Ends[a], end);
         }
 
-        var supplies = new Flow?[inputs.Length];
+        var supplies = _supplies;
         var fill = initial;
         for (int i = 0; i < inputs.Length; i++)
         {
@@ -41,9 +45,9 @@ internal sealed class DynamicMixing(IFluidPropertiesModel model, InitialFill? in
                 Add(i, source with { Pressure = current.Pressure, MassFlowRate = orientation.ExternalFlows[i] });
             }
 
-            if (inputs[i] is { } flows)
+            if (inputs[i] is { Count: > 0 } flows)
             {
-                var blend = Combine(model, flows);
+                var blend = Combine(model, flows, buffers);
                 supplies[i] = new Flow(current.Pressure, orientation.SupplyRates[i],
                     blend.Temperature, blend.Mixture).Bind(model);
                 fill ??= blend;
@@ -53,25 +57,42 @@ internal sealed class DynamicMixing(IFluidPropertiesModel model, InitialFill? in
         }
 
         if (fill != null)
-            _solver.SolveOriented(orientation, supplies, fill, tolerance, true, token);
+            _solver.SolveOriented(orientation, supplies, fill, tolerance, true, token, buffers);
 
         void Add(int i, Flow input)
         {
             Guard.IsNotNull(input.Mixture);
             Guard.IsTrue(double.IsFinite(input.Temperature) && input.Temperature > 0, nameof(input));
             Guard.IsTrue(double.IsFinite(input.MassFlowRate) && input.MassFlowRate > 0, nameof(input));
-            var mixture = NodeMixing.Normalize(model, input.Mixture);
+            var mixture = buffers.Normalize(model, input.Mixture);
             (inputs[i] ??= []).Add((input with { Mixture = mixture }).Bind(model));
         }
     }
 
-    internal static InitialFill Combine(IFluidPropertiesModel model, List<Flow> flows)
+    private TransportBuffers Prepare(Graph graph)
+    {
+        if (!ReferenceEquals(_buffers?.Graph, graph))
+        {
+            _buffers = new TransportBuffers(graph);
+            _inputs = new List<Flow>?[graph.Nodes.Count];
+            _supplies = new Flow?[graph.Nodes.Count];
+            return _buffers;
+        }
+
+        _buffers.Clear();
+        Array.Clear(_supplies);
+        foreach (var flows in _inputs)
+            flows?.Clear();
+        return _buffers;
+    }
+
+    internal static InitialFill Combine(IFluidPropertiesModel model, List<Flow> flows, TransportBuffers buffers)
     {
         var first = flows[0];
-        if (flows.TrueForAll(flow => SameFluid(first, flow)))
-            return new InitialFill(first.Mixture!, first.Temperature);
-
-        return new NodeMixing(model).Combine(flows.Select(f => (Math.Abs(f.MassFlowRate), f.State, f.Mixture!)));
+        foreach (var flow in flows)
+            if (!SameFluid(first, flow))
+                return new NodeMixing(model).Combine(flows.Select(f => (Math.Abs(f.MassFlowRate), f.State, f.Mixture!)));
+        return buffers.Fill(first.Mixture!, first.Temperature);
     }
 
     internal static bool SameFluid(Flow first, Flow other) =>

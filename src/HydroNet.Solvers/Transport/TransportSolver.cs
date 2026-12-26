@@ -68,20 +68,22 @@ public sealed class TransportSolver
     }
 
     internal TransportResult SolveOriented(FlowOrientation orientation, Flow?[] supplies, InitialFill fill,
-        double tolerance, bool dynamicMode, CancellationToken token)
+        double tolerance, bool dynamicMode, CancellationToken token, TransportBuffers? buffers = null)
     {
         var graph = orientation.Graph;
+        // The public solver keeps no state between calls, so a steady call takes buffers of its own.
+        buffers ??= new TransportBuffers(graph);
         var mixing = new NodeMixing(_model);
-        var nodes = new Flow?[graph.Nodes.Count];
-        var entries = new Flow[graph.Arcs.Count];
-        var exits = new Flow[graph.Arcs.Count];
+        var nodes = buffers.Nodes;
+        var entries = buffers.Entries;
+        var exits = buffers.Exits;
         var unfed = new List<long>();
 
         foreach (var component in orientation.Components)
         {
             token.ThrowIfCancellationRequested();
             int i = component[0];
-            if (component.Length > 1 || orientation.Incoming[i].Any(IsLoop))
+            if (component.Length > 1 || HasLoop(i))
             {
                 var cycle = new ComponentBalance(_model, supplies, exits, dynamicMode);
                 var blends = cycle.Solve(component, orientation, fill, token);
@@ -104,12 +106,12 @@ public sealed class TransportSolver
                 if (dynamicMode && orientation.Outgoing[i].Count != 0)
                 {
                     var previous = graph.Nodes[i].Model!.CalcFlow;
-                    Propagate(i, previous.Mixture is null ? fill : new InitialFill(previous.Mixture, previous.Temperature));
+                    Propagate(i, previous.Mixture is null ? fill : buffers.Fill(previous.Mixture, previous.Temperature));
                 }
                 continue;
             }
 
-            var blend = dynamicMode ? DynamicMixing.Combine(_model, Inflows(i).ToList()) : mixing.Combine(Inputs(i));
+            var blend = dynamicMode ? DynamicMixing.Combine(_model, CollectInflows(i), buffers) : mixing.Combine(Inputs(i));
             Propagate(i, blend);
             CheckBalance(i);
         }
@@ -137,13 +139,24 @@ public sealed class TransportSolver
             ? PublishDynamic(current, transported, _model)
             : transported;
 
-        bool IsLoop(int a) => graph.Arcs[a].Start == graph.Arcs[a].End;
+        bool IsLoop(int a) => orientation.Starts[a] == orientation.Ends[a];
+
+        bool HasLoop(int index)
+        {
+            var incoming = orientation.Incoming[index];
+            for (int k = 0; k < incoming.Count; k++)
+                if (IsLoop(incoming[k]))
+                    return true;
+            return false;
+        }
 
         void Propagate(int index, InitialFill blend, ComponentBalance? cycle = null)
         {
             nodes[index] = WithState(graph.Nodes[index].Model!.CalcFlow, blend);
-            foreach (int a in orientation.Outgoing[index])
+            var outgoing = orientation.Outgoing[index];
+            for (int k = 0; k < outgoing.Count; k++)
             {
+                int a = outgoing[k];
                 token.ThrowIfCancellationRequested();
                 var arc = graph.Arcs[a].Model!;
                 var (entry, exit) = orientation.Signs[a] > 0
@@ -169,7 +182,7 @@ public sealed class TransportSolver
 
                 Guard.IsTrue(double.IsFinite(temperature) && temperature > 0, nameof(temperature));
                 if (!ReferenceEquals(mixture, blend.Mixture))
-                    mixture = NodeMixing.Normalize(_model, mixture);
+                    mixture = buffers.Normalize(_model, mixture);
                 exits[a] = new Flow(exit.Pressure, exit.MassFlowRate, temperature, mixture).Bind(_model);
             }
         }
@@ -178,12 +191,38 @@ public sealed class TransportSolver
         {
             var outflow = new CompensatedSum();
             outflow.Add(orientation.WithdrawalRates[index]);
-            foreach (int a in orientation.Outgoing[index])
-                if (!IsLoop(a))
-                    outflow.Add(Math.Abs(orientation.ArcRates[a]));
+            var outgoing = orientation.Outgoing[index];
+            for (int k = 0; k < outgoing.Count; k++)
+                if (!IsLoop(outgoing[k]))
+                    outflow.Add(Math.Abs(orientation.ArcRates[outgoing[k]]));
 
-            NodeMixing.CheckBalance(graph.Nodes[index].Id, Inputs(index), nodes[index]!.Value,
-                outflow.Value, dynamicMode ? orientation.BalanceTolerances[index] : tolerance);
+            var node = nodes[index]!.Value;
+            double allowed = dynamicMode ? orientation.BalanceTolerances[index] : tolerance;
+            if (dynamicMode)
+            {
+                var inflow = new CompensatedSum();
+                foreach (var flow in CollectInflows(index))
+                    inflow.Add(Math.Abs(flow.MassFlowRate));
+                if (buffers.IsBalanced(_model, node, inflow.Value, outflow.Value, allowed))
+                    return;
+            }
+            NodeMixing.CheckBalance(graph.Nodes[index].Id, Inputs(index), node, outflow.Value, allowed);
+        }
+
+        List<Flow> CollectInflows(int index)
+        {
+            var inflows = buffers.Inflows;
+            inflows.Clear();
+            if (supplies[index] is { } supply)
+                inflows.Add(supply);
+            var incoming = orientation.Incoming[index];
+            for (int k = 0; k < incoming.Count; k++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!IsLoop(incoming[k]))
+                    inflows.Add(exits[incoming[k]]);
+            }
+            return inflows;
         }
 
         IEnumerable<(double Mass, IFluidState State, IFluidMixture Mixture)> Inputs(int index) =>
@@ -212,9 +251,17 @@ public sealed class TransportSolver
             .Bind(destination);
     }
 
-    internal static bool SameComposition(IFluidMixture entry, IFluidMixture exit) =>
-        ReferenceEquals(entry, exit) || entry.Fractions.Count == exit.Fractions.Count &&
-        entry.Fractions.All(pair => exit.Fractions.TryGetValue(pair.Key, out double value) && value == pair.Value);
+    internal static bool SameComposition(IFluidMixture entry, IFluidMixture exit)
+    {
+        if (ReferenceEquals(entry, exit))
+            return true;
+        if (entry.Fractions.Count != exit.Fractions.Count)
+            return false;
+        foreach (var (id, fraction) in entry.Fractions)
+            if (!exit.Fractions.TryGetValue(id, out double value) || value != fraction)
+                return false;
+        return true;
+    }
 
     private Flow?[] PrepareSupplies(FlowOrientation orientation, InitialFill fill, CancellationToken token)
     {

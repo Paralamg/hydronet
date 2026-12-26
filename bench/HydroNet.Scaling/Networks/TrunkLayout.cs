@@ -23,7 +23,7 @@ internal sealed class TrunkLayout(NetworkBuilder b, double zeroHeadMargin = 1.0)
     private const double ValveXi = 0.15;
     // Approximate total local resistance of a station referred to the velocity in its collectors.
     private const double StationXi = 28;
-    private const double LineValveSpacingKm = 30;
+    private const double LineValveSpacingKm = 10;
     private const double ScenarioSpacingKm = 1000;
     private const double OfftakeLength = 1000;
     private const double ProfileWavelengthKm = 200;
@@ -147,7 +147,7 @@ internal sealed class TrunkLayout(NetworkBuilder b, double zeroHeadMargin = 1.0)
                section.Amplitude * Math.Sin(2 * Math.PI * waves * share);
     }
 
-    // One string of a leg, split into pipes of at most 30 km, with open line valves between them.
+    // One string of a leg, split into pipes of at most 10 km, with open line valves between them.
     private void Line(Section section, long from, long to, double startKm, double endKm, double diameter,
         double headDistance)
     {
