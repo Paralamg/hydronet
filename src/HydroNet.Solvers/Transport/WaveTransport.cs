@@ -19,6 +19,8 @@ internal sealed class WaveTransport
     private readonly bool _preservesFluid;
     private readonly int _refreshDegree;
     private readonly ExceptionDispatchInfo?[] _failures;
+    // An always uniform network never needs the orientation.
+    private FlowOrientation? _orientation;
     private bool _uniformStep;
 
     public WaveTransport(Graph graph, IReadOnlyDictionary<long, IWaveBatchArc> waves, int maxDegree)
@@ -90,7 +92,8 @@ internal sealed class WaveTransport
         }
 
         token.ThrowIfCancellationRequested();
-        var orientation = FlowOrientation.BuildDynamic(graph, _flows, dt, tolerance);
+        var orientation = _orientation ??= new FlowOrientation(graph);
+        orientation.Update(_flows, dt, tolerance);
         _mixing.Solve(orientation, _start, _end, tolerance, token);
         foreach (var (i, wave) in _waves)
         {

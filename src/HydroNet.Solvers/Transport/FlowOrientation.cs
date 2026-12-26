@@ -7,49 +7,83 @@ namespace HydroNet.Solvers.Transport;
 /// <summary>Ориентация переноса для текущих массовых расходов графа.</summary>
 internal sealed class FlowOrientation
 {
-    private FlowOrientation(Graph graph, int[] signs, List<int>[] incoming, List<int>[] outgoing,
-        double[] externalFlows, double[] arcRates, double[] supplyRates, double[] withdrawalRates, double[] tolerances)
+    private readonly FlowComponentOrder _order;
+    private readonly int[] _signs;
+    private readonly List<int>[] _incoming;
+    private readonly List<int>[] _outgoing;
+    private readonly NodeMass[] _balances;
+    private readonly CompensatedSum[] _supplies;
+    private readonly CompensatedSum[] _withdrawals;
+    private readonly double[] _externalFlows;
+    private readonly double[] _arcRates;
+    private readonly double[] _supplyRates;
+    private readonly double[] _withdrawalRates;
+    private readonly double[] _tolerances;
+    private IReadOnlyList<int[]>? _components;
+
+    /// <summary>Выделяет O(N + M) памяти для графа с N узлами и M дугами; данные появляются после <see cref="Update"/>.</summary>
+    /// <param name="graph">Граф с неизменным порядком узлов и дуг на время использования буферов.</param>
+    internal FlowOrientation(Graph graph)
     {
-        BalanceTolerances = tolerances;
+        Guard.IsNotNull(graph);
         Graph = graph;
-        Signs = signs;
-        Incoming = incoming;
-        Outgoing = outgoing;
-        ExternalFlows = externalFlows;
-        ArcRates = arcRates;
-        SupplyRates = supplyRates;
-        WithdrawalRates = withdrawalRates;
-        Components = FlowComponents.Order(graph, signs);
+        int nodeCount = graph.Nodes.Count;
+        int arcCount = graph.Arcs.Count;
+        _order = new FlowComponentOrder(graph);
+        _incoming = new List<int>[nodeCount];
+        _outgoing = new List<int>[nodeCount];
+        for (int i = 0; i < nodeCount; i++)
+        {
+            _incoming[i] = [];
+            _outgoing[i] = [];
+        }
+
+        _signs = new int[arcCount];
+        _arcRates = new double[arcCount];
+        _balances = new NodeMass[nodeCount];
+        _supplies = new CompensatedSum[nodeCount];
+        _withdrawals = new CompensatedSum[nodeCount];
+        _externalFlows = new double[nodeCount];
+        _supplyRates = new double[nodeCount];
+        _withdrawalRates = new double[nodeCount];
+        _tolerances = new double[nodeCount];
     }
 
     /// <summary>Исходный граф с геометрическими концами дуг.</summary>
     public Graph Graph { get; }
 
-    internal IReadOnlyList<double> BalanceTolerances { get; }
+    internal IReadOnlyList<double> BalanceTolerances => _tolerances;
+
+    /// <summary>Индексы узлов <see cref="Arc.Start"/> в порядке дуг.</summary>
+    internal IReadOnlyList<int> Starts => _order.Starts;
+
+    /// <summary>Индексы узлов <see cref="Arc.End"/> в порядке дуг.</summary>
+    internal IReadOnlyList<int> Ends => _order.Ends;
 
     /// <summary>Знаки расходов в порядке <see cref="Network.Graph.Arcs"/> с нулём для исключённых дуг.</summary>
-    public IReadOnlyList<int> Signs { get; }
+    public IReadOnlyList<int> Signs => _signs;
 
     /// <summary>Индексы узлов по сильно связанным компонентам в топологическом порядке.</summary>
-    public IReadOnlyList<int[]> Components { get; }
+    public IReadOnlyList<int[]> Components => _components ??
+        throw new InvalidOperationException("Ориентация переноса ещё не построена.");
 
     /// <summary>Индексы активных входящих дуг для каждого узла из <see cref="Network.Graph.Nodes"/>.</summary>
-    public IReadOnlyList<IReadOnlyList<int>> Incoming { get; }
+    public IReadOnlyList<IReadOnlyList<int>> Incoming => _incoming;
 
     /// <summary>Индексы активных исходящих дуг для каждого узла из <see cref="Network.Graph.Nodes"/>.</summary>
-    public IReadOnlyList<IReadOnlyList<int>> Outgoing { get; }
+    public IReadOnlyList<IReadOnlyList<int>> Outgoing => _outgoing;
 
     /// <summary>Внешние расходы после отсечения по индексам узлов, кг/с. Подача положительна.</summary>
-    public IReadOnlyList<double> ExternalFlows { get; }
+    public IReadOnlyList<double> ExternalFlows => _externalFlows;
 
     /// <summary>Расходы активных дуг в порядке графа, кг/с, знак положителен от начала к концу.</summary>
-    public IReadOnlyList<double> ArcRates { get; }
+    public IReadOnlyList<double> ArcRates => _arcRates;
 
     /// <summary>Суммарные внешние и волновые притоки в узлы, кг/с.</summary>
-    public IReadOnlyList<double> SupplyRates { get; }
+    public IReadOnlyList<double> SupplyRates => _supplyRates;
 
     /// <summary>Суммарные внешние и волновые отборы из узлов, кг/с.</summary>
-    public IReadOnlyList<double> WithdrawalRates { get; }
+    public IReadOnlyList<double> WithdrawalRates => _withdrawalRates;
 
     /// <summary>
     /// Проверяет массовые расходы на концах дуг и узловые балансы и строит порядок переноса
@@ -63,7 +97,9 @@ internal sealed class FlowOrientation
         Guard.IsTrue(double.IsFinite(options.BalanceTolerance) && options.BalanceTolerance > 0,
             nameof(options.BalanceTolerance));
 
-        return BuildCore(graph, options.ZeroFlow, options.BalanceTolerance, null, 0);
+        var orientation = new FlowOrientation(graph);
+        orientation.Fill(options.ZeroFlow, options.BalanceTolerance, null, 0);
+        return orientation;
     }
 
     /// <summary>Строит ориентацию переноса по интегралам <see cref="StepFlows"/> за O(N + M) времени и памяти.</summary>
@@ -73,38 +109,51 @@ internal sealed class FlowOrientation
     /// <param name="tolerance">Допустимая невязка текущего гидравлического слоя, кг/с.</param>
     public static FlowOrientation BuildDynamic(Graph graph, StepFlows flows, double dt, double tolerance)
     {
-        Guard.IsNotNull(graph);
+        var orientation = new FlowOrientation(graph);
+        orientation.Update(flows, dt, tolerance);
+        return orientation;
+    }
+
+    /// <summary>
+    /// Перестраивает ориентацию по новым интегралам, как <see cref="BuildDynamic"/>, в уже выделенных буферах.
+    /// </summary>
+    /// <param name="flows">Интегралы концевых и внешних расходов того же графа, кг.</param>
+    /// <param name="dt">Продолжительность интегрирования, с.</param>
+    /// <param name="tolerance">Допустимая невязка текущего гидравлического слоя, кг/с.</param>
+    /// <remarks>
+    /// O(N + M) времени; новая память нужна только для циклических компонент. Ранее полученные из свойств списки
+    /// меняются вместе с ориентацией. После исключения данные недействительны до следующего успешного вызова.
+    /// </remarks>
+    public void Update(StepFlows flows, double dt, double tolerance)
+    {
         Guard.IsNotNull(flows);
-        Guard.IsTrue(ReferenceEquals(graph, flows.Graph), nameof(flows));
+        Guard.IsTrue(ReferenceEquals(Graph, flows.Graph), nameof(flows));
         Guard.IsTrue(double.IsFinite(dt) && dt > 0, nameof(dt));
         Guard.IsTrue(double.IsFinite(tolerance) && tolerance > 0, nameof(tolerance));
         flows.PrepareBalance(dt);
-        return BuildCore(graph, 0, tolerance, flows, dt);
+        Fill(0, tolerance, flows, dt);
     }
 
-    private static FlowOrientation BuildCore(Graph graph, double zeroFlow, double tolerance, StepFlows? flows, double dt)
+    private void Fill(double zeroFlow, double tolerance, StepFlows? flows, double dt)
     {
-        int nodeCount = graph.Nodes.Count;
-        var indices = new Dictionary<Node, int>(nodeCount);
-        var balances = new NodeMass[nodeCount];
-        var incoming = new List<int>[nodeCount];
-        var outgoing = new List<int>[nodeCount];
+        var graph = Graph;
+        int nodeCount = _incoming.Length;
         for (int i = 0; i < nodeCount; i++)
         {
-            indices.Add(graph.Nodes[i], i);
-            incoming[i] = [];
-            outgoing[i] = [];
+            _incoming[i].Clear();
+            _outgoing[i].Clear();
         }
+        Array.Clear(_balances);
+        Array.Clear(_supplies);
+        Array.Clear(_withdrawals);
+        Array.Clear(_signs);
+        Array.Clear(_arcRates);
 
-        var signs = new int[graph.Arcs.Count];
-        var arcRates = new double[signs.Length];
-        var supplies = new CompensatedSum[nodeCount];
-        var withdrawals = new CompensatedSum[nodeCount];
-        for (int i = 0; i < signs.Length; i++)
+        for (int i = 0; i < _signs.Length; i++)
         {
             var arc = graph.Arcs[i];
-            int from = indices[arc.Start];
-            int to = indices[arc.End];
+            int from = Starts[i];
+            int to = Ends[i];
             double rate;
             double endRate;
             if (flows is null)
@@ -123,10 +172,10 @@ internal sealed class FlowOrientation
                         throw new InvalidOperationException($"Дуга {arc.Id} имеет неконечный средний массовый расход.");
 
                     bool balancedLoop = from == to && rate == endRate;
-                    balances[from].Add(-rate, active: true, isLoop: balancedLoop);
-                    balances[to].Add(endRate, active: true, isLoop: balancedLoop);
-                    AddSource(from, -rate, supplies, withdrawals);
-                    AddSource(to, endRate, supplies, withdrawals);
+                    _balances[from].Add(-rate, active: true, isLoop: balancedLoop);
+                    _balances[to].Add(endRate, active: true, isLoop: balancedLoop);
+                    AddSource(from, -rate, _supplies, _withdrawals);
+                    AddSource(to, endRate, _supplies, _withdrawals);
                     continue;
                 }
             }
@@ -144,21 +193,17 @@ internal sealed class FlowOrientation
 
             bool active = mass > zeroFlow;
             bool isLoop = from == to;
-            balances[from].Add(-mass, active, isLoop);
-            balances[to].Add(mass, active, isLoop);
+            _balances[from].Add(-mass, active, isLoop);
+            _balances[to].Add(mass, active, isLoop);
             if (!active)
                 continue;
 
-            arcRates[i] = rate;
-            signs[i] = Math.Sign(rate);
-            outgoing[from].Add(i);
-            incoming[to].Add(i);
+            _arcRates[i] = rate;
+            _signs[i] = Math.Sign(rate);
+            _outgoing[from].Add(i);
+            _incoming[to].Add(i);
         }
 
-        var externalFlows = new double[nodeCount];
-        var supplyRates = new double[nodeCount];
-        var withdrawalRates = new double[nodeCount];
-        var tolerances = new double[nodeCount];
         for (int i = 0; i < nodeCount; i++)
         {
             var node = graph.Nodes[i];
@@ -175,25 +220,25 @@ internal sealed class FlowOrientation
                 throw new InvalidOperationException($"Узел {node.Id} имеет неконечный внешний массовый расход.");
 
             bool active = Math.Abs(external) > zeroFlow;
-            externalFlows[i] = active ? external : 0;
-            balances[i].Add(external, active);
-            AddSource(i, externalFlows[i], supplies, withdrawals);
-            supplyRates[i] = supplies[i].Value;
-            withdrawalRates[i] = withdrawals[i].Value;
-            if (!double.IsFinite(supplyRates[i]) || !double.IsFinite(withdrawalRates[i]))
+            _externalFlows[i] = active ? external : 0;
+            _balances[i].Add(external, active);
+            AddSource(i, _externalFlows[i], _supplies, _withdrawals);
+            _supplyRates[i] = _supplies[i].Value;
+            _withdrawalRates[i] = _withdrawals[i].Value;
+            if (!double.IsFinite(_supplyRates[i]) || !double.IsFinite(_withdrawalRates[i]))
                 throw new InvalidOperationException($"Узел {node.Id} имеет неконечный суммарный приток или отбор.");
 
             // В невязку трапеции предыдущий принятый слой входит с весом 1/2.
             double integratedTolerance = flows is null
                 ? tolerance
                 : 0.5 * tolerance + 0.5 * Math.Abs(flows.PreviousBalance(i));
-            tolerances[i] = integratedTolerance;
-            balances[i].Check(node.Id, integratedTolerance);
-            if (flows is null && incoming[i].Count == 0 && supplyRates[i] <= 0 && (outgoing[i].Count != 0 || withdrawalRates[i] > 0))
+            _tolerances[i] = integratedTolerance;
+            _balances[i].Check(node.Id, integratedTolerance);
+            if (flows is null && _incoming[i].Count == 0 && _supplyRates[i] <= 0 && (_outgoing[i].Count != 0 || _withdrawalRates[i] > 0))
                 throw new InvalidOperationException($"Узел {node.Id} имеет массовый отток без притока.");
         }
 
-        return new FlowOrientation(graph, signs, incoming, outgoing, externalFlows, arcRates, supplyRates, withdrawalRates, tolerances);
+        _components = _order.Build(_signs);
     }
 
     private static void AddSource(int nodeIndex, double rate, CompensatedSum[] supplies, CompensatedSum[] withdrawals)
