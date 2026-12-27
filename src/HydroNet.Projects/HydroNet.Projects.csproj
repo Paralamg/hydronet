@@ -12,6 +12,7 @@
         <ProjectReference Include="../HydroNet.Fluids/HydroNet.Fluids.csproj" />
         <ProjectReference Include="../HydroNet.Network/HydroNet.Network.csproj" />
         <ProjectReference Include="../HydroNet.Solvers/HydroNet.Solvers.csproj" />
+        <InternalsVisibleTo Include="HydroNet.Calibration" />
         <InternalsVisibleTo Include="HydroNet.Projects.Tests" />
     </ItemGroup>
 

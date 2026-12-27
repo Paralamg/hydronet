@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="CommunityToolkit.Diagnostics" Version="8.4.0" />
+        <ProjectReference Include="../HydroNet.Projects/HydroNet.Projects.csproj" />
+        <InternalsVisibleTo Include="HydroNet.Calibration.Tests" />
+    </ItemGroup>
+
+</Project>
