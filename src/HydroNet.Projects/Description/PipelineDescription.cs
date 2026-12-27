@@ -8,6 +8,10 @@ namespace HydroNet.Projects.Description;
 /// <param name="Oils">Паспорта нефтей.</param>
 /// <param name="DataPoints">Точки данных.</param>
 /// <param name="AtmosphericPressure">Атмосферное давление, Па. Связывает избыточное давление с абсолютным.</param>
+/// <param name="DefaultMaxGap">
+/// Допустимое молчание точек данных без своего <see cref="DataPointDescription.MaxGap"/>, с. На положение оборудования не
+/// действует. <see langword="null"/> — значение проверки архива.
+/// </param>
 /// <remarks>Порядок объектов в списках не влияет на результат расчёта. Описание проверяет <see cref="PipelineProject"/>.</remarks>
 public sealed record PipelineDescription(
     IReadOnlyList<NodeDescription> Nodes,
@@ -16,4 +20,5 @@ public sealed record PipelineDescription(
     IReadOnlyList<ProfileDescription> Profiles,
     IReadOnlyList<OilDescription> Oils,
     IReadOnlyList<DataPointDescription> DataPoints,
-    double AtmosphericPressure = 101325);
+    double AtmosphericPressure = 101325,
+    double? DefaultMaxGap = null);

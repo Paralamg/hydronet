@@ -15,6 +15,7 @@ internal sealed class ProjectReader
     private readonly CancellationToken _token;
     private readonly List<ProjectIssue> _issues = [];
     private bool _hasErrors;
+    private double? _defaultMaxGap;
 
     // Place of the object being read.
     private string _file = "", _object = "";
@@ -55,7 +56,7 @@ internal sealed class ProjectReader
 
         _token.ThrowIfCancellationRequested();
         var description = new PipelineDescription(nodes, pipes, equipment, profiles, oils, points,
-            models!.AtmosphericPressure ?? 101325);
+            models!.AtmosphericPressure ?? 101325, _defaultMaxGap);
         _issues.AddRange(DescriptionValidator.ValidateFiles(description, regimes));
         return new ProjectCheckResult(_issues.Any(issue => issue.Severity == IssueSeverity.Error)
             ? null
@@ -336,17 +337,23 @@ internal sealed class ProjectReader
         var points = new List<DataPointDescription>();
         if (Parse<DataPointsDocument>(ProjectFiles.DataPoints) is not { } document)
             return points;
+        _defaultMaxGap = document.DefaultMaxGap;
         foreach (var point in Items(document.DataPoints, "data_points"))
         {
             At(ProjectFiles.DataPoints, point.Id is { } id ? Label.DataPoint(id, point.Name) : "data_points");
             if (point.Node is null == point.Arc is null)
                 Fail("требуется ровно одно из полей: node, arc");
-            if (point.Error is null == point.RelativeError is null)
+            if (point.Quantity is { } quantity && ((DataPointQuantity)quantity).IsPosition())
+            {
+                if (point.Error is not null || point.RelativeError is not null)
+                    Fail("у положения оборудования нет погрешности: поля error и relative_error не задаются");
+            }
+            else if (point.Error is null == point.RelativeError is null)
                 Fail("требуется ровно одно из полей: error, relative_error");
             points.Add(new DataPointDescription(Need(point.Id, "id"),
                 point.Node is { } node ? new DataPointLocation.AtNode(node) : new DataPointLocation.OnArc(point.Arc ?? 0),
                 (DataPointQuantity)Need(point.Quantity, "quantity"), point.RelativeError ?? point.Error ?? 0,
-                point.RelativeError is not null, point.Name));
+                point.RelativeError is not null, point.Name, point.MaxGap, point.Min, point.Max));
         }
 
         return points;

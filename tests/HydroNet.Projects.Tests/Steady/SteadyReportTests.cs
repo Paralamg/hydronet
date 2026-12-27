@@ -14,7 +14,8 @@ public class SteadyReportTests
         [new(1, "PS1|in", 701_325, 293.15, 590.5), new(2, null, 1_101_325, 293.15, -590.5)],
         [new(102, "PS1-PS2", 590.5, 2500 / 3600.0, 2_601_325, 1_101_325, 901_325, 60_500)],
         [new(101, "МНА-1", -1e-12, 1.9e6, true)],
-        [new(1, "PT-1", DataPointQuantity.GaugePressure, 1.234e6), new(2, null, DataPointQuantity.Temperature, 263.15)],
+        [new(1, "PT-1", DataPointQuantity.GaugePressure, 1.234e6), new(2, null, DataPointQuantity.Temperature, 263.15),
+            new(3, null, DataPointQuantity.Frequency, 0.9), new(4, null, DataPointQuantity.Opening, 0.25)],
         ["теплообмен с грунтом не учтён"]);
 
     [TestCase("ru-RU")]
@@ -30,6 +31,8 @@ public class SteadyReportTests
             Assert.That(text, Does.Contain("| 102 | PS1-PS2 | 2500.0 | 2125.8 | 2.500 | 1.000 | 0.800 | 60.5 |"));
             Assert.That(text, Does.Contain("| 1 | PT-1 | давление избыточное | 1.234 | МПа |"));
             Assert.That(text, Does.Contain("| 2 |  | температура | -10.0 | °C |"));
+            Assert.That(text, Does.Contain("| 3 |  | частота | 0.900 | доля |"));
+            Assert.That(text, Does.Contain("| 4 |  | открытие | 0.250 | доля |"));
             Assert.That(text, Does.Contain("теплообмен с грунтом не учтён"));
         }
         finally

@@ -143,7 +143,7 @@ public static class SteadyCalculation
                     model is IClosableArc { IsClosed: true } or CheckValveModel { IsClosed: true });
             })],
             [.. description.DataPoints.OrderBy(point => point.Id).Select(point => new DataPointValue(point.Id, point.Name,
-                point.Quantity, Measure(point.Quantity, FlowAt(point.Location, network), description.AtmosphericPressure)))],
+                point.Quantity, Measure(point, network, description.AtmosphericPressure)))],
             ["теплообмен с грунтом не учтён, температура вдоль труб не меняется", "противотурбулентная присадка не учтена",
                 .. ReceivingSupplies(network, description), .. project.Warnings.Select(warning => warning.ToString())]);
     }
@@ -208,6 +208,11 @@ public static class SteadyCalculation
         DataPointLocation.OnArc { Arc: var arc } => network.Graph.GetArc(arc).Model!.InletFlow,
         _ => throw new ArgumentOutOfRangeException(nameof(location))
     };
+
+    private static double Measure(DataPointDescription point, PipelineNetwork network, double atmosphericPressure) =>
+        point.Quantity.IsPosition() && point.Location is DataPointLocation.OnArc { Arc: var arc }
+            ? network.Regime.EquipmentPositions.GetValueOrDefault(arc, 1)
+            : Measure(point.Quantity, FlowAt(point.Location, network), atmosphericPressure);
 
     private static double Measure(DataPointQuantity quantity, Flow flow, double atmosphericPressure) => quantity switch
     {

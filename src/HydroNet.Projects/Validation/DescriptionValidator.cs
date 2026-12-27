@@ -102,6 +102,9 @@ public static class DescriptionValidator
             foreach (var oil in description.Oils)
                 CheckOil(oil);
 
+            At(ProjectFiles.DataPoints, "data_points");
+            if (description.DefaultMaxGap is { } defaultGap)
+                Positive(defaultGap, "default_max_gap");
             var points = new HashSet<long>();
             foreach (var point in description.DataPoints)
                 CheckDataPoint(point, points);
@@ -345,17 +348,29 @@ public static class DescriptionValidator
         {
             At(ProjectFiles.DataPoints, Label.DataPoint(point.Id, point.Name));
             CheckId(point.Id, ids.Add(point.Id));
-            Positive(point.Error, "погрешность");
+            var isPosition = point.Quantity.IsPosition();
+            if (isPosition)
+                Require(point.Error == 0 && !point.IsErrorRelative, "у положения оборудования погрешность не задаётся");
+            else
+                Positive(point.Error, "погрешность");
+            if (point.MaxGap is { } gap)
+                Positive(gap, "max_gap");
+            Require((point.Min is not { } min || double.IsFinite(min)) && (point.Max is not { } max || double.IsFinite(max)) &&
+                    !(point.Min >= point.Max), "min и max: требуются конечные значения, min меньше max");
             if (!Enum.IsDefined(point.Quantity))
                 Error("неизвестная величина");
-            else if (point.Quantity.IsFlow() != point.Location is DataPointLocation.OnArc)
-                Error(point.Quantity.IsFlow()
-                    ? "расход привязывается к дуге: в узле с несколькими дугами он неоднозначен"
+            else if ((point.Quantity.IsFlow() || isPosition) != point.Location is DataPointLocation.OnArc)
+                Error(isPosition ? "положение оборудования привязывается к дуге"
+                    : point.Quantity.IsFlow() ? "расход привязывается к дуге: в узле с несколькими дугами он неоднозначен"
                     : "давление, температура и свойства нефти привязываются к узлу");
             else if (point.Location is DataPointLocation.AtNode { Node: var node } && !_nodes.ContainsKey(node))
                 Error($"неизвестен {Label.Node(node)}");
             else if (point.Location is DataPointLocation.OnArc { Arc: var arc } && !_pipes.ContainsKey(arc) && !_equipment.ContainsKey(arc))
                 Error($"неизвестна {Label.Arc(arc)}");
+            else if (point is { Quantity: DataPointQuantity.Frequency, Location: DataPointLocation.OnArc { Arc: var pump } })
+                Require(_equipment.GetValueOrDefault(pump) is PumpDescription, "frequency задаётся только на дуге, где стоит насос");
+            else if (point is { Quantity: DataPointQuantity.Opening, Location: DataPointLocation.OnArc { Arc: var valve } })
+                Require(_equipment.GetValueOrDefault(valve) is ValveDescription, "opening задаётся только на дуге с задвижкой");
         }
 
         private void At(string file, string name) => (_file, _object) = (file, name);

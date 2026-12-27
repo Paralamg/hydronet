@@ -78,6 +78,8 @@ public static class SteadyReport
         DataPointQuantity.Temperature => ["температура", Number(point.Value - 273.15, 1), "°C"],
         DataPointQuantity.Density => ["плотность", Number(point.Value, 1), "кг/м³"],
         DataPointQuantity.KinematicViscosity => ["вязкость", Number(point.Value * 1e6, 2), "сСт"],
+        DataPointQuantity.Frequency => ["частота", Number(point.Value, 3), "доля"],
+        DataPointQuantity.Opening => ["открытие", Number(point.Value, 3), "доля"],
         _ => throw new ArgumentOutOfRangeException(nameof(point))
     };
 
