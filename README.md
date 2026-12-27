@@ -244,11 +244,12 @@ Console.WriteLine($"{source.CalcFlow.Pressure} Pa");
 
 ### Описание трубопровода файлами
 
-Поверх расчётного ядра стоят два проекта. Ядро от них не зависит.
+Поверх расчётного ядра стоят три проекта. Ядро от них не зависит.
 
 | Проект | Ответственность |
 |---|---|
 | `HydroNet.Projects` | Описание трубопровода, файлы JSON, проверка, стационарный расчёт |
+| `HydroNet.Calibration` | Чтение архива измерений и его проверка |
 | `HydroNet.Cli` | Команда `hydronet`: ключи, печать, код завершения |
 
 Трубопровод описывается папкой. Большие файлы создаёт программа, например методом `PipelineProject.Save`; [examples/section](examples/section) — небольшой вымышленный участок.
@@ -260,15 +261,17 @@ section/
   profiles.json      профили трасс: [координата, отметка]
   fluids.json        нефти
   data_points.json   точки данных: где и что измеряется; файл необязателен
+  archive.json       коды качества и решения инженера для проверки архива; файл необязателен
   regimes/*.json     границы и положение оборудования; имя файла — имя режима
 ```
 
 ```sh
 dotnet run --project src/HydroNet.Cli -- check examples/section
 dotnet run --project src/HydroNet.Cli -- steady examples/section --regime winter
+dotnet run --project src/HydroNet.Cli -- archive examples/section --data examples/section-archive.csv
 ```
 
-`check` проверяет файлы в два этапа: сначала запись и обязательные поля, затем связи и физический смысл. `steady` рассчитывает режим и значения в точках данных. Обе команды пишут отчёты Markdown и JSON в папку `reports` проекта, другую папку задаёт ключ `--report`. Код завершения: 0 — успех, 1 — ошибка данных, 2 — расчёт не выполнен или команда прервана.
+`check` проверяет файлы в два этапа: сначала запись и обязательные поля, затем связи и физический смысл. `steady` рассчитывает режим и значения в точках данных. `archive` проверяет [архив измерений](#проверка-архива-измерений). Все команды пишут отчёты Markdown и JSON в папку `reports` проекта, другую папку задаёт ключ `--report`. Код завершения: 0 — успех, 1 — ошибка данных, 2 — расчёт не выполнен или команда прервана.
 
 **Единицы.** Все величины в СИ, единицы в файлах не пишутся: м, Па, К, кг/с, м³/с, кг/м³, м²/с, Дж/(кг·К), доли вместо процентов. Давления абсолютные, кроме точек данных `gauge_pressure`. О неправдоподобных значениях `check` предупреждает: так видны, например, миллиметры вместо метров.
 
@@ -319,6 +322,73 @@ dotnet run --project src/HydroNet.Cli -- steady examples/section --regime winter
 Необязательные поля для проверки архива измерений: `max_gap` — допустимое молчание точки в секундах, `default_max_gap` в начале файла — то же для точек без своего значения, `min` и `max` — допустимый диапазон в СИ. На положение оборудования действует только собственный `max_gap`: обычно оно записывается лишь при переключении.
 
 Теплообмен с грунтом и присадка пока не учитываются, отчёт об этом напоминает.
+
+### Проверка архива измерений
+
+Команда `archive` показывает, какие датчики и периоды архива пригодны, сомнительны или исключены и почему. Исходные данные не меняются. Архив — одна таблица CSV:
+
+```text
+time;data_point;value;quality
+2026-08-01T00:00:00Z;1;5630000;192
+2026-08-01T00:00:02Z;2;0.694;192
+```
+
+- `time` — время со смещением: `Z` или `+03:00`. Строки идут по возрастанию времени.
+- `data_point` — `id` из `data_points.json`, `value` — значение в СИ; пустое означает, что измерения нет.
+- `quality` — код признака качества SCADA. Столбец необязателен.
+
+Период задают ключи `--from` и `--to`, без них берётся весь файл. Отчёты называются `archive-report.md` и `archive-report.json`. Они содержат имена и даты и не обезличены.
+
+| Признак | Правило по умолчанию |
+|---|---|
+| Пропуск | молчание дольше `max_gap`, без него — 10 минут |
+| Невозможное значение | вне `min`–`max` точки или обычного диапазона величины |
+| Скачок | одиночное значение отличается от соседних по времени больше чем на 10 погрешностей |
+| Застывание | значение не меняется дольше часа, а давление или расход в соседних точках сдвинулись больше чем на 3 погрешности |
+| Качество | код из списка `bad` или `uncertain` |
+
+Застывший датчик исключается, если сдвинулись хотя бы два соседа. Если сдвинулся один или соседей нет, он только сомнителен.
+
+Файл `archive.json` в папке проекта описывает коды качества и решения инженера. Решение сильнее проверки, найденная причина остаётся в отчёте. Пока коды не описаны, они не влияют на результат, а отчёт перечисляет встреченные.
+
+```json
+{
+  "version": 1,
+  "quality": { "good": ["192"], "uncertain": ["64"], "bad": ["0"] },
+  "overrides": [
+    { "data_point": 1, "from": "2026-08-03T14:10:00Z", "to": "2026-08-19T08:00:00Z", "status": "excluded", "comment": "замена датчика" }
+  ]
+}
+```
+
+Из C# вместо таблицы можно подключить любой источник, например базу данных:
+
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using HydroNet.Calibration.Archive;
+using HydroNet.Calibration.Measurements;
+using HydroNet.Projects;
+
+var project = PipelineProject.Load("section");
+var result = await ArchiveCheck.RunAsync(project, new MySource(), settings: ArchiveSettings.Load("section"));
+Console.WriteLine(ArchiveReport.ToMarkdown(result));
+foreach (var window in result.Points[0].Windows)   // сводка по 5 минутам: медиана, минимум, максимум
+    Console.WriteLine($"{window.Start:O} {window.Median}");
+
+class MySource : IMeasurementSource
+{
+    public async IAsyncEnumerable<Sample> ReadAsync(DateTime? from, DateTime? to,
+        [EnumeratorCancellation] CancellationToken token)
+    {
+        // Время UTC, по неубыванию: в SQL-запросе это ORDER BY time.
+        yield return new Sample(new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc), 1, 5.63e6, "192");
+        yield return new Sample(new DateTime(2026, 8, 1, 0, 1, 0, DateTimeKind.Utc), 1, 5.64e6, "192");
+    }
+}
+```
 
 ### То же из C#
 
