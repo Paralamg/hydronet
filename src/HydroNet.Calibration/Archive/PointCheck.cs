@@ -43,7 +43,7 @@ internal sealed class PointCheck
         (_point, _range, _thresholds, _codes, _from) = (point, range, settings.Thresholds, settings.Quality, from.Ticks);
         _isPosition = point.Quantity.IsPosition();
         // Positions are recorded when they change, so that their silence means nothing by default.
-        _maxGap = point.MaxGap is { } gap ? ToTicks(gap)
+        _maxGap = point.MaxGap is { } gap ? ToTimeSpan(gap).Ticks
             : _isPosition ? long.MaxValue : (defaultMaxGap ?? _thresholds.DefaultMaxGap).Ticks;
         _windows = new WindowBuilder(_from, _thresholds.Window.Ticks);
         _units = ValueRange.OtherUnits(point.Quantity);
@@ -255,8 +255,9 @@ internal sealed class PointCheck
     private static StatusInterval Excluded(long from, long to, StatusReason reason) =>
         new(Utc(from), Utc(to), DataStatus.Excluded, reason, []);
 
-    private static long ToTicks(double seconds) =>
-        seconds < TimeSpan.MaxValue.TotalSeconds ? TimeSpan.FromSeconds(seconds).Ticks : long.MaxValue;
+    /// <summary>Converts seconds; a value too large for the type means no limit.</summary>
+    public static TimeSpan ToTimeSpan(double seconds) =>
+        seconds < TimeSpan.MaxValue.TotalSeconds ? TimeSpan.FromSeconds(seconds) : TimeSpan.MaxValue;
 
     private static DateTime Utc(long ticks) => new(ticks, DateTimeKind.Utc);
 
