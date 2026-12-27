@@ -9,8 +9,6 @@ namespace HydroNet.Projects.Files;
 /// <summary>Reads a project folder. The description is validated once every file is parsed and complete.</summary>
 internal sealed class ProjectReader
 {
-    private static readonly byte[] ByteOrderMark = [0xEF, 0xBB, 0xBF];
-
     private readonly string _directory;
     private readonly CancellationToken _token;
     private readonly List<ProjectIssue> _issues = [];
@@ -66,7 +64,7 @@ internal sealed class ProjectReader
     /// <summary>Lists the regime files and warns about files that are never read: most likely their names are mistyped.</summary>
     private string[] FindRegimes()
     {
-        foreach (var name in Names(_directory).Where(name => IsJson(name) && !ProjectFiles.All.Contains(name)))
+        foreach (var name in Names(_directory).Where(name => IsJson(name) && !ProjectFiles.All.Contains(name) && name != ProjectFiles.Archive))
             Unused(name);
         var folder = Path.Combine(_directory, ProjectFiles.RegimeFolder);
         var names = Directory.Exists(folder) ? Names(folder) : [];
@@ -88,78 +86,7 @@ internal sealed class ProjectReader
     {
         _token.ThrowIfCancellationRequested();
         At(file, "");
-        ReadOnlySpan<byte> bytes = [];
-        try
-        {
-            bytes = File.ReadAllBytes(Path.Combine(_directory, file));
-            if (bytes.StartsWith(ByteOrderMark))
-                bytes = bytes[ByteOrderMark.Length..];
-            if (JsonSerializer.Deserialize<T>(bytes, ProjectJson.Options) is not { } document)
-                Fail("файл пуст");
-            else if (Need(document.Version, "version") != Document.CurrentVersion)
-            {
-                if (document.Version is { } version)
-                    FailVersion(version);
-            }
-            else
-                return document;
-        }
-        catch (JsonException error)
-        {
-            // Another version may have other fields, so an unknown field would be a misleading reason.
-            if (FindVersion(bytes) is { } version and not Document.CurrentVersion)
-                FailVersion(version);
-            else
-                Fail(Explain(error), (int?)error.LineNumber + 1);
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
-        {
-            Fail("файл не найден");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            Fail($"файл не читается: {error.Message}");
-        }
-
-        return null;
-    }
-
-    private void FailVersion(int version) =>
-        Fail($"version {version} не поддерживается, требуется {Document.CurrentVersion}");
-
-    /// <summary>Finds the version in a file that does not match the format.</summary>
-    private static int? FindVersion(ReadOnlySpan<byte> json)
-    {
-        try
-        {
-            var reader = new Utf8JsonReader(json);
-            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
-                return null;
-            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
-            {
-                var isVersion = reader.ValueTextEquals("version"u8);
-                reader.Read();
-                if (isVersion)
-                    return reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var version) ? version : null;
-                reader.Skip();
-            }
-        }
-        catch (Exception error) when (error is JsonException or InvalidOperationException)
-        {
-            // Broken before the version: the original error is the best explanation.
-        }
-
-        return null;
-    }
-
-    private static string Explain(JsonException error)
-    {
-        var place = error.Path is { Length: > 2 } path ? $" в {path[2..]}" : ""; // without "$."
-        if (error.InnerException is JsonException)
-            return $"ошибка в записи JSON{place}";
-        if (error.Message.Contains("could not be mapped"))
-            return $"неизвестное поле{place}";
-        return error.Message.Contains("Duplicate property") ? $"повторяется поле{place}" : $"недопустимое значение{place}";
+        return DocumentReader.Read<T>(_directory, file, Fail);
     }
 
     private (List<NodeDescription>, List<PipeDescription>, List<EquipmentDescription>) Join(TopologyDocument topology,
