@@ -5,7 +5,11 @@ using HydroNet.Projects.Description;
 namespace HydroNet.Calibration.Archive;
 
 /// <summary>A stretch of time when a point repeated one value.</summary>
-internal readonly record struct ConstantRun(DateTime From, DateTime To, double Value);
+/// <param name="From">Time of the first equal value.</param>
+/// <param name="To">Time of the next other value, or the end of the allowed silence.</param>
+/// <param name="Value">The value.</param>
+/// <param name="AnswerDelay">Time at the end when the sensor may have had no chance yet to show a new regime.</param>
+internal readonly record struct ConstantRun(DateTime From, DateTime To, double Value, TimeSpan AnswerDelay = default);
 
 /// <summary>
 /// Checks one point while its samples are read. Memory depends on the number of windows and findings, not of samples.
@@ -33,7 +37,7 @@ internal sealed class PointCheck
     private readonly Entry[] _recent = new Entry[Capacity];
     private int _count, _next;
 
-    private (double Value, long Start, long Last)? _run;
+    private (double Value, long Start, long Last, long MaxStep)? _run;
     private string? _code;
     private StatusReason _codeReason;
     private long _codeCount, _valueCount, _outOfRange;
@@ -118,8 +122,9 @@ internal sealed class PointCheck
 
     private void AddFirstGap(long first)
     {
-        // The previous value may lie just before the period. A position must be known exactly.
-        if (first > _from && (_isPosition || first - _from > _maxGap))
+        // The previous value may lie just before the period, but a long allowed silence is no reason to assume it for hours.
+        // A position must be known exactly.
+        if (first > _from && (_isPosition || first - _from > Math.Min(_maxGap, _thresholds.DefaultMaxGap.Ticks)))
             _gaps.Add(Excluded(_from, first, StatusReason.Gap));
     }
 
@@ -189,12 +194,12 @@ internal sealed class PointCheck
             return;
         if (_run is { } run && run.Value.Equals(entry.Value) && entry.Time - run.Last <= _maxGap)
         {
-            _run = run with { Last = entry.Time };
+            _run = run with { Last = entry.Time, MaxStep = Math.Max(run.MaxStep, entry.Time - run.Last) };
             return;
         }
 
         CloseRun(entry.Time);
-        _run = entry.Reason is StatusReason.OutOfRange or StatusReason.Spike ? null : (entry.Value, entry.Time, entry.Time);
+        _run = entry.Reason is StatusReason.OutOfRange or StatusReason.Spike ? null : (entry.Value, entry.Time, entry.Time, 0);
     }
 
     private void CloseRun(long time)
@@ -202,8 +207,11 @@ internal sealed class PointCheck
         if (_run is not { } run)
             return;
         var end = time - run.Last > _maxGap ? run.Last + _maxGap : time;
-        if (end - run.Start > _thresholds.StuckDuration.Ticks)
-            ConstantRuns.Add(new ConstantRun(Utc(run.Start), Utc(end), run.Value));
+        if (end - run.Start <= _thresholds.StuckDuration.Ticks)
+            return;
+        // A polled sensor answers at the next poll. One recorded on change may be silent for days, but answers soon.
+        var delay = Math.Min(end - run.Last, Math.Max(_thresholds.DefaultMaxGap.Ticks, run.MaxStep));
+        ConstantRuns.Add(new ConstantRun(Utc(run.Start), Utc(end), run.Value, TimeSpan.FromTicks(delay)));
     }
 
     private StatusReason Classify(in Sample sample)

@@ -12,6 +12,9 @@ public static class ArchiveCheck
 {
     private const long ProgressStep = 1_000_000;
 
+    // Windows are kept for the whole period, so one row dated 1970 would take gigabytes.
+    private const int MaxPeriodDays = 3660;
+
     /// <summary>Проверяет архив за один проход. Исходные данные не исправляются и не заполняются.</summary>
     /// <param name="project">Проект с точками данных.</param>
     /// <param name="source">Источник измерений.</param>
@@ -26,7 +29,7 @@ public static class ArchiveCheck
     /// </remarks>
     /// <exception cref="ArgumentException">Начало периода не раньше конца, время задано не в UTC или пороги недопустимы.</exception>
     /// <exception cref="ProjectException">Настройки противоречивы или относятся к неизвестной точке данных.</exception>
-    /// <exception cref="MeasurementException">Источник не читается, нарушает порядок времени или пуст за период.</exception>
+    /// <exception cref="MeasurementException">Источник не читается, нарушает порядок времени, пуст за период или охватывает больше 10 лет.</exception>
     /// <exception cref="OperationCanceledException">Проверка отменена.</exception>
     public static async Task<ArchiveCheckResult> RunAsync(PipelineProject project, IMeasurementSource source, DateTime? from = null,
         DateTime? to = null, ArchiveSettings? settings = null, IProgress<ArchiveProgress>? progress = null, CancellationToken token = default)
@@ -49,6 +52,8 @@ public static class ArchiveCheck
                 throw new MeasurementException($"Источник измерений нарушил порядок времени: {sample.Time:O} после {last:O}.");
             if (sample.Time < from || sample.Time >= to)
                 continue;
+            if (count > 0 && IsTooLong(start, sample.Time))
+                throw TooLong(start, sample.Time);
             last = sample.Time;
             if (count++ == 0)
             {
@@ -72,6 +77,8 @@ public static class ArchiveCheck
         if (count == 0)
             throw new MeasurementException("За период нет ни одного измерения.");
         var end = to ?? last;
+        if (IsTooLong(start, end))
+            throw TooLong(start, end);
         if (start >= end)
             throw new MeasurementException("Все измерения относятся к одному моменту: задайте границы периода.");
 
@@ -81,7 +88,7 @@ public static class ArchiveCheck
         PointCheckResult[] results = [.. points.Select(point => Conclude(point, neighbors[point.Id]))];
         var codes = CountCodes(checks.Values);
         return new ArchiveCheckResult(start, end, count, results, unknown, codes,
-            [.. Warnings(points, checks, unknown, settings.Quality is null ? codes : [])]);
+            [.. source.Warnings, .. Warnings(points, checks, unknown, settings.Quality is null ? codes : [])]);
 
         PointCheckResult Conclude(DataPointDescription point, IReadOnlyList<long> near)
         {
@@ -96,12 +103,21 @@ public static class ArchiveCheck
         }
     }
 
+    private static bool IsTooLong(DateTime from, DateTime to) => (to - from).TotalDays > MaxPeriodDays;
+
+    private static string DescribeLong(DateTime from, DateTime to) =>
+        $"Период {from:yyyy-MM-dd} – {to:yyyy-MM-dd} длиннее 10 лет: проверьте даты в архиве или сузьте период.";
+
+    private static MeasurementException TooLong(DateTime from, DateTime to) => new(DescribeLong(from, to));
+
     private static void CheckArguments(PipelineDescription description, ArchiveSettings settings, DateTime? from, DateTime? to)
     {
         if (from is { Kind: not DateTimeKind.Utc } || to is { Kind: not DateTimeKind.Utc })
             ThrowHelper.ThrowArgumentException("Границы периода задаются в UTC.");
         if (from >= to)
             ThrowHelper.ThrowArgumentException("Начало периода должно быть раньше конца.");
+        if (from is { } first && to is { } last && IsTooLong(first, last))
+            ThrowHelper.ThrowArgumentException(DescribeLong(first, last));
         var thresholds = settings.Thresholds;
         if (thresholds.Window <= TimeSpan.Zero || TimeSpan.TicksPerDay % thresholds.Window.Ticks != 0)
             ThrowHelper.ThrowArgumentException("Сутки должны делиться на окно сводки без остатка.");

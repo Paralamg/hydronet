@@ -26,13 +26,18 @@ public sealed class CsvMeasurementSource : IMeasurementSource
     }
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Warnings { get; private set; } = [];
+
+    /// <inheritdoc/>
     /// <exception cref="MeasurementException">Файл не читается, строка записана неверно или время убывает.</exception>
     public async IAsyncEnumerable<Sample> ReadAsync(DateTime? from, DateTime? to, [EnumeratorCancellation] CancellationToken token)
     {
+        Warnings = [];
         using var reader = Open();
         var parser = new Parser(Path.GetFileName(_path));
         var buffer = new char[BufferLength];
         var (start, end) = (0, 0);
+        var hasUnfinishedLine = false;
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -46,6 +51,7 @@ public sealed class CsvMeasurementSource : IMeasurementSource
                     break;
                 var line = buffer.AsMemory(start, isLast ? end - start : length);
                 start = isLast ? end : start + length + 1;
+                hasUnfinishedLine = isLast;
                 if (!parser.TryParse(line.Span, out var sample) || sample.Time < from)
                     continue;
                 if (sample.Time >= to)
@@ -65,6 +71,9 @@ public sealed class CsvMeasurementSource : IMeasurementSource
         }
 
         parser.Complete();
+        // A cut number is still a number, so that only the missing line break can tell.
+        if (hasUnfinishedLine)
+            Warnings = [parser.Describe("последняя строка не завершена переводом строки, файл может быть обрезан")];
     }
 
     private StreamReader Open()
@@ -153,7 +162,9 @@ public sealed class CsvMeasurementSource : IMeasurementSource
         }
 
         public MeasurementException Error(string message, int offset = 0) =>
-            new($"{file}:{_line + offset}: {message}", _line + offset);
+            new(Describe(message, offset), _line + offset);
+
+        public string Describe(string message, int offset = 0) => $"{file}:{_line + offset}: {message}";
 
         private double Number(ReadOnlySpan<char> text)
         {

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using HydroNet.Calibration.Archive;
 using HydroNet.Calibration.Measurements;
+using HydroNet.Projects;
 using HydroNet.Projects.Validation;
 using NUnit.Framework;
 using static HydroNet.Calibration.Tests.Archive.ArchiveSamples;
@@ -171,6 +172,57 @@ public class ArchiveCheckTests
         cancellation.Cancel();
         Assert.That(async () => await ArchiveCheck.RunAsync(Project(), new ListSource(Drift()), token: cancellation.Token),
             Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    [TestCase(1, 0, 600)]
+    [TestCase(5, 0, 600)]
+    [TestCase(10, 0, 600)]
+    [TestCase(30, 0, 7200)]
+    [TestCase(0, 6, 86400)]
+    public async Task LateAnswerToNewRegimeIsNotStuck(int period, int delay, double maxGap)
+    {
+        // Ten steady hours, then a new regime at minute 601. Point 2 is polled more rarely than its neighbours or is
+        // recorded on change (period 0) and answers a few minutes later.
+        var project = Project();
+        project = new PipelineProject(project.Description with
+        {
+            DataPoints = [.. project.Description.DataPoints.Select(point => point.Id == 2 ? point with { MaxGap = maxGap } : point)]
+        }, project.Regimes);
+        var samples = Enumerable.Range(0, 720).SelectMany(minute => new long[] { 1, 2, 3 }
+            .Where(point => point != 2 || (period > 0 ? minute % period == 0 : minute == 0 || minute == 601 + delay))
+            .Select(point => new Sample(From.AddMinutes(minute), point, (minute >= 601 ? 5e6 : 4e6) + (point == 2 ? 0 : minute % 7), null)));
+        var result = await ArchiveCheck.RunAsync(project, new ListSource(samples), From, From.AddMinutes(720));
+        Assert.That(Point(result, 2).Findings, Is.Empty);
+    }
+
+    [Test]
+    public void RejectsImplausiblyLongPeriod()
+    {
+        var wrong = new Sample(new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1, 5e6, null);
+        var error = Assert.ThrowsAsync<MeasurementException>(() => ArchiveCheck.RunAsync(Project(), new ListSource(Drift().Prepend(wrong))))!;
+        Assert.That(error.Message, Does.Contain("1970-01-01").And.Contain("2026-08-01"));
+        Assert.ThrowsAsync<ArgumentException>(() => Run(Drift(), from: wrong.Time));
+        Assert.ThrowsAsync<MeasurementException>(() =>
+            ArchiveCheck.RunAsync(Project(), new ListSource([wrong]), to: To));
+    }
+
+    [Test]
+    public async Task WarnsAboutUnfinishedLastLine()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            const string text = "time;data_point;value\n2026-08-01T00:00:00Z;1;5000000\n2026-08-01T00:01:00Z;1;5000000";
+            await File.WriteAllTextAsync(path, text);
+            var result = await ArchiveCheck.RunAsync(Project(), new CsvMeasurementSource(path));
+            Assert.That(result.Warnings.Single(), Does.Contain("обрезан").And.Contain(":3"));
+            await File.WriteAllTextAsync(path, text + "\n");
+            Assert.That((await ArchiveCheck.RunAsync(Project(), new CsvMeasurementSource(path))).Warnings, Is.Empty);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static IEnumerable<Sample> StuckSecond() => Drift().Select(sample =>

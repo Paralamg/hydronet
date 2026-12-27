@@ -55,6 +55,7 @@ public class StuckCheckTests
     public void ZeroFlowIsOnlyDoubtful()
     {
         Assert.That(Find(Flow, Run with { Value = 0 }, Shifted(2), Shifted(3)).Single().Status, Is.EqualTo(DataStatus.Doubtful));
+        Assert.That(Find(Flow, Run with { Value = -0.0003 }, Shifted(2), Shifted(3)).Single().Status, Is.EqualTo(DataStatus.Doubtful));
         Assert.That(Find(Flow, Run with { Value = 0.7 }, Shifted(2), Shifted(3)).Single().Status, Is.EqualTo(DataStatus.Excluded));
     }
 

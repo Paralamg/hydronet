@@ -47,6 +47,13 @@ public class PointCheckTests
     public void ShortSilenceAtStartIsAllowed() => AssertFindings(Run(Pressure, Minutes(9, 120)));
 
     [Test]
+    public void LongMaxGapDoesNotHideUnknownStart()
+    {
+        AssertFindings(Run(Pressure with { MaxGap = 86400 }, Minutes(50, 120)), (0, 50, DataStatus.Excluded, StatusReason.Gap));
+        AssertFindings(Run(Pressure with { MaxGap = 86400 }, Minutes(9, 120)));
+    }
+
+    [Test]
     public void PointWithoutSamplesHasNoData()
     {
         AssertFindings(Run(Pressure, []), (0, 120, DataStatus.Excluded, StatusReason.NoData));
@@ -198,11 +205,14 @@ public class PointCheckTests
     {
         var series = Minutes(0, 120).Select(sample =>
             InMinutes(sample) is >= 10 and < 90 ? sample : sample with { Value = Usual + 100 * InMinutes(sample) }).ToArray();
-        ConstantRun[] expected = [new(From.AddMinutes(10), From.AddMinutes(90), Usual)];
-        Assert.That(Run(Pressure, series).ConstantRuns, Is.EqualTo(expected));
-        Assert.That(Run(Pressure, series.Where(sample => InMinutes(sample) is < 30 or > 38)).ConstantRuns, Is.EqualTo(expected), "allowed silence");
+        (DateTime, DateTime, double)[] expected = [(From.AddMinutes(10), From.AddMinutes(90), Usual)];
+        Assert.That(Runs(series), Is.EqualTo(expected));
+        Assert.That(Runs(series.Where(sample => InMinutes(sample) is < 30 or > 38)), Is.EqualTo(expected), "allowed silence");
         Assert.That(Run(Pressure, series.Where(sample => InMinutes(sample) is < 40 or > 60)).ConstantRuns, Is.Empty, "gap");
         Assert.That(Run(Pressure, Minutes(0, 60)).ConstantRuns, Has.Count.EqualTo(1), "the last value acts for max_gap");
+
+        IEnumerable<(DateTime, DateTime, double)> Runs(IEnumerable<Sample> samples) =>
+            Run(Pressure, samples).ConstantRuns.Select(run => (run.From, run.To, run.Value));
     }
 
     [Test]

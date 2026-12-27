@@ -12,4 +12,7 @@ public interface IMeasurementSource
     /// Одинаковые коды качества лучше отдавать одним объектом строки.
     /// </remarks>
     IAsyncEnumerable<Sample> ReadAsync(DateTime? from, DateTime? to, CancellationToken token);
+
+    /// <summary>Предупреждения последнего завершённого чтения на русском. Проверка архива включает их в результат.</summary>
+    IReadOnlyList<string> Warnings => [];
 }
