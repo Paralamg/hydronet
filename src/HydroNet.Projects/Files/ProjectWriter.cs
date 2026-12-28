@@ -71,6 +71,7 @@ internal static class ProjectWriter
         Save(ProjectFiles.DataPoints, new DataPointsDocument
         {
             Version = Document.CurrentVersion,
+            DefaultMaxGap = description.DefaultMaxGap,
             DataPoints = [.. description.DataPoints.OrderBy(point => point.Id).Select(PointEntry)]
         });
         foreach (var regime in project.Regimes)
@@ -136,7 +137,8 @@ internal static class ProjectWriter
     {
         Id = point.Id, Name = point.Name, Quantity = (QuantityType)point.Quantity,
         Node = (point.Location as DataPointLocation.AtNode)?.Node, Arc = (point.Location as DataPointLocation.OnArc)?.Arc,
-        Error = point.IsErrorRelative ? null : point.Error, RelativeError = point.IsErrorRelative ? point.Error : null
+        Error = point.IsErrorRelative || point.Quantity.IsPosition() ? null : point.Error,
+        RelativeError = point.IsErrorRelative ? point.Error : null, MaxGap = point.MaxGap, Min = point.Min, Max = point.Max
     };
 
     private static RegimeDocument RegimeDocument(OperatingRegime regime, PipelineDescription description)

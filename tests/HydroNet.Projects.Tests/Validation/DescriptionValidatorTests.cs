@@ -134,6 +134,35 @@ public class DescriptionValidatorTests
     }
 
     [Test]
+    public void BindsPositionToItsEquipment()
+    {
+        DataPointDescription Position(DataPointQuantity quantity, DataPointLocation location) => new(1, location, quantity, 0, false, "PT-1");
+        var pump = new DataPointLocation.OnArc(Pump);
+        var pipe = new DataPointLocation.OnArc(FirstPipe);
+        var node = new DataPointLocation.AtNode(Middle);
+        var valve = new ValveDescription(7, Inlet, Discharge, 0.5);
+        Assert.That(Errors(WithPoint(Position(DataPointQuantity.Frequency, pump))), Is.Empty);
+        Assert.That(Errors(WithEquipment(valve) with
+            { DataPoints = [Position(DataPointQuantity.Opening, new DataPointLocation.OnArc(7))] }), Is.Empty);
+        AssertError(WithEquipment(valve) with
+            { DataPoints = [Position(DataPointQuantity.Frequency, new DataPointLocation.OnArc(7))] }, PointLabel, "насос");
+        AssertError(WithPoint(Position(DataPointQuantity.Opening, pump)), PointLabel, "задвижк");
+        AssertError(WithPoint(Position(DataPointQuantity.Frequency, pipe)), PointLabel, "насос");
+        AssertError(WithPoint(Position(DataPointQuantity.Frequency, node)), PointLabel, "дуге");
+        AssertError(WithPoint(Position(DataPointQuantity.Frequency, new DataPointLocation.OnArc(9))), PointLabel, "дуга 9");
+        AssertError(WithPoint(Position(DataPointQuantity.Frequency, pump) with { Error = 0.1 }), PointLabel, "погрешность");
+    }
+
+    [Test]
+    public void RejectsInvalidDataPointLimits()
+    {
+        AssertError(WithPoint(Point with { MaxGap = 0 }), PointLabel, "max_gap");
+        AssertError(WithPoint(Point with { Min = 5, Max = 5 }), PointLabel, "min");
+        AssertError(WithPoint(Point with { Min = double.NaN }), PointLabel, "min");
+        Assert.That(Errors(Description with { DefaultMaxGap = -1 }).Single().Message, Does.Contain("default_max_gap"));
+    }
+
+    [Test]
     public void RejectsUnknownOil() => AssertError(Description, InletLabel, "нефть 9",
         WinterRegime().With(Inlet, new(BoundaryQuantity.AbsolutePressure, 7e5, new(9, 293.15))));
 

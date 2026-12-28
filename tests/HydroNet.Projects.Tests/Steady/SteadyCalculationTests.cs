@@ -167,6 +167,24 @@ public class SteadyCalculationTests
 
 
     [Test]
+    public void DataPointsShowEquipmentPositions()
+    {
+        var description = StationDescription();
+        description = description with
+        {
+            Equipment = [.. description.Equipment, new ValveDescription(7, Inlet, Discharge, 0.5)],
+            DataPoints =
+            [
+                new DataPointDescription(1, new DataPointLocation.OnArc(Pump), DataPointQuantity.Frequency, 0, false),
+                new DataPointDescription(2, new DataPointLocation.OnArc(7), DataPointQuantity.Opening, 0, false)
+            ]
+        };
+        Assert.That(Run(description, WinterRegime().WithPosition(Pump, 0.9).WithPosition(7, 0)).DataPoints.Select(point => point.Value),
+            Is.EqualTo(new[] { 0.9, 0 }));
+        Assert.That(Run(description, WinterRegime().WithPosition(7, 0)).DataPoints[0].Value, Is.EqualTo(1));
+    }
+
+    [Test]
     public void FlowAgainstArcIsNegative()
     {
         var description = StationDescription().WithProfile(new(0, 0), new(100_000, 0));

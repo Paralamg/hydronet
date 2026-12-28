@@ -1,6 +1,6 @@
 namespace HydroNet.Projects.Description;
 
-/// <summary>Величина точки данных. В скобках — единица. Расходы относятся к дуге, остальное — к узлу.</summary>
+/// <summary>Величина точки данных. В скобках — единица. Расходы и положения оборудования относятся к дуге, остальное — к узлу.</summary>
 public enum DataPointQuantity
 {
     /// <summary>Избыточное давление (Па).</summary>
@@ -25,11 +25,20 @@ public enum DataPointQuantity
     Density,
 
     /// <summary>Кинематическая вязкость (м²/с).</summary>
-    KinematicViscosity
+    KinematicViscosity,
+
+    /// <summary>Относительная частота насоса: 0 — остановлен, 1 — номинальная.</summary>
+    Frequency,
+
+    /// <summary>Степень открытия задвижки от 0 до 1.</summary>
+    Opening
 }
 
 internal static class DataPointQuantities
 {
     public static bool IsFlow(this DataPointQuantity quantity) => quantity is DataPointQuantity.MassFlowRate
         or DataPointQuantity.WorkingVolumeFlowRate or DataPointQuantity.StandardVolumeFlowRate;
+
+    public static bool IsPosition(this DataPointQuantity quantity) =>
+        quantity is DataPointQuantity.Frequency or DataPointQuantity.Opening;
 }

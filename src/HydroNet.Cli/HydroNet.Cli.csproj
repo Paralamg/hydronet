@@ -9,6 +9,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <ProjectReference Include="../HydroNet.Calibration/HydroNet.Calibration.csproj" />
         <ProjectReference Include="../HydroNet.Projects/HydroNet.Projects.csproj" />
     </ItemGroup>
 

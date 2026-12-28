@@ -112,6 +112,7 @@ internal sealed record ViscosityEntry
 
 internal sealed record DataPointsDocument : Document
 {
+    public double? DefaultMaxGap { get; init; }
     public IReadOnlyList<DataPointEntry>? DataPoints { get; init; }
 }
 
@@ -124,7 +125,9 @@ internal enum QuantityType
     StandardVolumeFlow = DataPointQuantity.StandardVolumeFlowRate,
     Temperature = DataPointQuantity.Temperature,
     Density = DataPointQuantity.Density,
-    KinematicViscosity = DataPointQuantity.KinematicViscosity
+    KinematicViscosity = DataPointQuantity.KinematicViscosity,
+    Frequency = DataPointQuantity.Frequency,
+    Opening = DataPointQuantity.Opening
 }
 
 internal sealed record DataPointEntry
@@ -136,6 +139,9 @@ internal sealed record DataPointEntry
     public QuantityType? Quantity { get; init; }
     public double? Error { get; init; }
     public double? RelativeError { get; init; }
+    public double? MaxGap { get; init; }
+    public double? Min { get; init; }
+    public double? Max { get; init; }
 }
 
 internal sealed record RegimeDocument : Document

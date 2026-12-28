@@ -20,12 +20,12 @@ public static class SteadyReport
         text.Append($"Давления избыточные, атмосферное — {Number(r.AtmosphericPressure, 0)} Па. Знак расхода: подача в узел и " +
                     "течение от начала к концу положительны.\n");
 
-        Table(text, "Узлы", ["Id", "Узел", "Давление, МПа", "Температура, °C", "Внешний расход, т/ч"],
+        MarkdownTable.Append(text, "Узлы", ["Id", "Узел", "Давление, МПа", "Температура, °C", "Внешний расход, т/ч"],
             r.Nodes.Select(node => new[]
             {
                 $"{node.Id}", node.Name ?? "", Gauge(node.Pressure), Number(node.Temperature - 273.15, 1), TonnesPerHour(node.ExternalMassFlowRate)
             }));
-        Table(text, "Трубы",
+        MarkdownTable.Append(text, "Трубы",
             ["Id", "Труба", "Расход, м³/ч", "Расход, т/ч", "Давление в начале, МПа", "Давление в конце, МПа",
                 "Наименьшее давление, МПа", "Место наименьшего, км"],
             r.Pipes.Select(pipe => new[]
@@ -34,13 +34,13 @@ public static class SteadyReport
                 Gauge(pipe.InletPressure), Gauge(pipe.OutletPressure), Gauge(pipe.MinPressure),
                 Number(pipe.MinPressurePosition / 1000, 1)
             }));
-        Table(text, "Оборудование", ["Id", "Объект", "Расход, т/ч", "Изменение давления, МПа", "Состояние"],
+        MarkdownTable.Append(text, "Оборудование", ["Id", "Объект", "Расход, т/ч", "Изменение давления, МПа", "Состояние"],
             r.Equipment.Select(equipment => new[]
             {
                 $"{equipment.Id}", equipment.Name ?? "", TonnesPerHour(equipment.MassFlowRate), Number(equipment.PressureChange / 1e6, 3),
                 equipment.IsClosed ? "остановлен или закрыт" : "в работе"
             }));
-        Table(text, "Точки данных", ["Id", "Имя", "Величина", "Значение", "Единица"],
+        MarkdownTable.Append(text, "Точки данных", ["Id", "Имя", "Величина", "Значение", "Единица"],
             r.DataPoints.Select(point => (string[])[$"{point.Id}", point.Name ?? "", .. Describe(point)]));
 
         if (r.Notes.Count > 0)
@@ -78,23 +78,10 @@ public static class SteadyReport
         DataPointQuantity.Temperature => ["температура", Number(point.Value - 273.15, 1), "°C"],
         DataPointQuantity.Density => ["плотность", Number(point.Value, 1), "кг/м³"],
         DataPointQuantity.KinematicViscosity => ["вязкость", Number(point.Value * 1e6, 2), "сСт"],
+        DataPointQuantity.Frequency => ["частота", Number(point.Value, 3), "доля"],
+        DataPointQuantity.Opening => ["открытие", Number(point.Value, 3), "доля"],
         _ => throw new ArgumentOutOfRangeException(nameof(point))
     };
-
-    private static void Table(StringBuilder text, string title, string[] header, IEnumerable<string[]> rows)
-    {
-        var lines = rows.ToArray();
-        if (lines.Length == 0)
-            return;
-        text.Append($"\n## {title}\n\n");
-        Row(text, header);
-        Row(text, [.. header.Select(_ => "---")]);
-        foreach (var line in lines)
-            Row(text, line);
-    }
-
-    private static void Row(StringBuilder text, string[] cells) =>
-        text.Append($"| {string.Join(" | ", cells.Select(cell => Label.OneLine(cell).Replace("|", "\\|")))} |\n");
 
     private static string TonnesPerHour(double massFlowRate) => Number(massFlowRate * 3.6, 1);
 

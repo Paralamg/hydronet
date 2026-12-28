@@ -403,6 +403,59 @@ public class ProjectReaderTests
         Assert.That(Directory.EnumerateFileSystemEntries(target), Is.Empty);
     }
 
+    [Test]
+    public void ReadsDataPointLimits()
+    {
+        var description = Check(files =>
+        {
+            Replace(DataPoints, "\"version\": 1,", "\"version\": 1, \"default_max_gap\": 300,")(files);
+            Replace(DataPoints, "\"error\": 15000", "\"error\": 15000, \"max_gap\": 86400, \"min\": 0, \"max\": 7e6")(files);
+        }).Project!.Description;
+        Assert.That(description.DefaultMaxGap, Is.EqualTo(300));
+        Assert.That((description.DataPoints[0].MaxGap, description.DataPoints[0].Min, description.DataPoints[0].Max),
+            Is.EqualTo((86400.0, 0.0, 7e6)));
+        Assert.That((description.DataPoints[1].MaxGap, description.DataPoints[1].Min, description.DataPoints[1].Max),
+            Is.EqualTo(((double?)null, (double?)null, (double?)null)));
+    }
+
+    [Test]
+    public void ReadsEquipmentPositions()
+    {
+        var point = Check(AddPoint("\"id\": 3, \"arc\": 101, \"quantity\": \"frequency\"")).Project!.Description.DataPoints[0];
+        Assert.That(point, Is.EqualTo(
+            new DataPointDescription(3, new DataPointLocation.OnArc(Pump), DataPointQuantity.Frequency, 0, false)));
+    }
+
+    [TestCase("error")]
+    [TestCase("relative_error")]
+    public void RejectsErrorOfPosition(string field)
+    {
+        var issue = SingleError(AddPoint($"\"id\": 3, \"arc\": 101, \"quantity\": \"frequency\", \"{field}\": 0.1"));
+        Assert.That((issue.File, issue.Object), Is.EqualTo((DataPoints, "точка данных 3")));
+        Assert.That(issue.Message, Does.Contain("error"));
+    }
+
+    [Test]
+    public void SaveKeepsDataPointLimits()
+    {
+        _folder = new ProjectFolder();
+        var target = Path.Combine(_folder.Path, "saved");
+        var station = StationDescription();
+        var project = new PipelineProject(station with
+        {
+            DefaultMaxGap = 300,
+            DataPoints = [station.DataPoints[0] with { MaxGap = 86400, Min = 0, Max = 7e6 },
+                new DataPointDescription(2, new DataPointLocation.OnArc(Pump), DataPointQuantity.Frequency, 0, false)]
+        }, [WinterRegime()]);
+        project.Save(target);
+        var loaded = PipelineProject.Load(target).Description;
+        Assert.That(loaded.DefaultMaxGap, Is.EqualTo(300));
+        Assert.That(loaded.DataPoints, Is.EqualTo(project.Description.DataPoints));
+    }
+
+    private static Action<Dictionary<string, string>> AddPoint(string fields) =>
+        Replace(DataPoints, "\"data_points\": [", $"\"data_points\": [ {{ {fields} }},");
+
     private static string Oil(string viscosity) =>
         $$"""{ "version": 1, "oils": [{ "id": 1, "density": 850, "viscosity": {{viscosity}}, "pour_point": 263.15 }] }""";
 

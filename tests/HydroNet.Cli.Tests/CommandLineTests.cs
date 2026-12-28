@@ -125,7 +125,90 @@ public class CommandLineTests
         Assert.That(Directory.Exists(Reports), Is.False);
     }
 
+    [Test]
+    public void ArchiveChecksExample()
+    {
+        Assert.That(Run("archive", Folder.Path, "--data", ExampleArchive), Is.Zero, _error.ToString());
+        Assert.That(_output.ToString(), Does.Contain(File.ReadAllText(Path.Combine(Reports, "archive-report.md"))));
+        var points = JsonDocument.Parse(File.ReadAllText(Path.Combine(Reports, "archive-report.json"))).RootElement.GetProperty("points");
+        var finding = points[0].GetProperty("findings").EnumerateArray().Single();
+        Assert.That(finding.GetProperty("reason").GetString(), Is.EqualTo("gap"));
+        Assert.That(finding.GetProperty("from").GetString(), Is.EqualTo("2026-08-01T00:49:00Z"));
+        Assert.That(finding.GetProperty("to").GetString(), Is.EqualTo("2026-08-01T01:05:00Z"));
+        var bad = points[0].GetProperty("bad_samples").EnumerateArray().Single();
+        Assert.That((bad.GetProperty("reason").GetString(), bad.GetProperty("count").GetInt32()), Is.EqualTo(("out_of_range", 1)));
+        Assert.That(points[1].GetProperty("findings").GetArrayLength(), Is.Zero);
+    }
+
+    [Test]
+    public void ArchiveUsesPeriodAndSettings()
+    {
+        UseFolder(files => files["archive.json"] = """
+            { "version": 1, "overrides": [{ "data_point": 1, "from": "2026-08-01T00:00:00Z", "to": "2026-08-02T00:00:00Z",
+              "status": "excluded", "comment": "ремонт" }] }
+            """);
+        Assert.That(Run("archive", Folder.Path, "--data", ExampleArchive, "--from", "2026-08-01T03:00:00+03:00",
+            "--to", "2026-08-01T00:30:00Z"), Is.Zero, _error.ToString());
+        Assert.That(_output.ToString(), Does.Contain("2026-08-01 00:00:00 – 2026-08-01 00:30:00").And.Contain("«ремонт»"));
+    }
+
+    [Test]
+    public void ArchiveReturnsSuccessForBadSensors()
+    {
+        var data = Write("time;data_point;value\n2026-08-01T00:00:00Z;1;0\n2026-08-01T02:00:00Z;1;0\n");
+        Assert.That(Run("archive", Folder.Path, "--data", data), Is.Zero, _error.ToString());
+    }
+
+    [Test]
+    public void ArchiveReportsBadRow()
+    {
+        var data = Write("time;data_point;value\n2026-08-01T00:00:00Z;1;0\n2026-08-01T00:01:00Z;1\n");
+        Assert.That(Run("archive", Folder.Path, "--data", data), Is.EqualTo(1));
+        Assert.That(_error.ToString(), Does.Contain("data.csv:3").And.Not.Contain("   at "));
+        Assert.That(Directory.Exists(Reports), Is.False);
+    }
+
+    [TestCase("2026-08-01T00:00:00", "2026-08-01T01:00:00Z", "--from")]
+    [TestCase("2026-08-01T01:00:00Z", "2026-08-01T00:00:00Z", "раньше конца")]
+    [TestCase("2027-08-01T00:00:00Z", "2027-08-02T00:00:00Z", "ни одного измерения")]
+    public void ArchiveRejectsBadPeriod(string from, string to, string reason)
+    {
+        Assert.That(Run("archive", Folder.Path, "--data", ExampleArchive, "--from", from, "--to", to), Is.EqualTo(1));
+        Assert.That(_error.ToString(), Does.Contain(reason).And.Not.Contain("(Parameter"));
+    }
+
+    [Test]
+    public void ArchiveReportsBadProjectAndSettings()
+    {
+        UseFolder(files => files["archive.json"] = "{ \"version\": 1, \"overrides\": [{}] }");
+        Assert.That(Run("archive", Folder.Path, "--data", ExampleArchive), Is.EqualTo(1));
+        Assert.That(_error.ToString(), Does.Contain("archive.json"));
+    }
+
+    [Test]
+    public void ArchiveReportInProjectFolderKeepsSettings()
+    {
+        const string settings = "{ \"version\": 1 }";
+        UseFolder(files => files["archive.json"] = settings);
+        Assert.That(Run("archive", Folder.Path, "--data", ExampleArchive, "--report", Folder.Path), Is.Zero);
+        Assert.That(File.ReadAllText(Path.Combine(Folder.Path, "archive.json")), Is.EqualTo(settings));
+    }
+
+    [Test]
+    public void ArchiveCancelledReturnsTwo()
+    {
+        Assert.That(CommandLine.Run(["archive", Folder.Path, "--data", ExampleArchive], _output, _error, new CancellationToken(true)),
+            Is.EqualTo(2));
+        Assert.That(_error.ToString(), Does.Contain("прерван"));
+    }
+
     [TestCase]
+    [TestCase("archive", "папка")]
+    [TestCase("archive", "папка", "--data")]
+    [TestCase("archive", "папка", "--data", "а", "--regime", "winter")]
+    [TestCase("archive", "папка", "--data", "а", "--data", "б")]
+    [TestCase("check", "папка", "--data", "а")]
+    [TestCase("steady", "папка", "--regime", "а", "--from", "2026-08-01T00:00:00Z")]
     [TestCase("calibrate", "папка")]
     [TestCase("check")]
     [TestCase("check", "")]
@@ -158,6 +241,15 @@ public class CommandLineTests
         var occupied = Path.Combine(Folder.Path, "topology.json");
         Assert.That(Run([command, Folder.Path, .. keys, "--report", occupied]), Is.EqualTo(1));
         Assert.That(_error.ToString(), Does.Contain("отчёты").And.Not.Contain("   at "));
+    }
+
+    private static string ExampleArchive => Path.Combine(ProjectFolder.ExamplePath, "..", "section-archive.csv");
+
+    private string Write(string text)
+    {
+        var path = Path.Combine(Folder.Path, "data.csv");
+        File.WriteAllText(path, text);
+        return path;
     }
 
     private void UseFolder(Action<Dictionary<string, string>>? change = null)
